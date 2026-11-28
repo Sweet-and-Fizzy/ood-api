@@ -106,12 +106,37 @@ module Handlers
       # job", so `job.id` is always populated and cannot be used to detect a
       # miss. A job the scheduler has never heard of — or one aged out of the
       # queue past MinJobAge — comes back as :completed with every other field
-      # nil. Treat that shape as not-found so callers can tell it apart from a
-      # job that genuinely finished, which always carries an owner.
+      # nil. A finished job ages out of the queue minutes after it ends
+      # (Slurm's MinJobAge, 300 s by default), so that shape is looked up in
+      # the scheduler's accounting before it is called not found. A job that
+      # genuinely finished always carries an owner.
       raise NotFoundError, 'Job not found' if job.id.nil? || job.id.to_s.empty?
-      raise NotFoundError, 'Job not found' if job.job_owner.nil? && job.status.to_s == 'completed'
+
+      if job.job_owner.nil? && job.status.to_s == 'completed'
+        job = from_history(cluster, job_id)
+        raise NotFoundError, 'Job not found' unless job
+      end
 
       [job, cluster]
+    end
+
+    # A finished job from the scheduler's accounting, with its steps' peak
+    # memory on it; nil when the scheduler keeps no such record or has none
+    # for this id.
+    def self.from_history(cluster, job_id)
+      adapter = cluster.job_adapter
+      return nil unless adapter.respond_to?(:info_historic)
+
+      jobs = Handlers.with_adapter(cluster, 'get job history') do
+        adapter.info_historic(opts: { job_ids: [job_id.to_s], show_steps: true })
+      end
+      with_step_memory(jobs).find { |found| found.id.to_s == job_id.to_s && found.job_owner }
+    rescue NotSupportedError
+      nil
+    rescue AdapterError => e
+      raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
+
+      nil
     end
 
     # Job paths are not files this API writes itself — they are handed to the

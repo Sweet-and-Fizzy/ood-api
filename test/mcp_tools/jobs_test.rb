@@ -289,13 +289,15 @@ class ListHistoricJobsToolTest < Minitest::Test
                     '- 300: growth-fit [COMPLETED, memory requested 0.59G, most memory used 0.20G, ran for 00:00:25]'
   end
 
-  def test_a_cluster_with_no_accounting_is_a_clear_tool_error
+  # A cluster that keeps no history is an answer, not a failure, so a client
+  # does not show the call as failed.
+  def test_a_cluster_with_no_accounting_is_a_plain_answer
     adapter = mock('adapter')
     adapter.stubs(:info_historic).raises(OodCore::JobAdapterError, 'Slurm accounting storage is disabled')
     @cluster.stubs(:job_adapter).returns(adapter)
 
     content = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h
-    assert content[:isError]
+    refute content[:isError]
     assert_match(/keeps no record of finished jobs/, content[:content].first[:text])
   end
 

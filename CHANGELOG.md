@@ -89,6 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `get_job` finds a job that finished more than a few minutes ago. A Slurm
+  job leaves the queue `MinJobAge` seconds after it ends (300 by default),
+  and was then reported as not found; it is now looked up in the
+  scheduler's accounting. Its answer gives the most memory the job used,
+  when accounting has it.
+- `list_historic_jobs` on a cluster that keeps no record of finished jobs
+  answers that plainly instead of failing.
 - `submit_job` reads a relative `output_path` or `error_path` against the
   job's working directory, as sbatch does. It was checked against this app's
   own directory and refused.
