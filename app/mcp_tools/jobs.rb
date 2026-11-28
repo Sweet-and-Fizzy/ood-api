@@ -85,6 +85,7 @@ module OodApi
           ['Owner', job.job_owner], ['Status', job.status],
           ['Scheduler state', details[:native_state]], ['Reason', details[:reason]],
           ['Queue', job.queue_name], ['Resources', resources(job)], ['Memory requested', memory(details)],
+          ['Most memory used', details[:memory_used]],
           *times(job, details),
           ['Working directory', details[:work_dir]], ['Script', details[:script]],
           ['Output file', file_line(details, :output)], ['Error file', file_line(details, :error)]
@@ -195,6 +196,10 @@ module OodApi
           text = "Found #{jobs.size} historic job(s) on #{cluster_id}:\n#{lines.join("\n")}"
         end
         text_response(text)
+      rescue Handlers::NotSupportedError => e
+        # A cluster that keeps no history is an answer, not a failure: the
+        # assistant can say so and look elsewhere.
+        text_response(e.message)
       end
 
       # One job: its id and name, then how it ended in the scheduler's own

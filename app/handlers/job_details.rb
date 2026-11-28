@@ -32,7 +32,8 @@ module Handlers
         native_state:   value(native[:state])&.downcase,
         reason:         value(native[:reason]),
         expected_start: expected_start(info, native),
-        memory:         memory(native[:min_memory]),
+        memory:         memory(native[:min_memory] || native[:req_mem]),
+        memory_used:    value(native[:max_rss]),
         work_dir:       value(native[:work_dir]),
         script:         value(native[:command])
       }

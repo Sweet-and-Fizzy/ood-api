@@ -427,6 +427,45 @@ class HandlersJobsTest < Minitest::Test
     end
   end
 
+  # A finished job leaves the scheduler's queue minutes after it ends
+  # (Slurm's MinJobAge), and comes back in the not-found shape; its
+  # accounting record is used instead.
+  def test_get_finds_a_job_aged_out_of_the_queue_in_accounting
+    @adapter.stubs(:info).returns(completed_shell('4300052'))
+    job = OodCore::Job::Info.new(id: '4300052', job_owner: 'jesse', job_name: 'fit-curves',
+                                 status: OodCore::Job::Status.new(state: :completed),
+                                 native: { state: 'FAILED', req_mem: '256M', max_rss: '' })
+    step = OodCore::Job::Info.new(id: '4300052.batch', status: OodCore::Job::Status.new(state: :completed),
+                                  native: { state: 'CANCELLED', max_rss: '500808K' })
+    @adapter.expects(:info_historic).with(opts: { job_ids: ['4300052'], show_steps: true }).returns([job, step])
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300052')
+    assert_equal ['4300052', 'jesse'], [found.id, found.job_owner]
+    assert_equal ['FAILED', '500808K'], [found.native[:state], found.native[:max_rss]]
+  end
+
+  # What an adapter returns for an id it does not know, or for a job that
+  # has aged out of the queue.
+  def completed_shell(id)
+    OodCore::Job::Info.new(id: id, status: OodCore::Job::Status.new(state: :completed))
+  end
+
+  def test_get_without_accounting_still_says_not_found
+    @adapter.stubs(:info).returns(completed_shell('7'))
+    @adapter.stubs(:info_historic).raises(OodCore::JobAdapterError, 'Slurm accounting storage is disabled')
+    assert_raises(Handlers::NotFoundError) do
+      Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '7')
+    end
+  end
+
+  def test_get_with_no_record_in_accounting_says_not_found
+    @adapter.stubs(:info).returns(completed_shell('8'))
+    @adapter.stubs(:info_historic).returns([])
+    assert_raises(Handlers::NotFoundError) do
+      Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '8')
+    end
+  end
+
   # A job that genuinely ran carries an owner, so it must still be returned.
   def test_get_returns_a_real_completed_job
     @adapter.stubs(:info).returns(
