@@ -33,8 +33,11 @@ module Handlers
     MEMORY_KILL_STEP = 'CANCELLED BY 0'
     # Below this a job did essentially nothing, whatever it asked for.
     NO_WORK_PERCENT = 1
-    # Cores used at or under this is a serial program.
-    SERIAL_CORES = 1.5
+    # Cores used at or under this is a serial program. Jobstats calls a job
+    # serial when it used 0.85 to 1.01 of one core; a little above that
+    # allows for a helper thread. Any more and one core would be less than
+    # the job used.
+    SERIAL_CORES = 1.05
     SESSION_CORES = 4
     DEFAULTS_CREDIT = '(the defaults, from Jobstats)'
     SITE_CREDIT = "(this site's setting)"

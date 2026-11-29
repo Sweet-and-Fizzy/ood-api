@@ -202,6 +202,20 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ cpus: 1 }, f.suggestion)
   end
 
+  # About 1.5 of 4 cores is not a serial program: one core would be less
+  # than it used, and with a shorter limit the next run would time out.
+  def test_a_job_using_about_one_and_a_half_cores_is_not_called_serial
+    f = only(usage(state: 'COMPLETED', cores_asked: 4, cpu_percent: 37.5, run: 3600))
+    assert_equal 'cores_unused', f.rule
+    assert_empty f.suggestion
+    refute_match(/serial/, f.next_step)
+  end
+
+  def test_a_session_using_about_one_and_a_half_cores_gets_no_cores_note
+    assert_empty findings(usage(state: 'TIMEOUT', interactive: true, cores_asked: 4, cpu_percent: 37.5,
+                                run: 4 * 3600))
+  end
+
   def test_cores_used_counts_part_cores
     f = only(usage(state: 'COMPLETED', cores_asked: 4, cpu_percent: 40, run: 3600))
     assert_match(/about 2 of the 4 cores/, f.summary)
