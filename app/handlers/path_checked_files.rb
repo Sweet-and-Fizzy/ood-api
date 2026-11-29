@@ -13,15 +13,14 @@ module Handlers
   # Callers have already normalised and validated the path, and map Errno
   # errors to responses.
   module PathCheckedFiles
-    # @return [String] up to `limit` bytes of the file
-    def self.read(path, limit:, refuse_larger:)
+    # @return [String] up to `limit` bytes of the file, from its start or,
+    #   with `from_end`, its end
+    def self.read(path, limit:, refuse_larger:, from_end: false)
       readable_file!(path)
       expected = checked_destination(path)
       File.open(path.to_s, File::RDONLY | File::NONBLOCK) do |file|
         verify_open_file!(file, path, expected)
-        raise PayloadTooLargeError, "File too large (max #{limit} bytes)" if refuse_larger && file.stat.size > limit
-
-        file.read(limit) || ''
+        Files.read_open(file, limit: limit, refuse_larger: refuse_larger, from_end: from_end)
       end
     end
 

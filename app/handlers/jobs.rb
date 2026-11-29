@@ -22,11 +22,33 @@ module Handlers
     # sacct without slurmdbd.
     NO_ACCOUNTING = /accounting storage is disabled/i
 
-    def self.historic(clusters:, cluster_id:, user:, opts: {})
+    # How far back job history goes when the caller names no window, and the
+    # longest window a caller may ask for. Without a start, sacct lists only
+    # jobs since midnight.
+    HISTORY_DAYS = 7
+    MAX_HISTORY_DAYS = 366
+
+    # The days a caller asked for, as a whole number within the limits;
+    # the default for nothing given.
+    def self.history_days(raw)
+      return HISTORY_DAYS if raw.nil? || raw.to_s.strip.empty?
+
+      days = Integer(raw.to_s, 10)
+      raise ValidationError, "days must be between 1 and #{MAX_HISTORY_DAYS}" unless days.between?(1, MAX_HISTORY_DAYS)
+
+      days
+    rescue ArgumentError
+      raise ValidationError, 'days must be a whole number'
+    end
+
+    def self.historic(clusters:, cluster_id:, user:, days: HISTORY_DAYS)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
+      # Relative to the clock of the host sacct runs on, which may not share
+      # this process's time zone.
+      from = "now-#{days}days"
       jobs = begin
         Handlers.with_adapter(cluster, 'get job history') do
-          cluster.job_adapter.info_historic(opts: opts.merge(show_steps: true))
+          cluster.job_adapter.info_historic(opts: { show_steps: true, from: from })
         end
       rescue AdapterError => e
         raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
@@ -58,6 +80,32 @@ module Handlers
         native = native_of(job)
         native[:max_rss] = peaks[job.id] if peaks[job.id] && native[:max_rss].to_s.strip.empty?
       end
+    end
+
+    SACCT_SEPARATOR = "\x1F"
+
+    # Where a finished job ran and the sbatch command that submitted it,
+    # which together say where its output went. ood_core's accounting fields
+    # leave both out; Slurm keeps them from 21.08 on. They are asked for
+    # through the Slurm adapter's own command runner, so the site's bin,
+    # conf, cluster and submit host apply. The job is returned unchanged for
+    # any other adapter, an older Slurm, or a failed call.
+    def self.with_submission(adapter, job)
+      slurm = adapter.instance_variable_get(:@slurm)
+      return job unless slurm.respond_to?(:call, true)
+
+      out = slurm.send(:call, 'sacct', '-j', job.id.to_s, '-X', '-n', '-P', '--delimiter', SACCT_SEPARATOR,
+                       '-o', 'WorkDir,SubmitLine')
+      # The PUN has no LANG, so command output arrives tagged US-ASCII; paths
+      # are UTF-8.
+      text = out.to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
+      work_dir, submit_line = text.lines.first.to_s.chomp.split(SACCT_SEPARATOR, 2)
+      native = native_of(job)
+      native[:work_dir] ||= work_dir unless work_dir.to_s.strip.empty?
+      native[:submit_line] ||= submit_line unless submit_line.to_s.strip.empty?
+      job
+    rescue StandardError
+      job
     end
 
     # The largest memory-used figure among each job's steps, by job id.
@@ -130,7 +178,8 @@ module Handlers
       jobs = Handlers.with_adapter(cluster, 'get job history') do
         adapter.info_historic(opts: { job_ids: [job_id.to_s], show_steps: true })
       end
-      with_step_memory(jobs).find { |found| found.id.to_s == job_id.to_s && found.job_owner }
+      found = with_step_memory(jobs).find { |job| job.id.to_s == job_id.to_s && job.job_owner }
+      found && with_submission(adapter, found)
     rescue NotSupportedError
       nil
     rescue AdapterError => e

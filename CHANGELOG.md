@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Job times say how long ago or how far ahead they are, such as "expected
+  start 2026-11-28T17:01:00-05:00 (in 2h 06m)" or "ended … (4m ago)", so an
+  assistant reading them doesn't have to subtract timestamps. `get_job`,
+  `list_jobs` and `list_historic_jobs` give a finished job's end time, and
+  `list_jobs` and `list_historic_jobs` end with the time they were checked.
+- `get_job` on a job that ended without succeeding shows the last lines of
+  its output and error files (up to 20 lines from the last 4 KiB of each),
+  read through the same checks as `read_file`, or says plainly why a file
+  could not be read. The cause of a failure is usually there, and the
+  scheduler's own reason can mislead: Slurm reports a job killed for its
+  memory under some settings as `JobLaunchFailure`.
+- A job found in Slurm's accounting, once it has left the queue, gets its
+  working directory, script and output files from the `sbatch` command
+  that submitted it, which Slurm 21.08 and later keep. Output and error
+  files named on that command line, as the Dashboard names them, take
+  precedence over the script's `#SBATCH` lines, and say so.
+- `list_historic_jobs` and `GET /api/v1/jobs/historic` take `days`, how far
+  back to look (1 to 366, default 7). `list_historic_jobs` lists at most the
+  200 most recently submitted jobs and says how many it left out.
+
 - `list_jobs` gives each waiting job's reason and, when the scheduler has
   one, its expected start, so an assistant does not have to guess why a job
   has not started.
@@ -89,6 +109,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Job history covered only jobs since midnight, because `sacct` was given no
+  start time, so just after midnight a user's history looked empty. It now
+  covers the last seven days unless the caller asks for another window.
+- `get_job` labels a finished job's runtime "Run time", not "Run time so
+  far".
 - `get_job` finds a job that finished more than a few minutes ago. A Slurm
   job leaves the queue `MinJobAge` seconds after it ends (300 by default),
   and was then reported as not found; it is now looked up in the

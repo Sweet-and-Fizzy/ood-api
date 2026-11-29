@@ -14,8 +14,9 @@ module Handlers
   module PinnedFiles
     OPEN_SAFELY = File::NONBLOCK | File::NOFOLLOW
 
-    # @return [String] up to `limit` bytes of the file
-    def self.read(path, limit:, refuse_larger:)
+    # @return [String] up to `limit` bytes of the file, from its start or,
+    #   with `from_end`, its end
+    def self.read(path, limit:, refuse_larger:, from_end: false)
       with_target(path) do |dir, name, _real, stat|
         raise Errno::ENOENT if stat.nil?
         raise ValidationError, 'Cannot read directory contents' if stat.directory?
@@ -27,9 +28,7 @@ module Handlers
           raise ValidationError, 'Not a regular file' unless file.stat.file?
 
           Files.deny_inode!(file.stat)
-          raise PayloadTooLargeError, "File too large (max #{limit} bytes)" if refuse_larger && file.stat.size > limit
-
-          file.read(limit) || ''
+          Files.read_open(file, limit: limit, refuse_larger: refuse_larger, from_end: from_end)
         end
       end
     end

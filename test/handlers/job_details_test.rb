@@ -50,6 +50,77 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_equal 'job script', details[:error_source]
   end
 
+  # The Dashboard sends the script on standard input and names the files on
+  # the sbatch command line, which accounting keeps.
+  def test_files_named_on_the_sbatch_command_line_come_first
+    path = script("#!/bin/bash\n#SBATCH --output=from-script.out\nsleep 1\n")
+    line = "/usr/bin/sbatch -D #{@dir} -J fit -o #{@dir}/logs/fit-%j.out -e #{@dir}/logs/fit-%j.err -p cpu --parsable"
+    details = Handlers::JobDetails.of(failed_job(command: path, submit_line: line), 'slurm')
+
+    assert_equal File.join(@dir, 'logs/fit-13.out'), details[:output_path]
+    assert_equal 'sbatch command line', details[:output_source]
+    assert_equal File.join(@dir, 'logs/fit-13.err'), details[:error_path]
+    assert_equal 'sbatch command line', details[:error_source]
+  end
+
+  def test_the_script_a_job_was_submitted_from_is_found_in_its_working_directory
+    path = script("#!/bin/bash\n#SBATCH --output=logs/%x-%j.out\nsleep 1\n")
+    details = Handlers::JobDetails.of(failed_job(submit_line: 'sbatch --parsable -p cpu run.sbatch'), 'slurm')
+
+    assert_equal path, details[:script]
+    assert_equal File.join(@dir, 'logs/growth-13.out'), details[:output_path]
+    assert_equal 'job script', details[:output_source]
+  end
+
+  # An option's value, such as an output file the job has since written, is
+  # not the script, and words after the script are the script's arguments.
+  def test_option_values_and_script_arguments_are_not_taken_for_the_script_or_its_options
+    path = script("#!/bin/bash\n#SBATCH --output=from-script.out\nsleep 1\n")
+    File.write(File.join(@dir, 'out.log'), "done\n")
+
+    details = Handlers::JobDetails.of(failed_job(submit_line: 'sbatch -o out.log run.sbatch'), 'slurm')
+    assert_equal path, details[:script]
+    assert_equal File.join(@dir, 'out.log'), details[:output_path]
+    assert_equal 'sbatch command line', details[:output_source]
+
+    details = Handlers::JobDetails.of(failed_job(submit_line: 'sbatch run.sbatch -o results.csv'), 'slurm')
+    assert_equal path, details[:script]
+    assert_equal File.join(@dir, 'from-script.out'), details[:output_path]
+    assert_equal 'job script', details[:output_source]
+  end
+
+  # sbatch finds a relative script from where it ran, which -D hides.
+  def test_a_relative_script_is_unknown_when_the_command_changed_directory
+    script("#!/bin/bash\nsleep 1\n")
+    details = Handlers::JobDetails.of(failed_job(submit_line: "sbatch -D #{@dir} run.sbatch"), 'slurm')
+
+    assert_nil details[:script]
+    assert_equal File.join(@dir, 'slurm-13.out'), details[:output_path]
+  end
+
+  def test_a_file_tail_is_utf8_and_keeps_a_whole_first_line
+    path = File.join(@dir, 'exact.out')
+    first = "Error: CUDA out of memory\n"
+    File.binwrite(path, "#{first}#{'x' * (Handlers::JobDetails::TAIL_BYTES - first.bytesize - 1)}\n")
+    assert Handlers::JobDetails.file_tail(path).start_with?(first)
+
+    File.binwrite(path, "#{'y' * 5000}\nok \xE2\x96\x88\xE2\x96\x88 done\n".b)
+    tail = Handlers::JobDetails.file_tail(path)
+    assert_equal Encoding::UTF_8, tail.encoding
+    assert_equal "ok \u2588\u2588 done\n", tail
+  end
+
+  # What --wrap runs is the job's command, not sbatch's options, and
+  # accounting keeps it unquoted.
+  def test_options_inside_a_wrapped_command_are_not_read
+    line = 'sbatch -J fit --output=train-%j.out --wrap=ls -o other.out; echo "unbalanced'
+    details = Handlers::JobDetails.of(failed_job(submit_line: line), 'slurm')
+
+    assert_nil details[:script]
+    assert_equal File.join(@dir, 'train-13.out'), details[:output_path]
+    assert_equal 'same as output, from the sbatch command line', details[:error_source]
+  end
+
   def test_with_no_output_named_slurms_default_is_given_and_said_to_be_the_default
     details = Handlers::JobDetails.of(failed_job(command: script("#!/bin/bash\nsleep 1\n")), 'slurm')
 
@@ -89,6 +160,29 @@ class HandlersJobDetailsTest < Minitest::Test
 
     assert_nil Handlers::JobDetails.of(unknown, 'slurm')[:expected_start]
     assert_nil Handlers::JobDetails.of(running, 'slurm')[:expected_start]
+  end
+
+  def test_a_finished_job_reports_when_it_ended_from_squeue_or_sacct
+    squeue = failed_job(end_time: '2026-11-28T16:08:48')
+    sacct = failed_job(end: '2026-11-28T16:08:48')
+    running = mock_job_info(id: '24', status: :running, native: { end_time: '2026-11-28T16:38:48' })
+
+    assert_equal Time.local(2026, 11, 28, 16, 8, 48).iso8601, Handlers::JobDetails.of(squeue, 'slurm')[:ended]
+    assert_equal Time.local(2026, 11, 28, 16, 8, 48).iso8601, Handlers::JobDetails.of(sacct, 'slurm')[:ended]
+    assert_nil Handlers::JobDetails.of(failed_job(end_time: 'Unknown'), 'slurm')[:ended]
+    assert_nil Handlers::JobDetails.of(running, 'slurm')[:ended]
+  end
+
+  def test_a_time_says_how_far_it_is_from_now
+    now = Time.utc(2026, 11, 28, 19, 55, 0)
+    {
+      30 => 'within the next minute', -30 => 'within the last minute', 0 => 'within the last minute',
+      60 => 'in 1m', -240 => '4m ago', 7560 => 'in 2h 06m', -13_620 => '3h 47m ago',
+      -((2 * 86_400) + 3600) => '2d 01h ago'
+    }.each do |offset, words|
+      assert_equal words, Handlers::JobDetails.relative(now + offset, now), "offset #{offset}"
+    end
+    assert_equal "#{(now + 60).getlocal.iso8601} (in 1m)", Handlers::JobDetails.when_text((now + 60).iso8601, now)
   end
 
   # squeue prints the estimate in local time with no zone; the answer says

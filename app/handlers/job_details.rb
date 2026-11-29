@@ -12,10 +12,10 @@ module Handlers
   # its script; and, for Slurm, the files its output and errors go to.
   #
   # Slurm does not report a job's output files to ood_core, so they are
-  # worked out the way sbatch does: from the script's #SBATCH --output and
-  # --error lines, or Slurm's default of slurm-<id>.out in the working
-  # directory. Options given to sbatch on its command line override the
-  # script, so each path says where it came from. The script is read through
+  # worked out the way sbatch does: from the options on the sbatch command
+  # line, which job accounting keeps, then the script's #SBATCH --output and
+  # --error lines, then Slurm's default of slurm-<id>.out in the working
+  # directory. Each path says where it came from. The script is read through
   # the same checks as read_file.
   module JobDetails
     SCRIPT_LIMIT = 64 * 1024
@@ -32,10 +32,11 @@ module Handlers
         native_state:   value(native[:state])&.downcase,
         reason:         value(native[:reason]),
         expected_start: expected_start(info, native),
+        ended:          ended(info, native),
         memory:         memory(native[:min_memory] || native[:req_mem]),
         memory_used:    value(native[:max_rss]),
         work_dir:       value(native[:work_dir]),
-        script:         value(native[:command])
+        script:         value(native[:command]) || submitted_script(native)
       }
       details.merge!(slurm_files(info, native, details)) if adapter.to_s == 'slurm' && details[:work_dir]
       details.compact
@@ -49,12 +50,53 @@ module Handlers
     def expected_start(info, native)
       return nil unless info.status.queued? || info.status.queued_held?
 
-      text = value(native[:start_time])
+      local_time(value(native[:start_time]))&.iso8601
+    end
+
+    # When a finished job ended, from squeue's end time or sacct's End, with
+    # its UTC offset; nothing for a job still queued or running, or one with
+    # no recorded end. Both print local time with no zone marked.
+    def ended(info, native)
+      return nil unless info.status.completed?
+
+      local_time(value(native[:end_time]) || value(native[:end]))&.iso8601
+    end
+
+    # A scheduler time such as 2026-11-28T16:08 or 2026-11-28T16:08:48, read
+    # in this process's local zone; nil for anything else ("Unknown", "None").
+    def local_time(text)
       return nil unless text&.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?\z/)
 
-      Time.strptime(text, text.length == 16 ? '%Y-%m-%dT%H:%M' : '%Y-%m-%dT%H:%M:%S').iso8601
+      Time.strptime(text, text.length == 16 ? '%Y-%m-%dT%H:%M' : '%Y-%m-%dT%H:%M:%S')
     rescue ArgumentError
       nil
+    end
+
+    # A time followed by how far it is from `now`, such as
+    # "2026-11-28T17:01:00-05:00 (in 2h 06m)" or "... (4m ago)", so whoever
+    # reads it doesn't have to work out the difference between timestamps.
+    def when_text(time, now)
+      time = Time.iso8601(time) if time.is_a?(String)
+      "#{time.getlocal.iso8601} (#{relative(time, now)})"
+    end
+
+    def relative(time, now)
+      seconds = (time - now).round
+      return 'within the last minute' if seconds.between?(-59, 0)
+      return 'within the next minute' if seconds.between?(1, 59)
+
+      seconds.positive? ? "in #{span(seconds)}" : "#{span(-seconds)} ago"
+    end
+
+    # A whole number of seconds, at least a minute, as 4m, 2h 06m or 3d 05h.
+    def span(seconds)
+      minutes = seconds / 60
+      hours, minutes = minutes.divmod(60)
+      days, hours = hours.divmod(24)
+      return format('%<d>dd %<h>02dh', d: days, h: hours) if days.positive?
+      return format('%<h>dh %<m>02dm', h: hours, m: minutes) if hours.positive?
+
+      "#{minutes}m"
     end
 
     # The memory the job asked the scheduler for, as the scheduler writes it
@@ -75,18 +117,39 @@ module Handlers
     end
 
     # Why a waiting job is waiting and when the scheduler expects it to
-    # start, such as "reason=BeginTime, expected start 2026-11-28T20:59:00+00:00";
-    # nil for a job that is not waiting or has neither.
-    def waiting_text(info)
+    # start, such as "reason=BeginTime, expected start
+    # 2026-11-28T20:59:00+00:00 (in 2h 06m)"; for a finished job, when it
+    # ended; nil for a running job, or one with none of these.
+    def timing_text(info, now)
+      native = info.native.is_a?(Hash) ? info.native : {}
+      if info.status.completed?
+        ended = ended(info, native)
+        return ended && "ended #{when_text(ended, now)}"
+      end
       return nil unless info.status.queued? || info.status.queued_held?
 
-      native = info.native.is_a?(Hash) ? info.native : {}
-      parts = []
+      waiting_parts(info, native, now)
+    end
+
+    def waiting_parts(info, native, now)
       reason = value(native[:reason])
-      parts << "reason=#{reason}" if reason
       start = expected_start(info, native)
-      parts << "expected start #{start}" if start
+      parts = [reason && "reason=#{reason}", start && "expected start #{when_text(start, now)}"].compact
       parts.empty? ? nil : parts.join(', ')
+    end
+
+    TAIL_BYTES = 4096
+    TAIL_LINES = 20
+
+    # The last lines of a file a job wrote, read through the same checks as
+    # read_file, as UTF-8 with anything else replaced. One byte more than is
+    # kept is read, which says whether the file goes back further; if it
+    # does, the first line read is partial and is dropped.
+    def file_tail(path)
+      raw = Handlers::Files.read(path: path, max_size: TAIL_BYTES + 1, from_end: true)
+      lines = raw.b.lines
+      lines.shift if raw.bytesize > TAIL_BYTES
+      lines.last(TAIL_LINES).join.force_encoding(Encoding::UTF_8).scrub('?')
     end
 
     def value(raw)
@@ -94,23 +157,101 @@ module Handlers
       EMPTY.include?(text.downcase) ? nil : text
     end
 
+    # Options given to sbatch on its command line override the script's.
     def slurm_files(info, native, details)
+      given = submission(native)[:options]
       named = details[:script] ? directives(details[:script]) : {}
       array = value(native[:array_task_id])
-      default = array ? 'slurm-%A_%a.out' : 'slurm-%j.out'
-      output = named[:output] || default
+      output, output_source = chosen(:output, given, named) || [array ? 'slurm-%A_%a.out' : 'slurm-%j.out', nil]
+      error, error_source = chosen(:error, given, named) ||
+                            [output, output_source && "same as output, from the #{output_source}"]
       {
         output_path:   absolute(expand(output, info, native), details[:work_dir]),
-        output_source: named[:output] ? 'job script' : 'Slurm default',
-        error_path:    absolute(expand(named[:error] || output, info, native), details[:work_dir]),
-        error_source:  error_source(named)
+        output_source: output_source || 'Slurm default',
+        error_path:    absolute(expand(error, info, native), details[:work_dir]),
+        error_source:  error_source || 'Slurm default'
       }
     end
 
-    def error_source(named)
-      return 'job script' if named[:error]
+    def chosen(key, given, named)
+      return [given[key], 'sbatch command line'] if given[key]
 
-      named[:output] ? 'same as output, from the job script' : 'Slurm default'
+      [named[key], 'job script'] if named[key]
+    end
+
+    # sbatch options that take no value as a separate word: flags, and those
+    # whose value is optional and so can only be given with "=". Every other
+    # option takes the next word as its value unless it has one attached.
+    FLAG_SHORT = ['-h', '-H', '-I', '-k', '-O', '-Q', '-s', '-v', '-V', '-W'].freeze
+    FLAG_LONG = [
+      '--contiguous', '--exclusive', '--get-user-env', '--help', '--hold', '--ignore-pbs', '--immediate',
+      '--no-kill', '--no-requeue', '--overcommit', '--oversubscribe', '--parsable', '--propagate', '--quiet',
+      '--reboot', '--requeue', '--spread-job', '--test-only', '--usage', '--use-min-nodes', '--verbose',
+      '--version', '--wait'
+    ].freeze
+
+    # What the sbatch command that submitted a job says, which accounting
+    # keeps: the options before the script, read as sbatch reads them, and
+    # the script it was given, if any. Words after the script are the
+    # script's own arguments, and what --wrap runs is the job's command, so
+    # neither is read as an option. A job whose script came on standard
+    # input, as the Dashboard sends it, has no script here.
+    def submission(native)
+      words = submit_words(value(native[:submit_line]))
+      options = {}
+      script = nil
+      index = 0
+      while index < words.size
+        word = words[index]
+        break if word.start_with?('--wrap')
+
+        unless word.start_with?('-') && word != '-'
+          script = word
+          break
+        end
+        index += option(word, takes_value?(word) ? words[index + 1] : nil, options)
+      end
+      { options: options, script: script }
+    end
+
+    # Records an --output or --error option; the number of words it used.
+    def option(word, following, options)
+      FLAGS.each do |key, (long, short)|
+        given = flag_value(word, following, long, short)
+        options[key] = given if given
+      end
+      following ? 2 : 1
+    end
+
+    def submit_words(line)
+      return [] unless line
+
+      words = begin
+        Shellwords.split(line)
+      rescue ArgumentError
+        line.split
+      end
+      words.drop(1)
+    end
+
+    def takes_value?(word)
+      return false if word.include?('=') || FLAG_LONG.include?(word) || FLAG_SHORT.include?(word)
+
+      word.start_with?('--') || word.length == 2
+    end
+
+    # The script a job was submitted from, as a full path. sbatch finds a
+    # relative script from the directory it was run in, which is the job's
+    # working directory unless the command moved it with -D or --chdir;
+    # then the directory sbatch ran in is unknown and so is the script.
+    def submitted_script(native)
+      found = submission(native)
+      script = found[:script]
+      return script if script.nil? || script.start_with?('/')
+
+      work_dir = value(native[:work_dir])
+      moved = submit_words(value(native[:submit_line])).any? { |word| word.match?(/\A(-D|--chdir)/) }
+      work_dir && !moved ? File.join(work_dir, script) : nil
     end
 
     # The --output and --error a batch script names. sbatch reads #SBATCH
