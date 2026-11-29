@@ -42,7 +42,7 @@ module Handlers
         work_dir:       value(native[:work_dir]),
         script:         value(native[:command]) || submitted_script(native)
       }
-      details.merge!(slurm_files(info, native, details)) if adapter.to_s == 'slurm' && details[:work_dir]
+      details.merge!(output_files(info, native, details)) if adapter.to_s == 'slurm'
       details.compact
     end
 
@@ -254,7 +254,8 @@ module Handlers
     end
 
     # "jobs 1, 2 to end"; an after dependency's +N is minutes after each
-    # job starts: "job 5 to start, then 30 minutes".
+    # job starts: "job 5 to start, then 30 minutes", or "then up to 30
+    # minutes" when the jobs' delays differ.
     def wait_words(type, ids)
       plain = ids.map { |id| id.sub(/\+\d+\z/, '') }
       jobs = "job#{'s' if plain.size > 1} #{plain.join(', ')}"
@@ -265,8 +266,10 @@ module Handlers
     end
 
     def delay_words(ids)
-      delay = ids.filter_map { |id| id[/\+(\d+)\z/, 1]&.to_i }.max
-      delay&.positive? ? ", then #{delay} minutes" : ''
+      delays = ids.map { |id| id[/\+(\d+)\z/, 1].to_i }
+      return '' unless delays.max.positive?
+
+      ", then #{'up to ' if delays.uniq.size > 1}#{delays.max} minutes"
     end
 
     # The portable status, followed by the scheduler's own word for a
@@ -335,6 +338,13 @@ module Handlers
       EMPTY.include?(text.downcase) ? nil : text
     end
 
+    # The controller's paths, when it still has the job, over those worked
+    # out from the submission and script.
+    def output_files(info, native, details)
+      files = details[:work_dir] ? slurm_files(info, native, details) : {}
+      files.merge(from_controller(info, native))
+    end
+
     # Options given to sbatch on its command line override the script's.
     def slurm_files(info, native, details)
       given = submission(native)[:options]
@@ -343,22 +353,22 @@ module Handlers
       output, output_source = chosen(:output, given, named) || [array ? 'slurm-%A_%a.out' : 'slurm-%j.out', nil]
       error, error_source = chosen(:error, given, named) ||
                             [output, output_source && "same as output, from the #{output_source}"]
-      files = {
+      {
         output_path:   absolute(expand(output, info, native), details[:work_dir]),
         output_source: output_source || 'Slurm default',
         error_path:    absolute(expand(error, info, native), details[:work_dir]),
         error_source:  error_source || 'Slurm default'
       }
-      files.merge(from_controller(native))
     end
 
     # The controller's own paths for a job still in its queue, which hold
-    # whatever sbatch was given and have every pattern filled in.
-    def from_controller(native)
+    # whatever sbatch was given. Slurm fills in their patterns from 21.08 on;
+    # an older one prints them as written.
+    def from_controller(info, native)
       { output: native[:std_out], error: native[:std_err] }.each_with_object({}) do |(kind, path), found|
         next unless value(path)
 
-        found[:"#{kind}_path"] = path
+        found[:"#{kind}_path"] = expand(path, info, native)
         found[:"#{kind}_source"] = 'from the scheduler'
       end
     end

@@ -130,7 +130,7 @@ module Handlers
     # doesn't wait on the accounting database. squeue already gave its
     # directory and script.
     def self.with_controller_details(adapter, job)
-      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s, '-o').to_s
+      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s).to_s
       native = native_of(job)
       code = out[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
       native[:exit_code] ||= code if code && job.status.completed?
@@ -140,13 +140,22 @@ module Handlers
       job
     end
 
-    # StdOut and StdErr from one line of `scontrol show job -o`; a path may
-    # hold spaces, so each runs to the next field.
+    # StdOut and StdErr from `scontrol show job`, which gives each a line of
+    # its own, so a path may hold spaces and a job name or comment holding
+    # "StdOut=" can't stand in for it. A pending array is printed as one
+    # record per group of tasks, with %a filled in by a placeholder number,
+    # so no path is taken from it.
     def self.controller_paths(out)
+      return {} if pending_array?(out)
+
       { std_out: 'StdOut', std_err: 'StdErr' }.each_with_object({}) do |(key, field), paths|
-        path = out[/(?:\A|\s)#{field}=(.*?)(?=\s[A-Z][A-Za-z:]*=|\s*\z)/, 1]
+        path = out[/^[ \t]+#{field}=(.*?)[ \t]*$/, 1]
         paths[key] = path if path&.start_with?('/')
       end
+    end
+
+    def self.pending_array?(out)
+      out.strip.split(/\n[ \t]*\n/).size > 1 || out[/\A.*\bArrayTaskId=(\S+)/, 1].to_s.match?(/\D/)
     end
 
     # The largest memory-used figure among each job's steps, by job id.

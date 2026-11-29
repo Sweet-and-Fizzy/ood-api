@@ -339,11 +339,12 @@ class GetJobToolTest < Minitest::Test
     assert_match(%r{^Output file: /home/u/project/slurm-13\.out \(Slurm default\)$}, text)
   end
 
-  def job_text_with_files(state, files, status = :completed, reason: 'JobLaunchFailure')
+  def job_text_with_files(state, files, status = :completed, reason: 'JobLaunchFailure',
+                          directives: "#SBATCH --output=out-%j.log\n#SBATCH --error=err-%j.log\n")
     dir = Dir.mktmpdir('ood-get-job')
     files.each { |name, text| File.write(File.join(dir, name), text) }
     script = File.join(dir, 'run.sh')
-    File.write(script, "#!/bin/bash\n#SBATCH --output=out-%j.log\n#SBATCH --error=err-%j.log\necho hi\n")
+    File.write(script, "#!/bin/bash\n#{directives}echo hi\n")
     job = mock_job_info(id: '13', job_name: 'fit', status: status,
                         native: { state: state, reason: reason, work_dir: dir, command: script })
     adapter = mock('adapter')
@@ -387,8 +388,22 @@ class GetJobToolTest < Minitest::Test
   def test_a_running_job_that_has_written_nothing_yet_says_so
     text = job_text_with_files('RUNNING', {}, :running, reason: 'None')
 
-    assert_includes text, 'The job has not written its output file yet.'
+    assert_includes text, 'The output file is not on this host yet.'
     refute_includes text, 'could not be read'
+  end
+
+  # %% in a script is a literal % in the filename, not a pattern left unfilled.
+  def test_a_running_job_with_a_percent_sign_in_its_filename_still_shows_its_output
+    directives = "#SBATCH --output=run_100%%.log\n"
+    text = job_text_with_files('RUNNING', { 'run_100%.log' => "step 3\n" }, :running, reason: 'None', directives:)
+
+    assert_includes text, "step 3\n--- end of output file text"
+  end
+
+  def test_a_running_job_whose_path_holds_an_unfilled_pattern_leaves_it_out
+    text = job_text_with_files('RUNNING', {}, :running, reason: 'None', directives: "#SBATCH --output=out-%N.log\n")
+
+    refute_match(/output file is not on this host|could not be read/, text)
   end
 
   def test_a_waiting_job_shows_none_of_its_output

@@ -305,6 +305,7 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_equal 'job 4300088 to finish successfully (not yet)', words.call('afterok:4300088(unfulfilled)')
     assert_equal 'jobs 1, 2 to end (not yet)', words.call('afterany:1:2(unfulfilled)')
     assert_equal 'job 5 to start, then 10 minutes (met)', words.call('after:5+10(fulfilled)')
+    assert_equal 'jobs 1, 2 to start, then up to 30 minutes (not yet)', words.call('after:1+10:2+30(unfulfilled)')
     assert_equal 'job 1 to fail (can no longer be met) and job 2 to end (met)',
                  words.call('afternotok:1(failed),afterany:2(fulfilled)')
     assert_equal 'job 1 to finish successfully or job 2 to finish successfully', words.call('afterok:1?afterok:2')
@@ -338,5 +339,20 @@ class HandlersJobDetailsTest < Minitest::Test
 
     assert_equal ['/home/u/run2.log', 'from the scheduler'], details.values_at(:output_path, :output_source)
     assert_equal ['/home/u/run2.err', 'from the scheduler'], details.values_at(:error_path, :error_source)
+  end
+
+  # Slurm before 21.08 prints the controller's paths with their patterns.
+  def test_the_controllers_output_path_has_its_patterns_filled_in
+    job = mock_job_info(id: '17', status: :running, native: { work_dir: @dir, std_out: '/home/u/slurm-%j.out' })
+
+    assert_equal '/home/u/slurm-17.out', Handlers::JobDetails.of(job, 'slurm')[:output_path]
+  end
+
+  # The controller's paths are absolute, so they don't need the working directory.
+  def test_the_controllers_output_path_is_given_without_a_working_directory
+    job = mock_job_info(id: '18', status: :running, native: { std_out: '/home/u/out.log' })
+
+    assert_equal ['/home/u/out.log', 'from the scheduler'],
+                 Handlers::JobDetails.of(job, 'slurm').values_at(:output_path, :output_source)
   end
 end

@@ -102,13 +102,14 @@ module OodApi
       # usually there, where the scheduler's own reason can mislead (Slurm
       # reports a job killed for using too much memory by some sites'
       # settings as JobLaunchFailure). A running job's path still holding a
-      # pattern this can't fill in (%N, %t) is left out, not reported missing.
+      # pattern this can't fill in (%N, %t) is left out, not reported missing;
+      # a literal % in a filename, written %% in the script, is kept.
       def self.recent_output(job, details)
         going = going?(job)
         return [] unless going || failed?(job, details)
 
         paths = [[:output, details[:output_path]], [:error, details[:error_path]]].select(&:last)
-        paths = paths.reject { |_kind, path| path.include?('%') } if going
+        paths = paths.reject { |_kind, path| path.match?(/%\d*[A-Za-z]/) } if going
         paths.uniq(&:last).map { |kind, path| file_tail_text(kind, path, going: going) }
       end
 
@@ -131,7 +132,12 @@ module OodApi
         "Last lines of the #{kind} file, as the job wrote them, between the #{tag} markers:\n" \
           "--- start of #{kind} file text #{tag} ---\n#{tail.chomp}\n--- end of #{kind} file text #{tag} ---"
       rescue Handlers::NotFoundError => e
-        going ? "The job has not written its #{kind} file yet." : "The #{kind} file could not be read: #{e.message}."
+        if going
+          "The #{kind} file is not on this host yet. The job may not have written it, or it may write it " \
+            'somewhere only its compute node can see.'
+        else
+          "The #{kind} file could not be read: #{e.message}."
+        end
       rescue Handlers::Error => e
         "The #{kind} file could not be read: #{e.message}."
       end
