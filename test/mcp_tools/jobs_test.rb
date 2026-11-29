@@ -76,6 +76,26 @@ class ListJobsToolTest < Minitest::Test
     saved ? ENV['TZ'] = saved : ENV.delete('TZ')
   end
 
+  # A finished job leaves the queue minutes after it ends.
+  def test_an_empty_queue_points_to_job_history_when_that_tool_is_on
+    adapter = mock('adapter')
+    adapter.stubs(:info_where_owner).returns([])
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    OodApi::Capabilities.stubs(:enabled?).returns(true)
+    text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    assert_includes text, 'if the cluster keeps job accounting, jobs that finished earlier are in list_historic_jobs'
+
+    @cluster.stubs(:job_config).returns({ adapter: 'pbspro' })
+    text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    refute_includes text, 'list_historic_jobs'
+    @cluster.stubs(:job_config).returns({ adapter: 'slurm' })
+
+    OodApi::Capabilities.stubs(:enabled?).with('list_historic_jobs').returns(false)
+    text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    refute_includes text, 'list_historic_jobs'
+  end
+
   def test_empty_jobs
     adapter = mock('adapter')
     adapter.stubs(:info_where_owner).returns([])
@@ -404,6 +424,33 @@ class ListHistoricJobsToolTest < Minitest::Test
     bad = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1', days: 0).to_h
     assert bad[:isError]
     assert_includes bad[:content].first[:text], 'days must be between 1 and 366'
+  end
+
+  def test_shows_how_each_job_exited_from_accounting
+    user = ENV.fetch('USER', nil)
+    jobs = [mock_job_info(id: '4300003', job_name: 'bad-input', status: :completed, job_owner: user,
+                          native: { state: 'FAILED' }),
+            mock_job_info(id: '4300019', job_name: 'fit-curves', status: :completed, job_owner: user,
+                          native: { state: 'FAILED' }),
+            mock_job_info(id: '4300300', job_name: 'still-going', status: :running, job_owner: user,
+                          native: { state: 'RUNNING', exit_code: '0:0' })]
+    adapter = mock('adapter')
+    adapter.stubs(:info_historic).returns(jobs)
+    slurm = Object.new
+    asked = nil
+    slurm.define_singleton_method(:call) do |*args, **|
+      asked = args[args.index('-j') + 1]
+      "4300003\x1F2:0\n4300019\x1F0:9\n"
+    end
+    slurm.singleton_class.send(:private, :call)
+    adapter.instance_variable_set(:@slurm, slurm)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    assert_includes text, '- 4300003: bad-input [FAILED, exit code 2]'
+    assert_includes text, '- 4300019: fit-curves [FAILED, killed by signal 9 (KILL)]'
+    assert_includes text, '- 4300300: still-going [RUNNING]'
+    assert_equal '4300003,4300019', asked
   end
 
   def test_shows_when_each_job_ended

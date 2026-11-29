@@ -494,7 +494,7 @@ class HandlersJobsTest < Minitest::Test
     seen = nil
     slurm = FakeSlurm.new do |*args|
       seen = args
-      "/home/jesse/project\x1Fsbatch --parsable fit_curves.sh\n"
+      "4300058\x1F0:9\x1F/home/jesse/project\x1Fsbatch --parsable fit_curves.sh\n"
     end
     @adapter.instance_variable_set(:@slurm, slurm)
 
@@ -503,17 +503,93 @@ class HandlersJobsTest < Minitest::Test
     assert_equal ['sacct', '-j', '4300058', '-X'], seen.first(4)
     assert_equal '/home/jesse/project', found.native[:work_dir]
     assert_equal 'sbatch --parsable fit_curves.sh', found.native[:submit_line]
+    assert_equal '0:9', found.native[:exit_code]
   end
 
   # The PUN has no LANG, so command output arrives tagged US-ASCII.
   def test_a_non_ascii_working_directory_from_accounting_is_kept
     aged_out_job('4300061')
-    out = "/home/jos\u00e9/proj\x1Fsbatch run.sh\n".b.force_encoding(Encoding::US_ASCII)
+    out = "4300061\x1F0:0\x1F/home/jos\u00e9/proj\x1Fsbatch run.sh\n".b.force_encoding(Encoding::US_ASCII)
     @adapter.instance_variable_set(:@slurm, FakeSlurm.new(out))
 
     found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300061')
 
     assert_equal "/home/jos\u00e9/proj", found.native[:work_dir]
+  end
+
+  # A finished job still in the queue gets its exit code from the
+  # controller, without waiting on the accounting database.
+  def test_a_finished_job_in_the_queue_gets_its_exit_code_from_the_controller
+    job = OodCore::Job::Info.new(id: '4300003', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :completed),
+                                 native: { state: 'FAILED' })
+    @adapter.stubs(:info).returns(job)
+    seen = []
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new do |*args|
+      seen << args.first
+      "JobId=4300003 JobName=bad-input DerivedExitCode=0:0 ExitCode=2:0 RunTime=00:00:00\n"
+    end)
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300003')
+
+    assert_equal ['scontrol'], seen
+    assert_equal '2:0', found.native[:exit_code]
+  end
+
+  # sacct before 21.08 refuses WorkDir and SubmitLine, and with them the
+  # whole request.
+  def test_an_older_slurm_still_gives_the_exit_code
+    aged_out_job('4300062')
+    asked = []
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new do |*args|
+      fields = args[args.index('-o') + 1]
+      asked << fields
+      raise OodCore::JobAdapterError, 'sacct: Invalid field requested: "WorkDir"' if fields.include?('WorkDir')
+
+      "4300062\x1F0:9\n"
+    end)
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300062')
+
+    assert_equal ['JobID,ExitCode,WorkDir,SubmitLine', 'JobID,ExitCode'], asked
+    assert_equal '0:9', found.native[:exit_code]
+  end
+
+  # ood_core maps some accounting states, such as REQUEUED, to statuses
+  # other than completed; a job from accounting still gets its details.
+  def test_a_job_from_accounting_in_another_state_still_gets_its_submission
+    @adapter.stubs(:info).returns(completed_shell('4300063'))
+    job = OodCore::Job::Info.new(id: '4300063', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :queued),
+                                 native: { state: 'REQUEUED' })
+    @adapter.stubs(:info_historic).returns([job])
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new("4300063\x1F0:0\x1F/home/jesse/p\x1Fsbatch run.sh\n"))
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300063')
+
+    assert_equal '/home/jesse/p', found.native[:work_dir]
+  end
+
+  def test_a_pending_array_range_is_not_asked_about
+    asked = nil
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new do |*args|
+      asked = args[args.index('-j') + 1]
+      ''
+    end)
+    jobs = ['4300003', '4300200_[1-50]', '4300201_3'].map do |id|
+      OodCore::Job::Info.new(id: id, status: OodCore::Job::Status.new(state: :completed))
+    end
+
+    Handlers::Jobs.with_accounting(adapter, jobs)
+
+    assert_equal '4300003,4300201_3', asked
+  end
+
+  def test_a_running_job_is_not_looked_up_in_accounting
+    job = OodCore::Job::Info.new(id: '5', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running))
+    @adapter.stubs(:info).returns(job)
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'sacct was called for a running job' })
+
+    Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '5')
   end
 
   def test_an_aged_out_job_is_still_found_when_accounting_cannot_say_how_it_was_submitted

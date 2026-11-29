@@ -33,7 +33,7 @@ module OodApi
         end
         now = Time.now
         if jobs.empty?
-          text = "No jobs found on cluster #{cluster_id} for user #{current_user}."
+          text = "No jobs found on cluster #{cluster_id} for user #{current_user}.#{history_hint(cluster_id)}"
         else
           lines = jobs.map do |j|
             timing = Handlers::JobDetails.timing_text(j, now)
@@ -43,6 +43,19 @@ module OodApi
           text = "Found #{jobs.size} job(s) on #{cluster_id}:\n#{lines.join("\n")}\nChecked at: #{now.getlocal.iso8601}"
         end
         text_response(text)
+      end
+
+      # Slurm's queue holds a finished job for only a few minutes, so an
+      # empty list says nothing about jobs that ran earlier. Job history is
+      # read from Slurm's accounting only.
+      def self.history_hint(cluster_id)
+        return '' unless Capabilities.enabled?('list_historic_jobs')
+
+        cluster = SiteClusters.all.find { |c| c.id.to_s == cluster_id.to_s }
+        return '' unless cluster&.job_config&.dig(:adapter).to_s == 'slurm'
+
+        ' The queue lists only jobs that are waiting, running or ended in the last few minutes; ' \
+          'if the cluster keeps job accounting, jobs that finished earlier are in list_historic_jobs.'
       end
 
       # A finished job's portable status is "completed" whether it succeeded,
@@ -112,7 +125,7 @@ module OodApi
         rows = [
           ['Job', job.id], ['Cluster', cluster.id], ['Name', job.job_name || '(unnamed)'],
           ['Owner', job.job_owner], ['Status', job.status],
-          ['Scheduler state', details[:native_state]], ['Reason', details[:reason]],
+          ['Scheduler state', details[:native_state]], ['Reason', details[:reason]], ['Exit', details[:exit]],
           ['Queue', job.queue_name], ['Resources', resources(job)], ['Memory requested', memory(details)],
           ['Most memory used', details[:memory_used]],
           *times(job, details),
@@ -216,8 +229,8 @@ module OodApi
       def self.run(cluster_id:, days: nil, **_params)
         now = Time.now
         days = Handlers::Jobs.history_days(days)
-        jobs, _cluster = audited('list_historic_jobs',
-                                 cluster: cluster_id) do
+        jobs, cluster = audited('list_historic_jobs',
+                                cluster: cluster_id) do
           Handlers::Jobs.historic(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
@@ -225,7 +238,7 @@ module OodApi
             days:       days
           )
         end
-        text_response(historic_text(jobs, cluster_id, days, now))
+        text_response(historic_text(jobs, cluster, days, now))
       rescue Handlers::NotSupportedError => e
         # A cluster that keeps no history is an answer, not a failure: the
         # assistant can say so and look elsewhere.
@@ -236,11 +249,13 @@ module OodApi
       # hold thousands.
       HISTORY_LINES = 200
 
-      def self.historic_text(jobs, cluster_id, days, now)
+      def self.historic_text(jobs, cluster, days, now)
+        cluster_id = cluster.id
         window = "in the last #{days} day#{'s' unless days == 1}"
         return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
 
         shown = jobs.last(HISTORY_LINES)
+        Handlers::Jobs.with_accounting(cluster.job_adapter, shown.select { |j| j.status.completed? })
         lines = shown.map { |j| historic_line(j, now) }
         left_out = jobs.size - shown.size
         note = if left_out.positive?
@@ -262,9 +277,17 @@ module OodApi
           value = native[key].to_s.strip
           details << "#{label} #{value}" unless value.empty?
         end
-        ended = Handlers::JobDetails.ended(job, native)
-        details << "ended #{Handlers::JobDetails.when_text(ended, now)}" if ended
+        details.concat(ending(job, native, now))
         "- #{job.id}: #{job.job_name || '(unnamed)'} [#{details.join(', ')}]".scrub('?')
+      end
+
+      # How and when a finished job ended; nothing for one still going.
+      def self.ending(job, native, now)
+        return [] unless job.status.completed?
+
+        ended = Handlers::JobDetails.ended(job, native)
+        [Handlers::JobDetails.exit_text(native[:exit_code]),
+         ended && "ended #{Handlers::JobDetails.when_text(ended, now)}"].compact
       end
     end
 

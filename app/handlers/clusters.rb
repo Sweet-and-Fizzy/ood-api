@@ -2,6 +2,7 @@
 
 require 'ood_core'
 require_relative 'errors'
+require_relative 'slurm_command'
 
 module Handlers
   # Looks up the site's clusters and what their schedulers report: accounts,
@@ -61,6 +62,30 @@ module Handlers
       cluster = get(clusters: clusters, id: id)
       require_adapter_support!(cluster, :queues, 'list queues')
       Handlers.with_adapter(cluster, 'list queues') { cluster.job_adapter.queues }
+    end
+
+    # Queue names and, on Slurm, each partition's limits, from one scontrol
+    # call when it answers; ood_core's own queue list otherwise.
+    # @return [Array(Array<String>, Hash{String => Hash})]
+    def self.queues_with_limits(clusters:, id:)
+      cluster = get(clusters: clusters, id: id)
+      limits = partition_limits(cluster)
+      return [limits.keys, limits] unless limits.empty?
+
+      [queues(clusters: [cluster], id: id).map(&:name), {}]
+    end
+
+    # What Slurm says about each partition beyond its name, by name:
+    # its time limits, whether it is the default, its state, its size and
+    # GPUs, its memory defaults and limits, and the QoS it applies. ood_core
+    # keeps only the name and access lists. Empty for other schedulers or
+    # when scontrol can't be asked.
+    def self.partition_limits(cluster)
+      out = SlurmCommand.run(cluster.job_adapter, 'scontrol', 'show', 'partition', '-o')
+      out.to_s.lines.filter_map do |line|
+        fields = line.split.filter_map { |token| token.split('=', 2) if token.include?('=') }.to_h
+        fields['PartitionName'] && [fields['PartitionName'], fields]
+      end.to_h
     end
 
     def self.info(clusters:, id:)

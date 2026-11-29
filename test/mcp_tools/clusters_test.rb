@@ -101,6 +101,57 @@ class ListQueuesToolTest < Minitest::Test
     assert_match(/batch/, result.to_h[:content].first[:text])
   end
 
+  # ood_core keeps only a partition's name and access lists; its limits come
+  # from scontrol through the adapter's own command runner.
+  def test_slurm_partitions_show_their_limits
+    @adapter.expects(:queues).never
+    lines = [
+      'PartitionName=cpu Default=YES QoS=N/A DefaultTime=01:00:00 MaxTime=2-00:00:00 State=UP TotalCPUs=4 ' \
+      'TotalNodes=1 DefMemPerCPU=512 MaxMemPerNode=UNLIMITED TRES=cpu=4,mem=2600M,node=1,billing=4',
+      'PartitionName=gpu Default=NO QoS=gpu DefaultTime=01:00:00 MaxTime=1-00:00:00 State=UP TotalCPUs=4 ' \
+      'TotalNodes=1 DefMemPerCPU=512 MaxMemPerNode=2600 TRES=cpu=4,mem=2600M,node=1,billing=4,gres/gpu=2',
+      'PartitionName=long Default=NO QoS=N/A DefaultTime=NONE MaxTime=UNLIMITED State=DOWN TotalCPUs=8 TotalNodes=2',
+      'PartitionName=bigmem DefMemPerNode=64000 MaxMemPerCPU=8000 MaxMemPerNode=UNLIMITED DefMemPerCPU=0',
+      'PartitionName=scratch State='
+    ]
+    seen = nil
+    slurm = Object.new
+    slurm.define_singleton_method(:call) do |*args, **|
+      seen = args
+      "#{lines.join("\n")}\n"
+    end
+    slurm.singleton_class.send(:private, :call)
+    @adapter.instance_variable_set(:@slurm, slurm)
+
+    text = ListQueuesTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+
+    assert_equal ['scontrol', 'show', 'partition', '-o'], seen
+    assert_includes text, '- cpu: default partition, time limit 2 days (1 hour if a job asks for none), 1 node, ' \
+                          '4 CPUs, 512 MB per CPU by default, up'
+    assert_includes text, '- gpu: time limit 1 day (1 hour if a job asks for none), 1 node, 4 CPUs, 2 GPUs, ' \
+                          '512 MB per CPU by default, at most 2600 MB per node, QoS gpu, up'
+    assert_includes text, '- long: time limit none (unlimited), 2 nodes, 8 CPUs, down'
+    assert_includes text, '- bigmem: 64000 MB per node by default, at most 8000 MB per CPU'
+    assert_match(/^- scratch$/, text)
+  end
+
+  def test_other_schedulers_list_names_only
+    @adapter.stubs(:queues).returns([OodCore::Job::QueueInfo.new(name: 'batch')])
+
+    text = ListQueuesTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+
+    assert_equal "Queues on cluster1:\n- batch", text
+  end
+
+  def test_slurm_time_in_words
+    assert_equal '2 days', ListQueuesTool.slurm_time('2-00:00:00')
+    assert_equal '1 day 12 hours', ListQueuesTool.slurm_time('1-12:00:00')
+    assert_equal '15 minutes', ListQueuesTool.slurm_time('00:15:00')
+    assert_equal '1 hour 30 minutes', ListQueuesTool.slurm_time('1:30:00')
+    assert_equal 'none (unlimited)', ListQueuesTool.slurm_time('UNLIMITED')
+    assert_equal 'odd', ListQueuesTool.slurm_time('odd')
+  end
+
   def test_returns_error_for_missing_cluster
     OodApi::SiteClusters.stubs(:all).returns([])
     result = ListQueuesTool.call(server_context: nil, cluster_id: 'bad')
