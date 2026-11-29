@@ -110,6 +110,27 @@ class EfficiencySettingsTest < Minitest::Test
     assert_empty OodApi::EfficiencySettings.problems
   end
 
+  def test_a_lower_plain_threshold_pulls_the_default_strong_one_down
+    settings(efficiency: { cpu_plain: 60, gpu_plain: 10 })
+    assert_equal [60, 60, 10, 10], [rules.cpu_strong, rules.cpu_plain, rules.gpu_strong, rules.gpu_plain]
+    problems = OodApi::EfficiencySettings.problems
+    assert_equal 2, problems.size
+    assert_includes problems.join, 'cpu_plain 60 is below the built-in cpu_strong 65; cpu_strong is taken as 60'
+    assert_includes problems.join, 'gpu_plain 10'
+  end
+
+  def test_a_refused_strong_value_does_not_leave_the_default_above_plain
+    settings(efficiency: { cpu_strong: 60, clusters: { hpc: { cpu_plain: 50 } } })
+    assert_equal [50, 50], [rules.cpu_strong, rules.cpu_plain]
+    assert_equal [60, 80], [rules('other').cpu_strong, rules('other').cpu_plain]
+    assert_equal 2, OodApi::EfficiencySettings.problems.size
+  end
+
+  def test_a_bare_efficiency_key_has_no_problems
+    settings(efficiency: nil)
+    assert_empty OodApi::EfficiencySettings.problems
+  end
+
   def test_sections_of_the_wrong_shape_are_problems
     settings(efficiency: { clusters: ['hpc'], off: 'time_unused' })
     assert_empty rules.off

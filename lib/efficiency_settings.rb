@@ -176,7 +176,19 @@ module OodApi
         from_site << name
         return found
       end
-      DEFAULTS.fetch(name)
+      default_for(name, chosen, problems)
+    end
+
+    # The built-in strong threshold is held to the plain one in force too,
+    # so a site that only lowers the plain one does not invert the pair.
+    def default_for(name, chosen, problems)
+      default = DEFAULTS.fetch(name)
+      plain = PAIRS[name]
+      return default unless plain && default > chosen.fetch(plain)
+
+      problems << "#{plain} #{chosen[plain]} is below the built-in #{name} #{default}; " \
+                  "#{name} is taken as #{chosen[plain]}, so set #{name} too"
+      chosen[plain]
     end
 
     def off_rules(chain, problems, from_site)
