@@ -179,6 +179,20 @@ class HandlersJobUsageTest < Minitest::Test
     assert Handlers::Jobs.usage_for(@cluster, ['5'], interactive_ids: Set['5']).fetch('5').interactive
   end
 
+  # salloc and srun --pty run no batch script, so they have no batch step:
+  # an idle shell is idle by design, as an OnDemand session is.
+  def test_a_job_with_no_batch_step_is_interactive
+    salloc = [step('7.extern', 1, '1M'), step('7.0', 1, '200M')]
+    assert Handlers::JobUsage.of(job_row(SubmitLine: 'salloc -c 4 --mem=8G'), salloc).interactive
+    batch = [step('7.batch', 1, '200M'), step('7.extern', 1, '1M'), step('7.0', 1, '200M')]
+    refute Handlers::JobUsage.of(job_row, batch).interactive
+    refute Handlers::JobUsage.of(job_row, []).interactive
+  end
+
+  def test_the_demo_jobs_are_not_interactive
+    ['4300019', '4300072', '4300073'].each { |id| refute demo_usage(id).interactive, id }
+  end
+
   def test_ids_go_to_sacct_in_batches_of_two_hundred
     ids = (1..450).map(&:to_s)
     sizes = []

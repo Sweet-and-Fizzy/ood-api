@@ -66,8 +66,15 @@ module Handlers
           limit_seconds: duration(row['Timelimit'])&.round, cores_asked: count(row['ReqCPUS']),
           cores_allocated: count(row['AllocCPUS']), nodes: count(row['NNodes']),
           memory_directive: memory_directive(row['SubmitLine'], script_text), partition: row['Partition'],
-          interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX)
+          interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX) || no_batch_step?(steps)
         }.merge(tres(row), step_figures(steps))
+      end
+
+      # salloc and srun --pty run no batch script, so their steps have no
+      # batch step. With no step rows at all nothing is known, and the job
+      # is judged as a batch job.
+      def no_batch_step?(steps)
+        steps.any? && steps.none? { |step| step['JobID'].to_s.end_with?('.batch') }
       end
 
       def step_figures(steps)
