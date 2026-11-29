@@ -1,6 +1,6 @@
 Read-only `sacct` output captured on the demo cluster (made-up names), with `|` as the delimiter. ood-api's own calls use the unit separator; the test helpers swap `|` for it.
 
-- `demo_hpc_jobs.txt`: `sacct -j IDS -X -n -P --noconvert -o JobID,State,ReqMem,ReqCPUS,AllocCPUS,NNodes,Elapsed,Timelimit,ReqTRES,AllocTRES,Partition,User,JobName,AdminComment,SubmitLine`
+- `demo_hpc_jobs.txt`: `sacct -j IDS -X -n -P --noconvert -o JobID,State,ReqMem,ReqCPUS,AllocCPUS,NNodes,Elapsed,Timelimit,ReqTRES,AllocTRES,Partition,User,JobName,AdminComment,WorkDir,SubmitLine`
 - `demo_hpc_steps.txt`: `sacct -j IDS -n -P --noconvert -o JobID,State,NTasks,MaxRSS,TotalCPU` (job rows and step rows)
 - `demo_hpc_recent_ids.txt`: `sacct -j IDS -X -n -P -o JobID,Submit`
 

@@ -255,14 +255,16 @@ module Handlers
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
 
         usage[id] = JobUsage.of(row, rows[:steps].fetch(id, []), interactive: interactive_ids.include?(id),
-                                                                 script_text: script_text(row['SubmitLine']))
+                                                                 script_text: script_text(row))
       end
     end
 
-    def self.script_text(submit_line)
-      return nil if submit_line.to_s.strip.empty?
+    # A relative script is found from WorkDir, where sbatch ran, unless the
+    # submit line moved it with -D or --chdir.
+    def self.script_text(row)
+      return nil if row['SubmitLine'].to_s.strip.empty?
 
-      path = JobDetails.submitted_script({ submit_line: submit_line })
+      path = JobDetails.submitted_script({ submit_line: row['SubmitLine'], work_dir: row['WorkDir'] })
       path && Files.read(path: path, max_size: JobDetails::SCRIPT_LIMIT)
     rescue StandardError
       nil

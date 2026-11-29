@@ -17,6 +17,7 @@ class HandlersJobUsageTest < Minitest::Test
   # Usage for a demo job, through usage_for with sacct answering from the
   # captured output.
   def demo_usage(id)
+    Handlers::Files.stubs(:read).raises(Handlers::NotFoundError, 'File not found')
     stub_sacct(jobs:  sacct_output('demo_hpc_jobs.txt', JOB_COLUMNS, ids: [id]),
                steps: sacct_output('demo_hpc_steps.txt', STEP_COLUMNS, ids: [id]))
     Handlers::Jobs.usage_for(@cluster, [id]).fetch(id)
@@ -53,9 +54,9 @@ class HandlersJobUsageTest < Minitest::Test
     "#{values.join(SEP)}\n"
   end
 
-  def job_line(id, state: 'COMPLETED', name: 'run', submit_line: 'sbatch run.sh')
+  def job_line(id, state: 'COMPLETED', name: 'run', submit_line: 'sbatch run.sh', work_dir: '/home/jesse')
     line(id, state, '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1,cpu=1,mem=1G,node=1',
-         'billing=1,cpu=1,mem=1G,node=1', 'cpu', 'jesse', name, '', submit_line)
+         'billing=1,cpu=1,mem=1G,node=1', 'cpu', 'jesse', name, '', work_dir, submit_line)
   end
 
   def test_demo_oom_job_keeps_its_step_state_and_peak
@@ -147,7 +148,7 @@ class HandlersJobUsageTest < Minitest::Test
 
   def test_usage_rows_falls_back_without_submit_line
     old = line('9', 'COMPLETED', '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1', 'billing=1', 'cpu',
-               'jesse', 'run', '')
+               'jesse', 'run', '', '/home/jesse')
     stub_sacct(jobs: '', jobs_without_submit_line: old, steps: line('9.batch', 'COMPLETED', '1', '1000', '00:01:00'))
     usage = Handlers::Jobs.usage_for(@cluster, ['9']).fetch('9')
     assert_equal 'mem', usage.memory_directive
@@ -257,6 +258,26 @@ class HandlersJobUsageTest < Minitest::Test
     Handlers::Files.expects(:read).with(path: '/home/jesse/run.sh', max_size: Handlers::JobDetails::SCRIPT_LIMIT)
                    .returns("#!/bin/bash\n#SBATCH --mem-per-cpu=1G\n")
     assert_equal 'mem-per-cpu', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+  end
+
+  def test_usage_for_reads_a_relative_script_from_the_work_dir
+    stub_sacct(jobs: job_line('6', submit_line: 'sbatch run.sh', work_dir: '/home/jesse/proj'), steps: '')
+    Handlers::Files.expects(:read).with(path: '/home/jesse/proj/run.sh', max_size: Handlers::JobDetails::SCRIPT_LIMIT)
+                   .returns("#!/bin/bash\n#SBATCH --mem-per-cpu=1G\n")
+    assert_equal 'mem-per-cpu', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+  end
+
+  def test_a_script_moved_by_chdir_is_not_read
+    stub_sacct(jobs: job_line('6', submit_line: 'sbatch -D /elsewhere run.sh', work_dir: '/elsewhere'), steps: '')
+    Handlers::Files.expects(:read).never
+    assert_equal 'mem', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+  end
+
+  def test_recorded_zero_cpu_time_is_zero_percent
+    usage = Handlers::JobUsage.of(job_row(TotalCPU: '00:00:00', Elapsed: '01:00:00', ReqCPUS: '1'), [])
+    assert_in_delta 0.0, usage.cpu_percent
+    assert_in_delta 0.0, Handlers::JobUsage.of(job_row(TotalCPU: '00:00.000'), []).cpu_percent
+    assert_nil Handlers::JobUsage.of(job_row(TotalCPU: 'n/a'), []).cpu_percent
   end
 
   def test_usage_for_survives_an_unreadable_script

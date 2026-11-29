@@ -168,8 +168,10 @@ module Handlers
         total && nodes&.positive? ? total / nodes : nil
       end
 
+      # A recorded TotalCPU of zero is a real 0%; only the cores and run time
+      # must be above zero to divide by.
       def cpu_percent(cpu_seconds, cores, run_seconds)
-        return nil unless [cpu_seconds, cores, run_seconds].all? { |value| value&.positive? }
+        return nil unless cpu_seconds && [cores, run_seconds].all? { |value| value&.positive? }
 
         cpu_seconds.to_f / (cores * run_seconds) * 100
       end

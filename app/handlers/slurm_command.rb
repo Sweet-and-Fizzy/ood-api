@@ -44,7 +44,7 @@ module Handlers
     # build a command line past the system's limit.
     BATCH = 200
     USAGE_FIELDS = ['JobID', 'State', 'ReqMem', 'ReqCPUS', 'AllocCPUS', 'NNodes', 'Elapsed', 'Timelimit', 'ReqTRES',
-                    'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'SubmitLine'].freeze
+                    'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'WorkDir', 'SubmitLine'].freeze
     STEP_FIELDS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU'].freeze
 
     # What finished jobs asked for and used, from two sacct calls with

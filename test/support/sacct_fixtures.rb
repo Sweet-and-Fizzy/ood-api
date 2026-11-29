@@ -6,7 +6,8 @@
 module SacctFixtures
   DIR = File.expand_path('../fixtures/sacct', __dir__)
   JOB_COLUMNS = ['JobID', 'State', 'ReqMem', 'ReqCPUS', 'AllocCPUS', 'NNodes', 'Elapsed', 'Timelimit', 'ReqTRES',
-                 'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'SubmitLine'].freeze
+                 'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'WorkDir',
+                 'SubmitLine'].freeze
   STEP_COLUMNS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU'].freeze
   RECENT_COLUMNS = ['JobID', 'Submit'].freeze
   UNIT_SEPARATOR = "\x1F"
