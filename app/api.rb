@@ -390,7 +390,8 @@ module OodApi
         Handlers::Jobs.historic(
           clusters:   self.class.clusters,
           cluster_id: params[:cluster],
-          user:       current_user
+          user:       current_user,
+          days:       Handlers::Jobs.history_days(params[:days])
         )
       end
       { data: jobs.map { |j| job_json(j, cluster) } }.to_json

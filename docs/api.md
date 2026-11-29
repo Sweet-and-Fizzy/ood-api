@@ -576,11 +576,12 @@ The Historic Jobs API returns jobs from the scheduler's accounting database, inc
 Returns the authenticated user's jobs from the accounting database of a specified cluster.
 
 ```
-GET /api/v1/jobs/historic?cluster=:cluster_id
+GET /api/v1/jobs/historic?cluster=:cluster_id[&days=:days]
 ```
 
 **Parameters:**
 - `cluster` (query, required) - Cluster identifier
+- `days` (query, optional) - How many days back to look, from 1 to 366 (default 7)
 
 **Response:**
 ```json

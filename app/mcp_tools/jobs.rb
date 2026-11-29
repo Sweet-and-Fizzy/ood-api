@@ -11,8 +11,9 @@ module OodApi
     class ListJobsTool < Base
       tool_name 'list_jobs'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
-      description 'List the current user\'s jobs on a cluster that are queued, held or running, with why ' \
-                  'each waiting job is waiting and when the scheduler expects it to start'
+      description 'List the current user\'s jobs on a cluster that are queued, held or running, and those ' \
+                  'that ended in the last few minutes, with why each waiting job is waiting, when the ' \
+                  'scheduler expects it to start, and when each finished job ended'
       input_schema({
         type:       'object',
         properties: {
@@ -29,15 +30,16 @@ module OodApi
             user:       current_user
           )
         end
+        now = Time.now
         if jobs.empty?
           text = "No jobs found on cluster #{cluster_id} for user #{current_user}."
         else
           lines = jobs.map do |j|
-            waiting = Handlers::JobDetails.waiting_text(j)
+            timing = Handlers::JobDetails.timing_text(j, now)
             "- #{j.id}: #{j.job_name || '(unnamed)'} [#{status_text(j)}] queue=#{j.queue_name}" \
-              "#{" #{waiting}" if waiting}"
+              "#{" #{timing}" if timing}"
           end
-          text = "Found #{jobs.size} job(s) on #{cluster_id}:\n#{lines.join("\n")}"
+          text = "Found #{jobs.size} job(s) on #{cluster_id}:\n#{lines.join("\n")}\nChecked at: #{now.getlocal.iso8601}"
         end
         text_response(text)
       end
@@ -56,7 +58,7 @@ module OodApi
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'Get details for a specific job on a cluster: its status and the scheduler\'s own state, ' \
                   'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
-                  'its output and errors were written to'
+                  'its output and errors were written to, with their last lines for a job that failed'
       input_schema({
         type:       'object',
         properties: {
@@ -75,7 +77,30 @@ module OodApi
             job_id:     job_id
           )
         end
-        text_response(describe(job, cluster, Handlers::JobDetails.of(job, cluster.job_config[:adapter])))
+        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
+        text_response([describe(job, cluster, details), *failure_output(job, details)].join("\n\n"))
+      end
+
+      # For a job that ended without succeeding, the last lines of its output
+      # and error files. The cause is usually there, and the scheduler's own
+      # reason can mislead: Slurm reports a job killed for using too much
+      # memory by some sites' settings as JobLaunchFailure.
+      def self.failure_output(job, details)
+        state = details[:native_state]
+        return [] unless job.status.completed? && state && state != 'completed'
+
+        paths = [[:output, details[:output_path]], [:error, details[:error_path]]]
+        paths.uniq { |_kind, path| path }.filter_map { |kind, path| path && file_tail_text(kind, path) }
+      end
+
+      def self.file_tail_text(kind, path)
+        tail = Handlers::JobDetails.file_tail(path)
+        return "The #{kind} file is empty." if tail.strip.empty?
+
+        "Last lines of the #{kind} file, as the job wrote them:\n" \
+          "--- start of #{kind} file text ---\n#{tail.chomp}\n--- end of #{kind} file text ---"
+      rescue Handlers::Error => e
+        "The #{kind} file could not be read: #{e.message}."
       end
 
       # One line for each thing known about the job; unknown details are left out.
@@ -112,24 +137,24 @@ module OodApi
         details[:memory] && "#{details[:memory]} (per node, or per CPU if the job asked for memory per CPU)"
       end
 
-      # When it was submitted and started, how long it has run against its
-      # limit, and, for a pending job, when the scheduler expects it to start.
-      # The time of the answer comes with them, so the reader can work out
-      # what has changed since. Every time is in this process's local time
-      # zone, which a caller can set with TZ, and carries its UTC offset.
-      def self.times(job, details)
+      # When it was submitted and started, for a pending job when the
+      # scheduler expects it to start, for a finished one when it ended, and
+      # how long it has run against its limit. Each time says how long ago or
+      # how far ahead it is, and the time of the answer comes last. Every
+      # time is in this process's local time zone, which a caller can set
+      # with TZ, and carries its UTC offset.
+      def self.times(job, details, now = Time.now)
+        stamp = ->(time) { time && Handlers::JobDetails.when_text(time, now) }
         [
-          ['Submitted', local(job.submission_time) || 'N/A'],
-          ['Started', started(job) || 'N/A'],
-          ['Expected start', details[:expected_start]],
-          ['Run time so far', job.wallclock_time ? duration(job.wallclock_time) : 'N/A'],
+          ['Submitted', stamp.call(job.submission_time) || 'N/A'],
+          ['Started', stamp.call(started(job)) || 'N/A'],
+          ['Expected start', stamp.call(details[:expected_start])],
+          ['Ended', stamp.call(details[:ended])],
+          [job.status.completed? ? 'Run time' : 'Run time so far',
+           job.wallclock_time ? duration(job.wallclock_time) : 'N/A'],
           *limit_rows(job),
-          ['Checked at', local(Time.now)]
+          ['Checked at', now.getlocal.iso8601]
         ]
-      end
-
-      def self.local(time)
-        time&.getlocal&.iso8601
       end
 
       # A waiting job has not started. ood_core fills a waiting Slurm job's
@@ -138,7 +163,7 @@ module OodApi
       def self.started(job)
         return nil if job.status.queued? || job.status.queued_held?
 
-        local(job.dispatch_time)
+        job.dispatch_time
       end
 
       # The time limit and, while the job runs, the time left before it.
@@ -168,44 +193,55 @@ module OodApi
     class ListHistoricJobsTool < Base
       tool_name 'list_historic_jobs'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
-      description "List the user's jobs from a cluster's job accounting, finished ones and any still " \
-                  "queued or running, with each one's state in the scheduler's own words (such as " \
-                  'OUT_OF_MEMORY or TIMEOUT), the memory it asked for and the most it used, and how long ' \
-                  'it ran, where the scheduler reports them. Needs the cluster to keep job accounting.'
+      description "List the user's jobs from a cluster's job accounting over the last few days, finished " \
+                  "ones and any still queued or running, with each one's state in the scheduler's own words " \
+                  '(such as OUT_OF_MEMORY or TIMEOUT), the memory it asked for and the most it used, how long ' \
+                  'it ran and when it ended, where the scheduler reports them. Needs the cluster to keep ' \
+                  'job accounting.'
       input_schema({
         type:       'object',
         properties: {
-          cluster_id: { type: 'string', description: 'Cluster identifier' }
+          cluster_id: { type: 'string', description: 'Cluster identifier' },
+          days:       { type: 'integer', minimum: 1, maximum: Handlers::Jobs::MAX_HISTORY_DAYS,
+                        description: 'How many days back to look, counting from now ' \
+                                     "(default #{Handlers::Jobs::HISTORY_DAYS})" }
         },
         required:   ['cluster_id']
       })
 
-      def self.run(cluster_id:, **_params)
+      def self.run(cluster_id:, days: nil, **_params)
+        now = Time.now
+        days = Handlers::Jobs.history_days(days)
         jobs, _cluster = audited('list_historic_jobs',
                                  cluster: cluster_id) do
           Handlers::Jobs.historic(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
-            user:       current_user
+            user:       current_user,
+            days:       days,
+            now:        now
           )
         end
-        if jobs.empty?
-          text = "No historic jobs found on cluster #{cluster_id}."
-        else
-          lines = jobs.map { |j| historic_line(j) }
-          text = "Found #{jobs.size} historic job(s) on #{cluster_id}:\n#{lines.join("\n")}"
-        end
-        text_response(text)
+        text_response(historic_text(jobs, cluster_id, days, now))
       rescue Handlers::NotSupportedError => e
         # A cluster that keeps no history is an answer, not a failure: the
         # assistant can say so and look elsewhere.
         text_response(e.message)
       end
 
+      def self.historic_text(jobs, cluster_id, days, now)
+        window = "in the last #{days} day#{'s' unless days == 1}"
+        return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
+
+        lines = jobs.map { |j| historic_line(j, now) }
+        "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}\n" \
+          "Checked at: #{now.getlocal.iso8601}"
+      end
+
       # One job: its id and name, then how it ended in the scheduler's own
       # words, since ood_core reports a job that ran out of memory, timed out
-      # or failed all as completed.
-      def self.historic_line(job)
+      # or failed all as completed, and when it ended.
+      def self.historic_line(job, now = Time.now)
         native = job.native.is_a?(Hash) ? job.native : {}
         state = native[:state].to_s.strip
         details = [state.empty? ? job.status.to_s : state]
@@ -213,6 +249,8 @@ module OodApi
           value = native[key].to_s.strip
           details << "#{label} #{value}" unless value.empty?
         end
+        ended = Handlers::JobDetails.ended(job, native)
+        details << "ended #{Handlers::JobDetails.when_text(ended, now)}" if ended
         "- #{job.id}: #{job.job_name || '(unnamed)'} [#{details.join(', ')}]".scrub('?')
       end
     end

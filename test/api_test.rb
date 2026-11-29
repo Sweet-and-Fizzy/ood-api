@@ -279,6 +279,19 @@ class ApiTest < Minitest::Test
     assert_equal '12345', json_response['data'].first['job_id']
   end
 
+  def test_job_history_takes_a_days_window
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    mock_adapter.expects(:info_historic).with(has_entry(:opts, has_key(:from))).returns([])
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+
+    get '/api/v1/jobs/historic', { cluster: 'cluster1', days: '30' }, auth_header(token)
+    assert last_response.ok?
+
+    get '/api/v1/jobs/historic', { cluster: 'cluster1', days: 'a week' }, auth_header(token)
+    assert_equal 400, last_response.status
+  end
+
   # `native` arrives as whatever JSON the caller sent. The audit field called
   # join on it unguarded, so a String or Hash raised and a client error
   # surfaced as a 500 — while Handlers::Jobs.validate_native_paths! tolerates

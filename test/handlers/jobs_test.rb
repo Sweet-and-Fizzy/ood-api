@@ -313,12 +313,33 @@ class HandlersJobsTest < Minitest::Test
   # historic
 
   def test_historic_returns_jobs_and_cluster
-    @adapter.expects(:info_historic).with(opts: { show_steps: true })
+    @adapter.expects(:info_historic).with(has_entry(:opts, has_entry(:show_steps, true)))
             .returns([mock_job_info(id: '100'), mock_job_info(id: '101')])
     jobs, cluster = Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'testuser')
     assert_equal 2, jobs.size
     assert_equal '100', jobs[0].id
     assert_equal :cluster1, cluster.id
+  end
+
+  # Without a start, sacct lists only jobs since midnight, so just after
+  # midnight a user's history would look empty.
+  def test_historic_looks_back_a_week_unless_told_otherwise
+    now = Time.local(2026, 11, 29, 0, 6, 0)
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: '2026-11-22T00:06:00' }).returns([])
+    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', now: now)
+
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: '2026-11-28T00:06:00' }).returns([])
+    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: 1, now: now)
+  end
+
+  def test_history_days_must_be_a_whole_number_in_range
+    assert_equal 7, Handlers::Jobs.history_days(nil)
+    assert_equal 7, Handlers::Jobs.history_days('')
+    assert_equal 30, Handlers::Jobs.history_days('30')
+    assert_equal 30, Handlers::Jobs.history_days(30)
+    ['0', '367', '-1', 'a week', '1.5'].each do |bad|
+      assert_raises(Handlers::ValidationError, bad) { Handlers::Jobs.history_days(bad) }
+    end
   end
 
   def test_historic_filters_by_user
@@ -442,6 +463,55 @@ class HandlersJobsTest < Minitest::Test
     found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300052')
     assert_equal ['4300052', 'jesse'], [found.id, found.job_owner]
     assert_equal ['FAILED', '500808K'], [found.native[:state], found.native[:max_rss]]
+  end
+
+  # A Slurm adapter's command runner, which ood_core keeps private.
+  class FakeSlurm
+    def initialize(output = nil, &block)
+      @output = output
+      @block = block
+    end
+
+    private
+
+    def call(*args, **)
+      @block ? @block.call(*args) : @output
+    end
+  end
+
+  def aged_out_job(id)
+    @adapter.stubs(:info).returns(completed_shell(id))
+    job = OodCore::Job::Info.new(id: id, job_owner: 'jesse', status: OodCore::Job::Status.new(state: :completed),
+                                 native: { state: 'FAILED' })
+    @adapter.stubs(:info_historic).returns([job])
+  end
+
+  # Accounting keeps where a finished job ran and how it was submitted, which
+  # say where its output went; ood_core's history leaves both out.
+  def test_an_aged_out_job_gets_its_working_directory_and_submit_line_from_accounting
+    aged_out_job('4300058')
+    seen = nil
+    slurm = FakeSlurm.new do |*args|
+      seen = args
+      "/home/jesse/project\x1Fsbatch --parsable fit_curves.sh\n"
+    end
+    @adapter.instance_variable_set(:@slurm, slurm)
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300058')
+
+    assert_equal ['sacct', '-j', '4300058', '-X'], seen.first(4)
+    assert_equal '/home/jesse/project', found.native[:work_dir]
+    assert_equal 'sbatch --parsable fit_curves.sh', found.native[:submit_line]
+  end
+
+  def test_an_aged_out_job_is_still_found_when_accounting_cannot_say_how_it_was_submitted
+    aged_out_job('4300059')
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new { raise OodCore::JobAdapterError, 'sacct: invalid field' })
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300059')
+
+    assert_equal '4300059', found.id
+    refute found.native.key?(:work_dir)
   end
 
   # What an adapter returns for an id it does not know, or for a job that

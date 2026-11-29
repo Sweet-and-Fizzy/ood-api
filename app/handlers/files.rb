@@ -197,7 +197,16 @@ module Handlers
       false
     end
 
-    def self.read(path:, max_size: nil)
+    # Up to `limit` bytes of a file both backends have opened and checked,
+    # from its start or, with `from_end`, its end.
+    def self.read_open(file, limit:, refuse_larger:, from_end:)
+      raise PayloadTooLargeError, "File too large (max #{limit} bytes)" if refuse_larger && file.stat.size > limit
+
+      file.seek([file.stat.size - limit, 0].max) if from_end
+      file.read(limit) || ''
+    end
+
+    def self.read(path:, max_size: nil, from_end: false)
       # Guard here as well as at the route: MCP passes max_size straight
       # through, and a negative would reach File.read and raise ArgumentError.
       # `to_i` is not safe on its own — JSON's `1e400` parses to
@@ -207,7 +216,7 @@ module Handlers
 
       limit = max_size ? [Integer(max_size), MAX_FILE_READ].min : MAX_FILE_READ
       translating_errors('File not found') do
-        backend.read(inside_root(checked_path(path)), limit: limit, refuse_larger: !max_size)
+        backend.read(inside_root(checked_path(path)), limit: limit, refuse_larger: !max_size, from_end: from_end)
       end
     end
 
