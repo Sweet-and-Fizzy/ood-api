@@ -262,7 +262,7 @@ and Cursor — including auto-refreshing tokens — is in
 
 ### 3.2 Available tools
 
-Up to 27 tools, grouped by area, required parameters in **bold**. A site
+Up to 28 tools, grouped by area, required parameters in **bold**. A site
 chooses which to enable: by default only the ones that list and read, with job
 submission and file writes turned on separately. Your client shows the ones
 your site offers. Chatting
@@ -298,6 +298,7 @@ check yours before trusting it with write access.
 | `list_jobs` | **cluster_id** | List your active jobs |
 | `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job |
 | `list_historic_jobs` | **cluster_id** | List completed jobs (accounting) |
+| `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: memory and time failures, and resources asked for but unused |
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job |
 | `cancel_job` | **cluster_id**, **job_id** | Cancel a job |
 | `hold_job` | **cluster_id**, **job_id** | Hold a queued job |

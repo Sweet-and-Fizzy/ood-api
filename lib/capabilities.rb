@@ -23,7 +23,8 @@ module OodApi
   module Capabilities
     GROUPS = {
       'read'        => ['list_clusters', 'get_cluster', 'list_accounts', 'list_queues', 'get_cluster_info',
-                        'list_jobs', 'get_job', 'list_historic_jobs', 'list_files', 'find_files', 'read_file',
+                        'list_jobs', 'get_job', 'list_historic_jobs', 'check_my_jobs', 'list_files', 'find_files',
+                        'read_file',
                         'list_env', 'get_env', 'list_interactive_sessions', 'list_interactive_apps',
                         'list_software', 'get_quota_and_balance', 'list_projects', 'get_project', 'open_launcher'],
       'jobs'        => ['submit_job', 'cancel_job', 'hold_job', 'release_job'],

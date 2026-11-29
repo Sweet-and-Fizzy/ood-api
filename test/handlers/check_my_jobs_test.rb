@@ -1,0 +1,377 @@
+# frozen_string_literal: true
+
+require_relative '../test_helper'
+require_relative '../support/sacct_fixtures'
+require_relative '../../app/handlers/check_my_jobs'
+
+# The few things most worth changing across a user's recent jobs. ood-api
+# runs as jesse, and the jobs are jesse's.
+class HandlersCheckMyJobsTest < Minitest::Test
+  include TestHelpers
+  include SacctFixtures
+
+  MIB = 1024**2
+  GIB = 1024**3
+  # The demo's jobs, most recently submitted first; jobs submitted in the
+  # same second keep sacct's order.
+  DEMO_IDS = ['4300111', '4300109', '4300073', '4300074', '4300075', '4300076', '4300072', '4300060', '4300058',
+              '4300021', '4300019'].freeze
+
+  def setup
+    @cluster = mock_cluster(id: 'hpc')
+    @adapter = mock('adapter')
+    @cluster.stubs(:job_adapter).returns(@adapter)
+    @clusters = [@cluster]
+    Handlers::Sessions.stubs(:records).returns([])
+    Handlers::Jobs.stubs(:script_text).returns(nil)
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
+    Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
+  end
+
+  def rules(off: [], **values)
+    OodApi::EfficiencySettings::Rules.new(*OodApi::EfficiencySettings::DEFAULTS.merge(values).values, off, Set.new)
+  end
+
+  # A finished job as usage_for gives it, from Slurm accounting: one node,
+  # one task a step, so its memory figures are trustworthy.
+  def usage(id, name: 'sim', state: 'COMPLETED', run: 3600, limit: 7200, cores: 1, cpu: 95, request: GIB, # rubocop:disable Metrics/ParameterLists
+            peak: 900 * MIB, gpus: 0, gpu: nil, **fields)
+    Handlers::JobUsage.new(
+      id: id, owner: 'jesse', name: name, source: 'Slurm accounting', state: state, step_states: [state],
+      completed: state == 'COMPLETED', run_seconds: run, limit_seconds: limit, cores_asked: cores,
+      cores_allocated: cores, cpu_seconds: cores * run * cpu / 100.0, cpu_percent: cpu, nodes: 1,
+      memory_requested: request, memory_per_node: request, memory_peak: peak, memory_peak_node: peak,
+      memory_trusted: true, memory_directive: 'mem', gpus: gpus, gpu_percent: gpu,
+      gpu_idle_count: gpu&.zero? ? gpus : 0, billing: 1, partition: 'cpu', interactive: false
+    ).tap { |made| fields.each { |field, value| made[field] = value } }
+  end
+
+  # The cluster's recent jobs, most recently submitted first.
+  def history(*usages, cluster: @cluster)
+    ids = usages.map(&:id)
+    Handlers::SlurmCommand.stubs(:recent_job_ids).with(cluster.job_adapter, 'jesse', 7).returns(ids)
+    Handlers::Jobs.stubs(:usage_for).with(cluster, ids, anything).returns(usages.to_h { |u| [u.id, u] })
+  end
+
+  def check(**options)
+    Handlers::CheckMyJobs.run(clusters: @clusters, cluster_id: 'hpc', user: 'jesse', days: 7, **options)
+  end
+
+  def rule_names(item)
+    item[:findings].map(&:rule)
+  end
+
+  # The demo's own sacct output: the job list, then usage_rows' answer.
+  def demo_history
+    Handlers::SlurmCommand.stubs(:run)
+                          .with(@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SacctFixtures::UNIT_SEPARATOR,
+                                '-u', 'jesse', '-S', 'now-7days', '-o', 'JobID,Submit')
+                          .returns(sacct_output('demo_hpc_recent_ids.txt', SacctFixtures::RECENT_COLUMNS))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, DEMO_IDS).returns(fixture_usage_rows(DEMO_IDS))
+  end
+
+  def test_the_demo_history_gives_the_agreed_story
+    demo_history
+
+    result = Handlers::CheckMyJobs.run(clusters: @clusters, cluster_id: 'hpc', user: 'jesse', days: 7)
+
+    assert_equal([['fit-curves', 'out_of_memory'], ['train-model', 'gpu_unused'], ['align-reads', 'memory_unused']],
+                 result.items.map { |i| [i[:job_name], i[:findings].first.rule] })
+    assert_equal ['4300019', '4300021', '4300058', '4300060', '4300109', '4300111'], result.items.first[:job_ids].sort
+    assert_match(/runs at 1G completed/, result.items.first[:findings].first.next_step)
+    assert result.items.first[:findings].first.next_step.end_with?('Offer to resubmit it with that change.')
+    assert_equal ['4300073', '4300074', '4300075', '4300076'], result.items.last[:job_ids].sort
+    assert_equal 11, result.looked_at
+    assert_equal ['hpc'], result.clusters
+    assert_empty result.capped
+    assert_empty result.skipped
+    assert_equal 0, result.left_out
+  end
+
+  def test_a_failure_group_names_its_failed_runs
+    demo_history
+
+    result = check
+    item = result.items.first
+
+    assert_equal ['4300109', '4300058', '4300019'], item[:failed_ids]
+    assert_equal 6, item[:runs]
+    assert_equal({ mem: '1G' }, item[:findings].first.suggestion)
+  end
+
+  def test_recent_job_ids_are_plain_ids_most_recent_first
+    out = ["4300019\x1F2026-11-28T16:08:25\n", "4300111\x1F2026-11-29T20:51:24\n",
+           "123_[1-5]\x1F2026-11-29T21:00:00\n", "4300058\x1F2026-11-28T19:53:23\n", "\n"].join
+    Handlers::SlurmCommand.expects(:run)
+                          .with(@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', "\x1F", '-u', 'jesse',
+                                '-S', 'now-3days', '-o', 'JobID,Submit')
+                          .returns(out)
+
+    assert_equal ['4300111', '4300058', '4300019'], Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 3)
+  end
+
+  def test_recent_job_ids_refuse_a_missing_user
+    Handlers::SlurmCommand.expects(:run).never
+
+    assert_raises(Handlers::ConfigurationError) { Handlers::SlurmCommand.recent_job_ids(@adapter, ' ', 7) }
+  end
+
+  # sacct that fails gives nothing, which is not the same as no jobs.
+  def test_recent_job_ids_say_when_sacct_gave_no_answer
+    Handlers::SlurmCommand.stubs(:run).returns(nil)
+
+    assert_raises(Handlers::AdapterError) { Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 7) }
+  end
+
+  def test_failures_rank_by_work_lost
+    quick = (1..3).map do |n|
+      usage("10#{n}", name: 'quick', state: 'OUT_OF_MEMORY', run: 20, request: 256 * MIB, peak: 256 * MIB)
+    end
+    long = usage('100', name: 'long-sim', state: 'TIMEOUT', run: 6 * 3600, limit: 6 * 3600)
+    history(*quick, long)
+
+    result = check
+
+    assert_equal([['long-sim', 'out_of_time'], ['quick', 'out_of_memory']],
+                 result.items.map { |i| [i[:job_name], i[:findings].first.rule] })
+  end
+
+  def test_one_slightly_oversized_job_is_not_volunteered
+    history(usage('200', run: 3600, limit: 4500, peak: 600 * MIB))
+
+    result = check
+
+    assert_equal 1, result.looked_at
+    assert_empty result.items
+    assert_equal 0, result.left_out
+  end
+
+  def test_forty_oversized_runs_are_one_item
+    runs = (1..40).map { |n| usage((3000 + n).to_s, name: 'align', run: 3600, limit: 4500, peak: 300 * MIB) }
+    history(*runs.reverse)
+
+    result = check
+
+    assert_equal 1, result.items.size
+    item = result.items.first
+    assert_equal 40, item[:runs]
+    assert_equal runs.map(&:id).sort, item[:job_ids].sort
+    assert_equal ['memory_unused'], rule_names(item)
+    # The unused memory is the group's, summed over its runs.
+    assert_in_delta 40 * (1024 - 300) / 1024.0, item[:findings].first.unused[:memory_gb_hours], 0.2
+  end
+
+  def test_a_group_with_a_memory_failure_is_not_told_to_ask_for_less
+    completed = (1..3).map { |n| usage("40#{n}", run: 3600, limit: 4500, peak: 400 * MIB) }
+    failed = usage('404', state: 'OUT_OF_MEMORY', run: 1800, limit: 4500, peak: GIB)
+    history(failed, *completed.reverse)
+
+    result = check
+
+    assert_equal 1, result.items.size
+    assert_equal ['out_of_memory'], rule_names(result.items.first)
+    assert_match(/runs at 1G completed/, result.items.first[:findings].first.next_step)
+  end
+
+  def test_group_suggestion_uses_the_largest_peak_and_longest_run
+    runs = [usage('501', run: 3600, limit: 8 * 3600, peak: 100 * MIB),
+            usage('502', run: 3 * 3600, limit: 8 * 3600, peak: 200 * MIB),
+            usage('503', run: 2 * 3600, limit: 8 * 3600, peak: 300 * MIB)]
+    history(*runs.reverse)
+
+    item = check.items.first
+    found = item[:findings].to_h { |finding| [finding.rule, finding] }
+
+    assert_equal({ mem: '400M' }, found['memory_unused'].suggestion)
+    assert_equal({ time: '3:45:00' }, found['time_unused'].suggestion)
+  end
+
+  def test_sessions_are_left_out_unless_asked
+    session = usage('600', name: 'ondemand/sys/dashboard/sys/jupyter', run: 10 * 3600, limit: 12 * 3600,
+                           gpus: 1, gpu: 5, interactive: true)
+    history(session)
+
+    assert_empty check.items
+
+    item = check(include_sessions: true).items.first
+    assert_equal ['idle_session'], rule_names(item)
+    assert_equal ['600'], item[:job_ids]
+  end
+
+  def test_a_cluster_without_history_is_skipped_with_a_generic_reason
+    broken = mock_cluster(id: 'broken')
+    broken_adapter = mock('broken_adapter')
+    broken.stubs(:job_adapter).returns(broken_adapter)
+    other = mock_cluster(id: 'pbs', adapter: 'pbspro')
+    @clusters = [broken, @cluster, other]
+    Handlers::SlurmCommand.stubs(:recent_job_ids).with(broken_adapter, 'jesse', 7)
+                          .raises(Handlers::AdapterError, 'sacct: error: slurmdbd: connection refused')
+    history(usage('700', name: 'oom', state: 'OUT_OF_MEMORY', run: 20, request: 256 * MIB, peak: 256 * MIB))
+
+    result = Handlers::CheckMyJobs.run(clusters: @clusters, user: 'jesse')
+
+    assert_equal ['hpc'], result.clusters
+    assert_equal ["broken: job history isn't available"], result.skipped
+    assert_equal(['oom'], result.items.map { |i| i[:job_name] })
+  end
+
+  def test_a_named_cluster_on_another_scheduler_says_it_has_no_history_here
+    @clusters = [mock_cluster(id: 'pbs', adapter: 'pbspro')]
+    Handlers::SlurmCommand.expects(:recent_job_ids).never
+
+    result = Handlers::CheckMyJobs.run(clusters: @clusters, cluster_id: 'pbs', user: 'jesse')
+
+    assert_equal ["pbs: job history isn't available"], result.skipped
+    assert_empty result.clusters
+  end
+
+  def test_at_most_five_items_and_three_failures
+    failures = (1..6).map do |n|
+      usage("80#{n}", name: "fail-#{n}", state: 'OUT_OF_MEMORY', run: 20, request: 256 * MIB, peak: 256 * MIB)
+    end
+    plain = (1..3).flat_map do |n|
+      (1..3).map { |r| usage("9#{n}#{r}", name: "big-#{n}", run: 3600, limit: 4500, peak: 300 * MIB) }
+    end
+    history(*failures, *plain)
+
+    result = check
+
+    assert_equal 5, result.items.size
+    assert_equal(3, result.items.count { |i| i[:findings].first.failure })
+    assert_equal 4, result.left_out
+  end
+
+  def test_capped_history_is_reported
+    OodApi::EfficiencySettings.stubs(:for).returns(rules(check_max_jobs: 2))
+    runs = (1..5).map { |n| usage("95#{n}") }.reverse
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns(runs.map(&:id))
+    Handlers::Jobs.expects(:usage_for).with(@cluster, ['955', '954'], anything)
+                  .returns(runs.first(2).to_h { |u| [u.id, u] })
+
+    result = check
+
+    assert_equal 2, result.looked_at
+    assert_equal({ 'hpc' => 5 }, result.capped)
+  end
+
+  def test_another_users_jobs_are_not_looked_at
+    history(usage('990', owner: 'whimb', state: 'OUT_OF_MEMORY', run: 20, request: 256 * MIB, peak: 256 * MIB))
+
+    result = check
+
+    assert_equal 0, result.looked_at
+    assert_empty result.items
+  end
+
+  def test_days_are_checked
+    assert_raises(Handlers::ValidationError) { check(days: 31) }
+    assert_raises(Handlers::ValidationError) { check(days: 0) }
+  end
+end
+
+# The check_my_jobs tool's answer, from the demo history.
+class CheckMyJobsToolTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+  include SacctFixtures
+
+  def setup
+    @cluster = mock_cluster(id: 'hpc')
+    @adapter = mock('adapter')
+    @cluster.stubs(:job_adapter).returns(@adapter)
+    OodApi::SiteClusters.stubs(:all).returns([@cluster])
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
+    Handlers::Sessions.stubs(:records).returns([])
+    Handlers::Jobs.stubs(:script_text).returns(nil)
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
+    Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
+  end
+
+  def demo_ids
+    HandlersCheckMyJobsTest::DEMO_IDS
+  end
+
+  def tool_text(**params)
+    CheckMyJobsTool.call(server_context: nil, **params).to_h[:content].first[:text]
+  end
+
+  def test_the_answer_lists_each_item_with_its_runs_and_findings
+    Handlers::SlurmCommand.stubs(:recent_job_ids).with(@adapter, 'jesse', 7).returns(demo_ids)
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids).returns(fixture_usage_rows(demo_ids))
+
+    text = tool_text(cluster_id: 'hpc')
+
+    assert text.start_with?("Looked at 11 finished jobs on hpc over the last 7 days.\n")
+    assert_includes text, '6 runs of fit-curves on hpc (jobs 4300111, 4300109, 4300060, 4300058, 4300021, 4300019)'
+    assert_includes text, '3 of them failed: 4300109, 4300058, 4300019.'
+    assert_includes text, '1 run of train-model on hpc (job 4300072)'
+    assert_includes text, '4 runs of align-reads on hpc'
+    assert_match(/^- \[strong\] out_of_memory: /, text)
+    assert_match(/^- \[plain\] memory_unused: /, text)
+    assert text.end_with?('get_job gives the detail for one job.')
+    refute_includes text, 'looked at the'
+  end
+
+  def test_nothing_eligible_is_said_plainly
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns(['4300021'])
+    Handlers::SlurmCommand.stubs(:usage_rows).returns(fixture_usage_rows(['4300021']))
+
+    text = tool_text(cluster_id: 'hpc', days: 3)
+
+    assert_equal "Looked at 1 finished job on hpc over the last 3 days.\nNothing in them stands out to change.",
+                 text
+  end
+
+  def test_a_capped_and_a_skipped_cluster_are_said
+    broken = mock_cluster(id: 'broken')
+    broken.stubs(:job_adapter).returns(mock('broken_adapter'))
+    OodApi::SiteClusters.stubs(:all).returns([@cluster, broken])
+    OodApi::EfficiencySettings.stubs(:for).returns(
+      OodApi::EfficiencySettings::Rules.new(*OodApi::EfficiencySettings::DEFAULTS.merge(check_max_jobs: 2).values,
+                                            [], Set.new)
+    )
+    Handlers::SlurmCommand.stubs(:recent_job_ids).with(@adapter, 'jesse', 7).returns(demo_ids)
+    Handlers::SlurmCommand.stubs(:recent_job_ids).with(broken.job_adapter, 'jesse', 7)
+                          .raises(Handlers::AdapterError, 'sacct: error: slurmdbd: connection refused')
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids.first(2))
+                          .returns(fixture_usage_rows(demo_ids.first(2)))
+
+    text = tool_text
+
+    assert_includes text, 'On hpc it looked at the 2 most recent of 11.'
+    assert_includes text, "broken: job history isn't available"
+    refute_includes text, 'slurmdbd'
+  end
+
+  def test_no_jobs_at_all_is_said_plainly
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns([])
+
+    assert_equal "Looked at 0 finished jobs on hpc over the last 7 days.\nThere were no finished jobs to look at.",
+                 tool_text(cluster_id: 'hpc')
+  end
+
+  def test_groups_beyond_five_are_counted
+    result = Handlers::CheckMyJobs::Result.new(looked_at: 9, capped: {}, clusters: ['hpc'], skipped: [], items: [
+                                                 { cluster_id: 'hpc', job_name: 'a', job_ids: ['1'], runs: 1,
+                                                   failed_ids: ['1'], findings: [] }
+                                               ], left_out: 4, sessions_left_out: 1)
+
+    text = CheckMyJobsTool.answer(result, 7)
+
+    assert_includes text, '1 interactive session left out; include_sessions looks at them too.'
+    assert text.end_with?('4 more jobs have findings not shown here; list_historic_jobs marks each run that has ' \
+                          'one. get_job gives the detail for one job.')
+  end
+
+  def test_days_out_of_range_is_an_error
+    result = CheckMyJobsTool.call(server_context: nil, days: 60).to_h
+
+    assert result[:isError]
+    assert_includes result[:content].first[:text], 'days must be between 1 and 30'
+  end
+
+  def test_the_tool_says_when_to_use_it
+    assert_includes CheckMyJobsTool.description, "Use it when the user asks how their jobs are doing or doesn't " \
+                                                 'know what to ask.'
+  end
+end

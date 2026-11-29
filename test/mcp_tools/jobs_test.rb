@@ -788,20 +788,6 @@ class JobEfficiencyToolsTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  # usage_rows' answer for these demo jobs: each job's row, with TotalCPU
-  # from its own row in the steps capture, and its steps.
-  def fixture_usage_rows(ids)
-    jobs = sacct_job_rows.slice(*ids)
-    steps = {}
-    sacct_step_rows.each do |row|
-      job, part = row['JobID'].split('.', 2)
-      next unless jobs[job]
-
-      part ? (steps[job] ||= []) << row : jobs[job] = jobs[job].merge('TotalCPU' => row['TotalCPU'])
-    end
-    { jobs: jobs, steps: steps }
-  end
-
   # A demo job as get_job finds it in accounting once it has left the queue.
   def demo_job(id, owner: 'jesse', status: :completed)
     row = sacct_job_rows.fetch(id)

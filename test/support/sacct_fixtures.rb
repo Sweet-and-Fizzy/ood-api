@@ -27,6 +27,20 @@ module SacctFixtures
     fixture_rows('demo_hpc_recent_ids.txt', RECENT_COLUMNS)
   end
 
+  # usage_rows' answer for these demo jobs: each job's row, with TotalCPU
+  # from its own row in the steps capture, and its steps.
+  def fixture_usage_rows(ids)
+    jobs = sacct_job_rows.slice(*ids)
+    steps = {}
+    sacct_step_rows.each do |row|
+      job, part = row['JobID'].split('.', 2)
+      next unless jobs[job]
+
+      part ? (steps[job] ||= []) << row : jobs[job] = jobs[job].merge('TotalCPU' => row['TotalCPU'])
+    end
+    { jobs: jobs, steps: steps }
+  end
+
   def fixture_admin_comment(id)
     sacct_job_rows.fetch(id)['AdminComment']
   end

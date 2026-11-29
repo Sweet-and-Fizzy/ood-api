@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'set'
+require_relative 'base'
+require_relative '../../lib/site_clusters'
 require_relative '../handlers/clusters'
 require_relative '../handlers/findings'
 require_relative '../handlers/job_usage'
@@ -227,6 +229,92 @@ module OodApi
           value = @limits.dig(partition.to_s, 'MaxMemPerNode').to_s
           value.match?(/\A\d+\z/) ? value.to_i : nil
         end
+      end
+    end
+
+    # MCP tool: the few things most worth changing across the user's recent
+    # finished jobs.
+    class CheckMyJobsTool < Base
+      tool_name 'check_my_jobs'
+      annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
+      description "Look over the user's finished jobs from the last few days and report the few things most " \
+                  'worth changing: jobs that failed for memory or time, and resources asked for but unused, with ' \
+                  'the suggested change. Read-only. Use it when the user asks how their jobs are doing or ' \
+                  "doesn't know what to ask."
+      input_schema({
+        type:       'object',
+        properties: {
+          cluster_id:       { type:        'string',
+                              description: 'Cluster identifier; every cluster the user can see when left out' },
+          days:             { type: 'integer', minimum: 1, maximum: 30,
+                              description: 'How many days back to look, counting from now (default 7)' },
+          include_sessions: { type:        'boolean',
+                              description: 'Look at interactive sessions too (default false)' }
+        }
+      })
+
+      def self.run(cluster_id: nil, days: nil, include_sessions: false, **_params)
+        # The handler builds on Efficiency, so it is loaded once this file is.
+        require_relative '../handlers/check_my_jobs'
+        days = Handlers::Jobs::HISTORY_DAYS if days.nil?
+        result = audited('check_my_jobs', cluster: cluster_id) do
+          Handlers::CheckMyJobs.run(clusters: SiteClusters.all, cluster_id: cluster_id, user: scheduler_user,
+                                    days: days, include_sessions: include_sessions == true)
+        end
+        text_response(answer(result, days.to_i))
+      end
+
+      def self.answer(result, days)
+        where = result.clusters.empty? ? '' : " on #{result.clusters.join(', ')}"
+        opening = "Looked at #{Handlers::Findings.plural(result.looked_at, 'finished job')}#{where} over the last " \
+                  "#{Handlers::Findings.plural(days, 'day')}."
+        notes = [opening, *capped_lines(result), *skipped_line(result), *sessions_line(result)]
+        return [*notes, nothing(result)].join("\n") if result.items.empty?
+
+        blocks = result.items.map { |item| item_lines(item).join("\n") }
+        [notes.join("\n"), *blocks, closing(result)].join("\n\n")
+      end
+
+      def self.nothing(result)
+        result.looked_at.zero? ? 'There were no finished jobs to look at.' : 'Nothing in them stands out to change.'
+      end
+
+      def self.capped_lines(result)
+        result.capped.map do |cluster, total|
+          most = OodApi::EfficiencySettings.for(cluster).check_max_jobs
+          "On #{cluster} it looked at the #{most} most recent of #{total}."
+        end
+      end
+
+      def self.skipped_line(result)
+        result.skipped.empty? ? [] : ["Not looked at: #{result.skipped.join('; ')}."]
+      end
+
+      def self.sessions_line(result)
+        count = result.sessions_left_out
+        return [] unless count.positive?
+
+        ["#{Handlers::Findings.plural(count, 'interactive session')} left out; include_sessions looks at them too."]
+      end
+
+      def self.item_lines(item)
+        runs = item[:runs]
+        header = "#{Handlers::Findings.plural(runs, 'run')} of #{item[:job_name]} on #{item[:cluster_id]} " \
+                 "(#{runs == 1 ? 'job' : 'jobs'} #{item[:job_ids].join(', ')})"
+        failed = item[:failed_ids]
+        failed_line = if runs > 1 && failed.size == runs then 'All of them failed.'
+                      elsif runs > 1 && failed.any? then "#{failed.size} of them failed: #{failed.join(', ')}."
+                      end
+        [header, failed_line, *Efficiency.finding_lines(item[:findings])].compact
+      end
+
+      def self.closing(result)
+        more = result.left_out
+        left = if more.positive?
+                 "#{more} more #{more == 1 ? 'job has' : 'jobs have'} findings not shown here; " \
+                   'list_historic_jobs marks each run that has one. '
+               end
+        "#{left}get_job gives the detail for one job."
       end
     end
   end

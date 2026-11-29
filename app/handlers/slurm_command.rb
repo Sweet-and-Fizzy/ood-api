@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'errors'
+
 module Handlers
   # Runs a Slurm command through a cluster's ood_core Slurm adapter, for
   # fields ood_core's own calls leave out: a finished job's exit code,
@@ -91,6 +93,29 @@ module Handlers
         values = line.chomp.split(SEPARATOR, fields.size)
         fields.zip(values).to_h unless values.first.to_s.empty?
       end
+    end
+
+    # The ids of the user's jobs submitted in the last `days` days, most
+    # recently submitted first; jobs submitted in the same second keep
+    # sacct's order. One call with no steps, so a long history costs
+    # nothing beyond the jobs that are then looked at. A call that fails
+    # raises, since an empty list would read as no jobs at all.
+    #
+    # @return [Array<String>]
+    # @raise [AdapterError] when sacct gave no answer
+    def recent_job_ids(adapter, user, days)
+      # jobs.rb loads this file, so it is loaded here, when first used.
+      require_relative 'jobs'
+      Jobs.require_user!(user)
+      out = run(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
+                '-S', "now-#{days.to_i}days", '-o', 'JobID,Submit')
+      raise AdapterError, 'sacct gave no answer' unless out
+
+      rows = out.lines.filter_map do |line|
+        id, submit = line.chomp.split(SEPARATOR, 2)
+        [id, submit.to_s] if JOB_ID.match?(id.to_s)
+      end
+      rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
     end
 
     PARTITION = /\A[\w.-]+\z/
