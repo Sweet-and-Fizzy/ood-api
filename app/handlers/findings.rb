@@ -1,0 +1,535 @@
+# frozen_string_literal: true
+
+require_relative 'job_usage'
+require_relative 'job_details'
+require_relative 'jobs'
+require_relative '../../lib/efficiency_settings'
+
+module Handlers
+  # What to say about one job's usage: at most a few findings from one rule
+  # table, each with its evidence in exact numbers, a next step, and the rule
+  # and values behind it. The thresholds are Jobstats' unless the site has
+  # changed them, and every finding says which.
+  #
+  # Two kinds of finding. A failure (out of memory, out of time) comes from
+  # any job, and is the only kind that offers to resubmit. The rest are "for
+  # next time", only from a job that completed and ran long enough to judge,
+  # and offer to edit the script instead. Interactive sessions are idle much
+  # of the time by design and usually end by running out of time, so they get
+  # their own two rules, keep only the memory failure, and are pointed at the
+  # session form, never at a script.
+  module Findings
+    Finding = Struct.new(:rule, :strength, :failure, :summary, :evidence, :next_step, :suggestion, :unused,
+                         :rule_text, :source, keyword_init: true)
+
+    LIMIT = 3
+    MIB = 1024**2
+    GIB = 1024**3
+    QUARTER_HOUR = 900
+    # slurmstepd's own words when the kernel kills a task for memory. A
+    # program's message such as "CUDA out of memory" is about a GPU, or the
+    # program's own limit, and is not one of them.
+    KILL_LINE = /oom[-_]kill event|Exceeded (?:job|step) memory limit/i
+    MEMORY_KILL_STEP = 'CANCELLED BY 0'
+    # Below this a job did essentially nothing, whatever it asked for.
+    NO_WORK_PERCENT = 1
+    # Cores used at or under this is a serial program.
+    SERIAL_CORES = 1.5
+    SESSION_CORES = 4
+    DEFAULTS_CREDIT = '(the defaults, from Jobstats)'
+    SITE_CREDIT = "(this site's setting)"
+    # The failure rules and the session cores note have no threshold a site
+    # sets; they are ood-api's own.
+    OWN_CREDIT = "(ood-api's rule)"
+    EDIT_OFFER = 'Offer to edit the script.'
+
+    module_function
+
+    # @param usage [JobUsage]
+    # @param rules [OodApi::EfficiencySettings::Rules] the thresholds for the job's cluster and partition
+    # @param node_memory_mb [Integer, nil] the most memory a node on the partition can give a job
+    # @param error_tail [String, nil] the end of the job's error file
+    # @return [Array<Finding>] failures first, then strong, then plain
+    def for(usage, rules:, node_memory_mb: nil, error_tail: nil)
+      found = Check.new(usage, rules, node_memory_mb, error_tail).findings
+      found.each_with_index.sort_by { |finding, index| [rank(finding), index] }.map(&:first).first(LIMIT)
+    end
+
+    def rank(finding)
+      return 0 if finding.failure
+
+      finding.strength == :strong ? 1 : 2
+    end
+
+    # Memory as ood-api suggests it: up to the next 100M to 900M, then up to
+    # the next whole G, so a request is a figure a person would write.
+    def memory_request(bytes)
+      mib = bytes.to_f / MIB
+      return "#{[(mib / 100).ceil, 1].max * 100}M" if mib <= 900
+
+      "#{(bytes.to_f / GIB).ceil}G"
+    end
+
+    def size(bytes)
+      JobDetails.memory_size("#{(bytes / 1024.0).round(3)}K")
+    end
+
+    def clock(seconds)
+      total = seconds.to_f.round
+      format('%<h>d:%<m>02d:%<s>02d', h: total / 3600, m: total % 3600 / 60, s: total % 60)
+    end
+
+    def percent(value)
+      return 'under 0.1%' if value.positive? && value < 0.05
+
+      "#{format('%.1f', value).delete_suffix('.0')}%"
+    end
+
+    def number(value)
+      value.is_a?(Integer) || value.to_s.end_with?('.0') ? value.to_i.to_s : value.to_s
+    end
+
+    def plural(count, word)
+      "#{count} #{word}#{'s' unless count == 1}"
+    end
+
+    # One job's findings, one method per rule, each a Finding or nil.
+    class Check
+      attr_reader :usage, :rules
+
+      def initialize(usage, rules, node_memory_mb, error_tail)
+        @usage = usage
+        @rules = rules
+        @node_memory_mb = node_memory_mb
+        @error_tail = error_tail
+      end
+
+      def findings
+        failures = [out_of_memory, (out_of_time unless usage.interactive)]
+        (failures + (usage.interactive ? session_findings : next_time_findings)).compact
+      end
+
+      private
+
+      def on?(rule)
+        !rules.off.include?(rule)
+      end
+
+      def credit(*fields)
+        fields.any? { |field| rules.from_site.include?(field) } ? SITE_CREDIT : DEFAULTS_CREDIT
+      end
+
+      def finding(rule, strength, failure: false, **fields)
+        Finding.new(rule: rule, strength: strength, failure: failure, suggestion: {}, unused: {},
+                    source: usage.source, **fields)
+      end
+
+      def run_hours
+        usage.run_seconds.to_f / 3600
+      end
+
+      def run_clock
+        Findings.clock(usage.run_seconds)
+      end
+
+      def gpu_job?
+        usage.gpus.to_i.positive?
+      end
+
+      # Cores used, judged against what the job asked for (ReqCPUS), not
+      # what Slurm gave it.
+      def cores_used
+        usage.cores_asked * usage.cpu_percent.to_f / 100
+      end
+
+      def cores_used_words
+        "about #{[cores_used.round, 1].max} of the #{usage.cores_asked} cores it asked for"
+      end
+
+      def judged?
+        usage.completed && usage.run_seconds.to_i >= rules.min_run_seconds
+      end
+
+      # ---- failures ----
+
+      def out_of_memory
+        reason = on?('out_of_memory') && memory_kill
+        return unless reason
+
+        size = oom_size
+        finding('out_of_memory', :strong,
+                failure: true, summary: oom_summary, evidence: "#{reason}. #{memory_evidence}",
+                next_step: oom_next_step(size), suggestion: size ? { memory_key => size } : {},
+                rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, a step was stopped by Slurm ' \
+                           "at or above its memory request, or slurmstepd reported a memory kill #{OWN_CREDIT}; " \
+                           'the next request is the larger of the request × 1.5 and the peak × 2, rounded up ' \
+                           'by ood-api.')
+      end
+
+      def memory_kill
+        if [usage.state, *usage.step_states].include?('OUT_OF_MEMORY')
+          'Slurm recorded the state OUT_OF_MEMORY'
+        elsif usage.step_states.include?(MEMORY_KILL_STEP) && peak_reached_request?
+          'A step ended CANCELLED BY 0 (stopped by Slurm) with its memory peak at or above the request'
+        elsif @error_tail.to_s.each_line.any? { |line| line.include?('slurmstepd') && KILL_LINE.match?(line) }
+          "The job's error output has slurmstepd's out-of-memory message"
+        end
+      end
+
+      def peak_reached_request?
+        usage.memory_peak && usage.memory_per_node && usage.memory_peak >= usage.memory_per_node
+      end
+
+      def oom_summary
+        what = usage.interactive ? 'The session' : 'It'
+        return "#{what} ran out of memory and Slurm stopped it." unless peak_unit && request_unit
+
+        "#{what} ran out of memory: it asked for #{request_words} and reached " \
+          "#{Findings.size(peak_unit)} #{unit_words}before Slurm stopped it."
+      end
+
+      # The larger of the request × 1.5 and the peak × 2, in the job's own
+      # unit. Rounding up keeps it strictly above the request that died.
+      def oom_size
+        figures = [request_unit&.*(1.5), peak_unit&.*(2)].compact
+        figures.empty? ? nil : Findings.memory_request(figures.max)
+      end
+
+      def oom_next_step(size)
+        unknown = "The true memory need is unknown because the #{usage.interactive ? 'session' : 'job'} didn't finish."
+        ask = size ? "#{size} #{unit_words}".strip : 'more memory'
+        if size && beyond_node?(size)
+          "#{unknown} It needs about #{ask}, more than one node on this partition can give " \
+            "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{resubmit_offer(' there')}"
+        elsif usage.interactive
+          "#{unknown} Next time, ask for #{ask} on the session form if it has a memory field, " \
+            'or choose an option with more memory per node.'
+        elsif size
+          "#{unknown} Ask for #{memory_flag}=#{size} next, the larger of the request × 1.5 and the peak × 2" \
+            "#{resubmit_offer}"
+        else
+          "#{unknown} Ask for more memory next#{resubmit_offer}"
+        end
+      end
+
+      def resubmit_offer(where = '')
+        usage.interactive ? '.' : ". Offer to resubmit it#{where} with that change."
+      end
+
+      def beyond_node?(size)
+        return false unless @node_memory_mb
+
+        Jobs.memory_bytes(size) * (per_cpu? ? cores_per_node : 1) > @node_memory_mb * MIB
+      end
+
+      def out_of_time
+        return unless on?('out_of_time') && usage.state.start_with?('TIMEOUT')
+
+        limit = usage.limit_seconds && Findings.clock(usage.limit_seconds)
+        finding('out_of_time', :strong,
+                failure:   true,
+                summary:   "It ran out of time: it reached its #{"#{limit} " if limit}limit before finishing.",
+                evidence:  "State TIMEOUT. Ran #{run_clock}#{" of a #{limit} limit" if limit}.",
+                next_step: 'Ask for more time, or have the program save checkpoints so a rerun picks up where it ' \
+                           'stopped. Offer to resubmit it with a longer limit.',
+                rule_text: "Out of time: the job ended TIMEOUT #{OWN_CREDIT}.")
+      end
+
+      # ---- for next time ----
+
+      def next_time_findings
+        return [] unless judged?
+
+        idle = did_not_run
+        [idle, (cores_unused unless idle), gpu_unused, memory_unused, time_unused]
+      end
+
+      def did_not_run
+        return unless on?('did_not_run') && !gpu_job?
+
+        no_cpu = usage.cpu_percent && usage.cpu_percent < NO_WORK_PERCENT
+        idle_nodes = usage.idle_nodes.to_i
+        return unless no_cpu || idle_nodes.positive?
+
+        finding('did_not_run', :strong,
+                summary: no_work_words(idle_nodes),
+                evidence: cpu_evidence, unused: cpu_unused,
+                next_step: "For next time, check the script and the program's settings, such as its input paths " \
+                           "and that it starts work on every node. #{EDIT_OFFER}",
+                rule_text: "Didn't run: CPU under #{NO_WORK_PERCENT}%, or a node with no CPU time #{DEFAULTS_CREDIT}.")
+      end
+
+      def no_work_words(idle_nodes)
+        return "#{idle_nodes} of the #{usage.nodes} nodes did no work." if idle_nodes.positive?
+
+        "It did almost no work: its CPU use was #{Findings.percent(usage.cpu_percent)}."
+      end
+
+      def cores_unused
+        return unless on?('cores_unused') && !gpu_job? && usage.cpu_percent && usage.cores_asked&.positive?
+
+        strength = cpu_strength
+        return unless strength
+
+        serial = cores_used <= SERIAL_CORES
+        finding('cores_unused', strength,
+                summary: "It used #{cores_used_words}.", evidence: cpu_evidence, unused: cpu_unused,
+                suggestion: serial ? { cpus: 1 } : {}, next_step: cores_next_step(serial),
+                rule_text: "Cores unused: CPU under #{Findings.number(rules.cpu_strong)}% is strong, under " \
+                           "#{Findings.number(rules.cpu_plain)}% plain #{credit(:cpu_strong, :cpu_plain)}.")
+      end
+
+      def cpu_strength
+        if usage.cpu_percent < rules.cpu_strong then :strong
+        elsif usage.cpu_percent < rules.cpu_plain then :plain
+        end
+      end
+
+      def cores_next_step(serial)
+        if serial
+          "For next time, it looks like a serial program, so asking for 1 core should be enough. #{EDIT_OFFER}"
+        else
+          "For next time, check the program is told to use all #{usage.cores_asked} cores, such as its thread " \
+            "count or MPI ranks. #{EDIT_OFFER}"
+        end
+      end
+
+      def cpu_evidence
+        text = if usage.cpu_percent
+                 "CPU efficiency #{Findings.percent(usage.cpu_percent)}: CPU time " \
+                   "#{Findings.clock(usage.cpu_seconds)} against #{Findings.plural(usage.cores_asked, 'core')} × " \
+                   "#{run_clock} run time, from #{usage.source}."
+               else
+                 "CPU time not recorded, from #{usage.source}."
+               end
+        text += " #{usage.idle_nodes} of #{usage.nodes} nodes had no CPU time." if usage.idle_nodes.to_i.positive?
+        text + allocation_note
+      end
+
+      def allocation_note
+        return '' unless usage.cores_allocated.to_i > usage.cores_asked
+
+        " Slurm gave it #{usage.cores_allocated} CPUs where it asked for #{usage.cores_asked} (hyperthreads or " \
+          'a whole node), and it is judged only on what it asked for.'
+      end
+
+      def cpu_unused
+        return {} unless usage.cpu_percent
+
+        share = 1 - (usage.cpu_percent.to_f / 100)
+        with_billing({ core_hours: (usage.cores_asked * share * run_hours).round(2) }, share)
+      end
+
+      def gpu_unused_hours
+        share = 1 - (usage.gpu_percent / 100.0)
+        with_billing({ gpu_hours: (usage.gpus * share * run_hours).round(2) }, share)
+      end
+
+      def with_billing(unused, share)
+        usage.billing ? unused.merge(billing_hours: (usage.billing * run_hours * share).round(2)) : unused
+      end
+
+      def gpu_unused
+        return unless on?('gpu_unused') && gpu_job? && usage.gpu_percent
+
+        strength = gpu_strength
+        return unless strength
+
+        finding('gpu_unused', strength,
+                summary: gpu_summary, unused: gpu_unused_hours,
+                evidence: "GPU utilization #{Findings.percent(usage.gpu_percent)} across " \
+                          "#{Findings.plural(usage.gpus, 'GPU')}#{idle_gpu_words}, from #{usage.source}.",
+                next_step: 'For next time, check the code uses the GPU, for example that it finds the GPU when it ' \
+                           "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_OFFER}",
+                rule_text: "GPU unused: any GPU at 0%, or GPU at or under #{Findings.number(rules.gpu_strong)}%, " \
+                           "is strong, at or under #{Findings.number(rules.gpu_plain)}% plain " \
+                           "#{credit(:gpu_strong, :gpu_plain)}.")
+      end
+
+      def idle_gpu_words
+        usage.gpus > 1 && usage.gpu_idle_count.to_i.positive? ? ", #{usage.gpu_idle_count} of them at 0%" : ''
+      end
+
+      def gpu_strength
+        if usage.gpu_idle_count.to_i.positive? || usage.gpu_percent <= rules.gpu_strong then :strong
+        elsif usage.gpu_percent <= rules.gpu_plain then :plain
+        end
+      end
+
+      def gpu_summary
+        idle = usage.gpu_idle_count.to_i
+        use = Findings.percent(usage.gpu_percent)
+        if idle >= usage.gpus
+          "It held #{Findings.plural(usage.gpus, 'GPU')} and didn't use #{usage.gpus == 1 ? 'it' : 'them'}."
+        elsif idle.positive?
+          "#{idle} of its #{usage.gpus} GPUs sat unused, and its GPU use was about #{use}."
+        else
+          "Its GPU use was about #{use}."
+        end
+      end
+
+      # Only from a measure that stands for the whole job, and only when the
+      # suggestion is below what it asked for.
+      def memory_unused
+        return unless on?('memory_unused') && usage.memory_trusted && peak_unit && request_unit
+
+        used = usage.memory_peak.to_f / usage.memory_requested * 100
+        size = Findings.memory_request(peak_unit * rules.memory_headroom)
+        return unless used < rules.memory_plain && Jobs.memory_bytes(size) < request_unit
+
+        finding('memory_unused', :plain,
+                summary: memory_unused_words(used),
+                evidence: memory_evidence, suggestion: { memory_key => size }, unused: memory_unused_hours,
+                next_step: "For next time, #{memory_flag}=#{size} still leaves room above the peak. #{EDIT_OFFER}",
+                rule_text: memory_rule_text)
+      end
+
+      def memory_unused_words(used)
+        "It used about #{Findings.percent(used)} of the memory it asked for: at most " \
+          "#{Findings.size(usage.memory_peak)} of #{Findings.size(usage.memory_requested)}."
+      end
+
+      def memory_unused_hours
+        spare = usage.memory_requested - usage.memory_peak
+        with_billing({ memory_gb_hours: (spare.to_f / GIB * run_hours).round(2) }, spare.to_f / usage.memory_requested)
+      end
+
+      def memory_rule_text
+        headroom = rules.from_site.include?(:memory_headroom) ? "this site's setting" : 'Jobstats'
+        "Memory unused: a peak under #{Findings.number(rules.memory_plain)}% of the request " \
+          "#{credit(:memory_plain, :memory_headroom)}; the suggestion is the peak with headroom × " \
+          "#{Findings.number(rules.memory_headroom)} from #{headroom}, rounded up by ood-api."
+      end
+
+      def time_unused
+        limit = usage.limit_seconds
+        return unless on?('time_unused') && limit&.positive?
+
+        used = usage.run_seconds.to_f / limit * 100
+        strength = time_strength(used)
+        suggested = (usage.run_seconds * rules.time_headroom / QUARTER_HOUR).ceil * QUARTER_HOUR
+        return unless strength && suggested < limit
+
+        finding('time_unused', strength, **time_words(used, Findings.clock(suggested)))
+      end
+
+      def time_strength(used)
+        if used <= rules.time_strong then :strong
+        elsif used <= rules.time_plain then :plain
+        end
+      end
+
+      def time_words(used, time)
+        limit = Findings.clock(usage.limit_seconds)
+        {
+          summary:    "It ran #{run_clock} of its #{limit} limit. A shorter limit can help it start sooner.",
+          evidence:   "Ran #{run_clock} of a #{limit} limit (#{Findings.percent(used)}), from #{usage.source}.",
+          suggestion: { time: time },
+          next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
+          rule_text:  "Time unused: at or under #{Findings.number(rules.time_strong)}% of the limit is strong, at " \
+                      "or under #{Findings.number(rules.time_plain)}% plain " \
+                      "#{credit(:time_strong, :time_plain, :time_headroom)}; the suggestion is the run time × " \
+                      "#{Findings.number(rules.time_headroom)}, rounded up to 15 minutes (Caltech's rule)."
+        }
+      end
+
+      # ---- interactive sessions ----
+
+      def session_findings
+        return [] unless on?('idle_session')
+
+        [idle_gpu_session, idle_cores_session]
+      end
+
+      def idle_gpu_session
+        return unless long_idle_gpu?
+
+        use = Findings.percent(usage.gpu_percent)
+        finding('idle_session', :strong,
+                summary:   "The session held #{Findings.plural(usage.gpus, 'GPU')} for #{run_clock} with about " \
+                           "#{use} use.",
+                evidence:  "GPU utilization #{use} over #{run_clock}, from #{usage.source}.",
+                unused:    gpu_unused_hours,
+                next_step: "Next time, start the session without a GPU when the work doesn't need one, or end " \
+                           'the session once the GPU work is done.',
+                rule_text: "Idle session: GPU at or under #{Findings.number(rules.idle_session_gpu)}% over more " \
+                           "than #{Findings.number(rules.idle_session_hours)} hours " \
+                           "#{credit(:idle_session_gpu, :idle_session_hours)}.")
+      end
+
+      def long_idle_gpu?
+        gpu_job? && usage.gpu_percent && usage.gpu_percent <= rules.idle_session_gpu &&
+          usage.run_seconds.to_f > rules.idle_session_hours * 3600
+      end
+
+      def idle_cores_session
+        return unless !gpu_job? && usage.cpu_percent && usage.cores_asked.to_i >= SESSION_CORES &&
+                      usage.run_seconds.to_i >= rules.min_run_seconds && cores_used <= SERIAL_CORES
+
+        finding('idle_session', :plain,
+                summary: "The session used #{cores_used_words}.", evidence: cpu_evidence, unused: cpu_unused,
+                next_step: "Next time, a smaller number in the session form's \"Number of cores\" field is likely " \
+                           'enough.',
+                rule_text: "Idle session: #{SESSION_CORES} or more cores asked for and about one used #{OWN_CREDIT}.")
+      end
+
+      # ---- memory in the job's own unit ----
+
+      def per_cpu?
+        usage.memory_directive == 'mem-per-cpu' && cores_per_node
+      end
+
+      def cores_per_node
+        return nil unless usage.cores_asked&.positive? && usage.nodes&.positive?
+
+        usage.cores_asked.to_f / usage.nodes
+      end
+
+      def memory_key
+        per_cpu? ? :mem_per_cpu : :mem
+      end
+
+      def memory_flag
+        per_cpu? ? '--mem-per-cpu' : '--mem'
+      end
+
+      # With a trailing space, so it drops out of a sentence when empty.
+      def unit_words
+        if per_cpu? then 'per CPU '
+        elsif usage.nodes.to_i > 1 then 'per node '
+        else ''
+        end
+      end
+
+      def request_unit
+        usage.memory_per_node && (usage.memory_per_node / (per_cpu? ? cores_per_node : 1))
+      end
+
+      # One task's peak (sacct on several nodes) is already a per-node
+      # figure; a whole-job peak is shared out over the nodes.
+      def peak_unit
+        return nil unless usage.memory_peak && usage.nodes&.positive?
+
+        per_node = usage.memory_note == 'one task' ? usage.memory_peak : usage.memory_peak.to_f / usage.nodes
+        per_node / (per_cpu? ? cores_per_node : 1)
+      end
+
+      def request_words
+        "#{Findings.size(request_unit)} #{unit_words}".strip
+      end
+
+      def memory_evidence
+        request = request_unit ? "requested #{request_words} (#{memory_flag})" : 'request not recorded'
+        "Memory #{request}, peak #{peak_words}, from #{usage.source}."
+      end
+
+      # In the request's unit, so the two read alike.
+      def peak_words
+        return 'not recorded' unless peak_unit
+
+        label = { 'one task' => " (one task's peak)", 'estimate' => ' (an estimate)' }[usage.memory_note]
+        "#{"#{Findings.size(peak_unit)} #{unit_words}".strip}#{label}"
+      end
+    end
+  end
+end
