@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'etc'
 require 'shellwords'
 require 'time'
 require_relative 'files'
@@ -29,9 +30,9 @@ module Handlers
     def of(info, adapter)
       native = info.native.is_a?(Hash) ? info.native : {}
       details = {
-        native_state:   value(native[:state])&.downcase,
+        native_state:   state_words(value(native[:state])&.downcase),
         reason:         value(native[:reason]),
-        exit:           exit_text(native[:exit_code]),
+        exit:           exit_for(info, native),
         expected_start: expected_start(info, native),
         ended:          ended(info, native),
         memory:         memory(native[:min_memory] || native[:req_mem]),
@@ -74,11 +75,61 @@ module Handlers
     end
 
     # A time followed by how far it is from `now`, such as
-    # "2026-11-28T17:01:00-05:00 (in 2h 06m)" or "... (4m ago)", so whoever
-    # reads it doesn't have to work out the difference between timestamps.
+    # "Sat 28 Nov 2026, 5:01 PM EST (UTC-05:00), in 2h 06m", so whoever
+    # reads it neither converts a UTC offset nor works out the difference
+    # between timestamps.
     def when_text(time, now)
-      time = Time.iso8601(time) if time.is_a?(String)
-      "#{time.getlocal.iso8601} (#{relative(time, now)})"
+      "#{clock_text(time)}, #{relative(time.is_a?(String) ? Time.iso8601(time) : time, now)}"
+    end
+
+    # A time as a person reads it, in this process's local zone (TZ, when
+    # the caller sets it). The zone's abbreviation is followed by its UTC
+    # offset, since abbreviations such as CST or IST name several zones.
+    def clock_text(time)
+      time = (time.is_a?(String) ? Time.iso8601(time) : time).getlocal
+      text = time.strftime('%a %-d %b %Y, %-I:%M %p %Z')
+      time.utc_offset.zero? && time.zone == 'UTC' ? text : "#{text} (UTC#{time.strftime('%:z')})"
+    end
+
+    # A job's exit code in words, except Slurm's 0:0 for a job that never
+    # ran: one cancelled or failed while it waited, whose start time, if
+    # any, is when it was cancelled. That would read as success. A nonzero
+    # code is always given, since it may be the only sign of what failed.
+    def exit_for(info, native)
+      code = value(native[:exit_code])
+      return nil if code == '0:0' && !ran?(info)
+
+      exit_text(code)
+    end
+
+    def ran?(info)
+      !info.dispatch_time.nil? && info.wallclock_time.to_i.positive?
+    end
+
+    # The scheduler's word for a job's state, with a user id ("CANCELLED by
+    # 1000") given as the account's name where this host knows it.
+    def state_words(raw)
+      text = value(raw)
+      text&.sub(/\bby (\d+)\z/) do
+        uid = Regexp.last_match(1)
+        name = account_name(uid.to_i)
+        name ? "by #{name}" : "by user id #{uid}"
+      end
+    end
+
+    # Account names by uid, kept for the life of the process: a directory
+    # lookup that misses can be slow, and a list repeats the same few ids.
+    @account_names = {}
+
+    def account_name(uid)
+      names = JobDetails.instance_variable_get(:@account_names)
+      return names[uid] if names.key?(uid)
+
+      names[uid] = begin
+        Etc.getpwuid(uid)&.name
+      rescue ArgumentError
+        nil
+      end
     end
 
     def relative(time, now)
@@ -118,8 +169,8 @@ module Handlers
     end
 
     # Why a waiting job is waiting and when the scheduler expects it to
-    # start, such as "reason=BeginTime, expected start
-    # 2026-11-28T20:59:00+00:00 (in 2h 06m)"; for a finished job, when it
+    # start, such as "reason=BeginTime, expected start Sat 28 Nov 2026,
+    # 8:59 PM UTC, in 2h 06m"; for a finished job, when it
     # ended; nil for a running job, or one with none of these.
     def timing_text(info, now)
       native = info.native.is_a?(Hash) ? info.native : {}

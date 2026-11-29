@@ -117,6 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Job times in `get_job`, `list_jobs` and `list_historic_jobs` read as a
+  person writes them, with the zone and its UTC offset named, such as "Sat
+  28 Nov 2026, 5:12 PM EST (UTC-05:00), 9h 31m ago", rather than as ISO 8601.
+  The REST API's time fields are unchanged.
+- A job state that names a user by number, such as Slurm's "CANCELLED by
+  1000", gives the account's name instead, in the MCP tools and in the
+  `native_state` of `GET /api/v1/jobs/:id`'s details.
+
 - `mcp` is updated to 1.11, which refuses a `resources/read` without a `uri`
   as invalid params (-32602). `ood_core` is updated to 0.31.2 and `json` to
   3.1. `excon` is held below 1.7, which requires Ruby 3.3, so the app still
@@ -125,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A job cancelled or failed before it ran no longer shows "exit code 0",
+  which read as success, in the MCP tools or in `GET /api/v1/jobs/:id`'s
+  details. A nonzero exit code is still given.
 - Job history covered only jobs since midnight, because `sacct` was given no
   start time, so just after midnight a user's history looked empty. It now
   covers the last seven days unless the caller asks for another window.

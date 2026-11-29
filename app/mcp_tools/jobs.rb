@@ -40,7 +40,7 @@ module OodApi
             "- #{j.id}: #{j.job_name || '(unnamed)'} [#{status_text(j)}] queue=#{j.queue_name}" \
               "#{" #{timing}" if timing}"
           end
-          text = "Found #{jobs.size} job(s) on #{cluster_id}:\n#{lines.join("\n")}\nChecked at: #{now.getlocal.iso8601}"
+          text = "Found #{jobs.size} job(s) on #{cluster_id}:\n#{lines.join("\n")}\nChecked at: #{Handlers::JobDetails.clock_text(now)}"
         end
         text_response(text)
       end
@@ -158,8 +158,9 @@ module OodApi
       # scheduler expects it to start, for a finished one when it ended, and
       # how long it has run against its limit. Each time says how long ago or
       # how far ahead it is, and the time of the answer comes last. Every
-      # time is in this process's local time zone, which a caller can set
-      # with TZ, and carries its UTC offset.
+      # time is written as a person reads it in this process's local time
+      # zone, which a caller can set with TZ, naming the zone and, unless
+      # it is UTC, its offset.
       def self.times(job, details, now = Time.now)
         stamp = ->(time) { time && Handlers::JobDetails.when_text(time, now) }
         [
@@ -170,7 +171,7 @@ module OodApi
           [job.status.completed? ? 'Run time' : 'Run time so far',
            job.wallclock_time ? duration(job.wallclock_time) : 'N/A'],
           *limit_rows(job),
-          ['Checked at', now.getlocal.iso8601]
+          ['Checked at', Handlers::JobDetails.clock_text(now)]
         ]
       end
 
@@ -263,7 +264,7 @@ module OodApi
                    'Ask for fewer days to see them.'
                end
         "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \
-          "Checked at: #{now.getlocal.iso8601}"
+          "Checked at: #{Handlers::JobDetails.clock_text(now)}"
       end
 
       # One job: its id and name, then how it ended in the scheduler's own
@@ -271,7 +272,7 @@ module OodApi
       # or failed all as completed, and when it ended.
       def self.historic_line(job, now = Time.now)
         native = job.native.is_a?(Hash) ? job.native : {}
-        state = native[:state].to_s.strip
+        state = Handlers::JobDetails.state_words(native[:state]).to_s
         details = [state.empty? ? job.status.to_s : state]
         { req_mem: 'memory requested', max_rss: 'most memory used', elapsed: 'ran for' }.each do |key, label|
           value = native[key].to_s.strip
@@ -286,7 +287,7 @@ module OodApi
         return [] unless job.status.completed?
 
         ended = Handlers::JobDetails.ended(job, native)
-        [Handlers::JobDetails.exit_text(native[:exit_code]),
+        [Handlers::JobDetails.exit_for(job, native),
          ended && "ended #{Handlers::JobDetails.when_text(ended, now)}"].compact
       end
     end
