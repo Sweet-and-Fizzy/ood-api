@@ -247,9 +247,10 @@ module Handlers
     # `interactive_ids` are the Dashboard's sessions on this cluster. A job's
     # script is read, through the same checks as read_file, for #SBATCH
     # memory lines; one that can't be read leaves its submit line alone to
-    # say how memory was asked for. JobUsage (job_usage.rb) loads this file,
-    # so callers require that one.
+    # say how memory was asked for. job_usage.rb loads this file, so it is
+    # loaded here, when first used, rather than at the top.
     def self.usage_for(cluster, job_ids, interactive_ids: Set.new)
+      require_relative 'job_usage'
       rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids)
       rows[:jobs].each_with_object({}) do |(id, row), usage|
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
@@ -263,6 +264,8 @@ module Handlers
     # submit line moved it with -D or --chdir.
     def self.script_text(row)
       return nil if row['SubmitLine'].to_s.strip.empty?
+
+      require_relative 'job_details'
 
       path = JobDetails.submitted_script({ submit_line: row['SubmitLine'], work_dir: row['WorkDir'] })
       path && Files.read(path: path, max_size: JobDetails::SCRIPT_LIMIT)

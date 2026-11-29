@@ -1,0 +1,233 @@
+# frozen_string_literal: true
+
+require 'set'
+require_relative '../handlers/clusters'
+require_relative '../handlers/findings'
+require_relative '../handlers/job_usage'
+require_relative '../handlers/jobs'
+require_relative '../handlers/sessions'
+require_relative '../handlers/slurm_command'
+require_relative '../../lib/efficiency_settings'
+require_relative '../../lib/log'
+
+module OodApi
+  module Tools
+    # What the user's own finished jobs used against what they asked for,
+    # and the findings on it, as the job tools write them. Only Slurm keeps
+    # the figures, and only the user's own jobs are looked at: no script is
+    # read and no sacct call made for anyone else's.
+    module Efficiency
+      NOT_YET = "What it used isn't recorded yet; ask again in a minute."
+
+      # A job's usage and the findings on it.
+      Judged = Struct.new(:usage, :findings)
+
+      module_function
+
+      def slurm?(cluster)
+        cluster.job_config&.dig(:adapter).to_s == 'slurm'
+      end
+
+      # The ids of the finished jobs among `jobs` that `user` owns.
+      def own_finished_ids(jobs, user)
+        return [] if user.to_s.empty?
+
+        jobs.select { |job| job.status.completed? && job.job_owner.to_s == user.to_s }.map { |job| job.id.to_s }
+      end
+
+      # One sacct look at all of `job_ids`, then the findings on each job it
+      # knows. A job sacct gives another owner for is left out too.
+      #
+      # @param error_tails [Hash{String => String}] the end of a job's error file, by id
+      # @return [Hash{String => Judged}]
+      def judge(cluster, job_ids, user:, error_tails: {})
+        return {} if job_ids.empty?
+
+        usage = Handlers::Jobs.usage_for(cluster, job_ids, interactive_ids: interactive_ids(cluster.id))
+        node_memory = NodeMemory.new(cluster)
+        usage.each_with_object({}) do |(id, used), judged|
+          next unless used.owner.to_s == user.to_s
+
+          judged[id] = Judged.new(used, findings(cluster, used, node_memory, error_tails[id]))
+        end
+      end
+
+      # The node's memory matters only to an out-of-memory finding, whose
+      # suggestion it caps, so it is looked up only for a job that has one.
+      def findings(cluster, usage, node_memory, error_tail)
+        rules = OodApi::EfficiencySettings.for(cluster.id, usage.partition)
+        found = Handlers::Findings.for(usage, rules: rules, error_tail: error_tail)
+        return found unless found.any? { |finding| finding.rule == 'out_of_memory' }
+
+        Handlers::Findings.for(usage, rules: rules, node_memory_mb: node_memory.for(usage.partition),
+                                      error_tail: error_tail)
+      end
+
+      # Job ids of the Dashboard's sessions on this cluster, from its own
+      # records only: the scheduler is not asked. Anything unreadable means
+      # no sessions are known, and jobs are judged on their names alone.
+      #
+      # @return [Set<String>]
+      def interactive_ids(cluster_id)
+        Handlers::Sessions.records.each_with_object(Set.new) do |record, ids|
+          job_id = record['job_id'].to_s
+          ids << job_id if record['cluster_id'].to_s == cluster_id.to_s && !job_id.empty?
+        end
+      rescue StandardError
+        Set.new
+      end
+
+      # What the job used, a line each for cores, memory, time and, when it
+      # had any, GPUs. Plain words first, then the exact figures.
+      def usage_lines(usage)
+        [cores_line(usage), memory_line(usage), time_line(usage), gpu_line(usage)].compact
+      end
+
+      def cores_line(usage)
+        asked = usage.cores_asked
+        return "Cores: asked for #{asked ? plural(asked, 'core') : 'not recorded'}; CPU time not recorded" \
+          unless asked && usage.cpu_percent
+
+        used = asked * usage.cpu_percent / 100
+        words = used < 0.5 ? 'almost none' : "about #{used.round}"
+        "Cores: used #{words} of the #{plural(asked, 'core')} it asked for " \
+          "(CPU efficiency #{Handlers::Findings.percent(usage.cpu_percent)})"
+      end
+
+      # On several nodes, the busiest node against the request per node,
+      # which is what the job could have run out of. sacct's figure on
+      # several nodes, or for a step of several tasks, isn't the job's, and
+      # says so.
+      def memory_line(usage)
+        peak, asked, per_node = memory_figures(usage)
+        used = peak ? "#{size(peak)}#{MEMORY_NOTES[usage.memory_note]}" : 'not recorded'
+        used += ' on its busiest node,' if per_node
+        share = peak && asked ? " (#{Handlers::Findings.rough_percent(peak * 100.0 / asked)})" : ''
+        "Memory: most used #{used} of #{asked ? size(asked) : 'not recorded'} requested#{' per node' if per_node}" \
+          "#{share}, from #{usage.source}"
+      end
+
+      # [peak, request, whether they are one node's]
+      def memory_figures(usage)
+        if usage.nodes.to_i > 1 && usage.memory_note.nil? && usage.memory_peak_node && usage.memory_per_node
+          [usage.memory_peak_node, usage.memory_per_node, true]
+        else
+          [usage.memory_peak, usage.memory_requested, false]
+        end
+      end
+
+      MEMORY_NOTES = { 'one task' => " (one task's peak)", 'estimate' => ' (an estimate)' }.freeze
+
+      def time_line(usage)
+        run = usage.run_seconds
+        return 'Time: run time not recorded' unless run
+
+        limit = usage.limit_seconds
+        return "Time: ran #{short_time(run)}; time limit not recorded" unless limit&.positive?
+
+        "Time: ran #{short_time(run)} of a #{short_time(limit)} limit " \
+          "(#{Handlers::Findings.rough_percent(run * 100.0 / limit)})"
+      end
+
+      # sacct alone never measures a GPU; Jobstats does, when it ran.
+      def gpu_line(usage)
+        gpus = usage.gpus.to_i
+        return nil unless gpus.positive?
+
+        if usage.gpu_percent
+          "GPUs: #{gpus}, utilization #{Handlers::Findings.percent(usage.gpu_percent)} (from #{usage.source})"
+        elsif usage.source == 'Jobstats'
+          "GPUs: #{gpus}, utilization not recorded"
+        else
+          "GPUs: #{gpus}, utilization not measured on this cluster"
+        end
+      end
+
+      # A bullet a finding, under a header only when there is one: what it
+      # found in plain words, the figures, what to do, then the rule and
+      # where the numbers came from.
+      def finding_lines(findings)
+        return [] if findings.empty?
+
+        ['Findings:', *findings.map { |finding| finding_line(finding) }]
+      end
+
+      # The rule text starts with the rule's name, which the bullet already
+      # gives.
+      def finding_line(finding)
+        rule = finding.rule_text.to_s.sub(/\A[^:]*:\s*/, '')
+        parts = [finding.summary, finding.evidence, finding.next_step, "Rule: #{rule}",
+                 "Numbers from #{finding.source}."]
+        "- [#{finding.strength}] #{finding.rule}: #{parts.compact.join(' ')}"
+      end
+
+      # What list_historic_jobs adds to a job's line: its first finding.
+      def list_note(judged)
+        first = judged&.findings&.first
+        first ? " finding: #{first.rule} (#{first.strength})" : ''
+      end
+
+      # The line after the list, once any job was judged.
+      def list_summary(judged)
+        return nil if judged.empty?
+
+        checked = judged.size
+        flagged = judged.count { |_id, job| job.findings.any? }
+        jobs = "finished #{checked == 1 ? 'job' : 'jobs'} checked"
+        return "None of the #{checked} #{jobs} has findings." if flagged.zero?
+
+        "#{flagged} of the #{checked} #{jobs} #{flagged == 1 ? 'has' : 'have'} findings; " \
+          'get_job on one gives what it used and what to change.'
+      end
+
+      # Usage is an addition to an answer, so a failure here leaves the rest
+      # of the answer as it was, with a line in the PUN log.
+      def safely(fallback)
+        yield
+      rescue StandardError => e
+        OodApi::Log.line("op=efficiency status=error error=#{e.class}")
+        fallback
+      end
+
+      # 6m 20s, 30m, 2h, 1h 5m.
+      def short_time(seconds)
+        hours, rest = seconds.to_i.divmod(3600)
+        parts = [[hours, 'h'], [rest / 60, 'm'], [rest % 60, 's']].reject { |count, _| count.zero? }
+        parts.empty? ? '0s' : parts.map(&:join).join(' ')
+      end
+
+      def size(bytes)
+        Handlers::Findings.size(bytes)
+      end
+
+      def plural(count, word)
+        Handlers::Findings.plural(count, word)
+      end
+
+      # The most memory a node on a partition can give a job, in MB: the
+      # partition's MaxMemPerNode when it sets one, otherwise its smallest
+      # node. Looked up at most once a partition in one answer.
+      class NodeMemory
+        def initialize(cluster)
+          @cluster = cluster
+          @found = {}
+        end
+
+        def for(partition)
+          return @found[partition] if @found.key?(partition)
+
+          @found[partition] = from_limits(partition) ||
+                              Handlers::SlurmCommand.node_memory_mb(@cluster.job_adapter, partition)
+        end
+
+        private
+
+        def from_limits(partition)
+          @limits ||= Handlers::Clusters.partition_limits(@cluster)
+          value = @limits.dig(partition.to_s, 'MaxMemPerNode').to_s
+          value.match?(/\A\d+\z/) ? value.to_i : nil
+        end
+      end
+    end
+  end
+end

@@ -3,6 +3,7 @@
 require_relative '../test_helper'
 require_relative '../../app/handlers/jobs'
 require 'tmpdir'
+require 'open3'
 
 class HandlersJobsTest < Minitest::Test
   # Local copy: the files test defines its own, and these two suites do not
@@ -1054,5 +1055,27 @@ class HandlersJobsTest < Minitest::Test
       Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash')
     end
     refute_kind_of Handlers::SchedulerUnavailableError, err
+  end
+
+  # usage_for builds JobUsage and reads scripts through JobDetails. In the
+  # suite every file is loaded already, so this loads jobs.rb alone in a
+  # fresh Ruby, where a constant it doesn't load would raise (or, in the
+  # script read, be rescued to nil and lose the script's memory line).
+  def test_usage_for_works_with_only_jobs_loaded
+    script = <<~RUBY
+      require File.expand_path('app/handlers/jobs', ARGV[0])
+      Handlers::SlurmCommand.define_singleton_method(:usage_rows) do |_adapter, _ids|
+        { jobs:  { '1' => { 'JobID' => '1', 'State' => 'COMPLETED', 'User' => 'u',
+                            'SubmitLine' => 'sbatch run.sh', 'WorkDir' => '/tmp/job' } },
+          steps: {} }
+      end
+      Handlers::Files.define_singleton_method(:read) { |**| "#SBATCH --mem-per-cpu=1G\n" }
+      usage = Handlers::Jobs.usage_for(Struct.new(:job_adapter).new(nil), ['1']).fetch('1')
+      print usage.class, ' ', usage.memory_directive
+    RUBY
+    root = File.expand_path('../..', __dir__)
+    out, status = Open3.capture2e(RbConfig.ruby, '-rbundler/setup', '-e', script, root, chdir: root)
+    assert status.success?, out
+    assert_equal 'Handlers::JobUsage mem-per-cpu', out.lines.last
   end
 end
