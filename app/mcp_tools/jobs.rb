@@ -126,7 +126,7 @@ module OodApi
           ['Job', job.id], ['Cluster', cluster.id], ['Name', job.job_name || '(unnamed)'],
           ['Owner', job.job_owner], ['Status', job.status],
           ['Scheduler state', details[:native_state]], ['Reason', details[:reason]], ['Exit', details[:exit]],
-          ['Queue', job.queue_name], ['Resources', resources(job)], ['Memory requested', memory(details)],
+          ['Queue', job.queue_name], ['Resources', resources(job)], ['Memory requested', details[:memory]],
           ['Most memory used', details[:memory_used]],
           *times(job, details),
           ['Working directory', details[:work_dir]], ['Script', details[:script]],
@@ -146,12 +146,6 @@ module OodApi
           "#{count.to_i} #{unit}#{'s' unless count.to_i == 1}#{per}" if count.to_i.positive?
         end
         parts.empty? ? nil : parts.join(', ')
-      end
-
-      # squeue gives the memory request per node, or per CPU for a job that
-      # asked with --mem-per-cpu, without saying which.
-      def self.memory(details)
-        details[:memory] && "#{details[:memory]} (per node, or per CPU if the job asked for memory per CPU)"
       end
 
       # When it was submitted and started, for a pending job when the
@@ -274,10 +268,12 @@ module OodApi
         native = job.native.is_a?(Hash) ? job.native : {}
         state = Handlers::JobDetails.state_words(native[:state]).to_s
         details = [state.empty? ? job.status.to_s : state]
-        { req_mem: 'memory requested', max_rss: 'most memory used', elapsed: 'ran for' }.each do |key, label|
-          value = native[key].to_s.strip
-          details << "#{label} #{value}" unless value.empty?
-        end
+        requested = Handlers::JobDetails.memory_text(native)
+        details << "memory requested #{requested}" if requested
+        used = Handlers::JobDetails.memory_size(native[:max_rss])
+        details << "most memory used #{used}" if used
+        elapsed = native[:elapsed].to_s.strip
+        details << "ran for #{elapsed}" unless elapsed.empty?
         details.concat(ending(job, native, now))
         "- #{job.id}: #{job.job_name || '(unnamed)'} [#{details.join(', ')}]".scrub('?')
       end

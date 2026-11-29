@@ -535,6 +535,21 @@ class HandlersJobsTest < Minitest::Test
     assert_equal '2:0', found.native[:exit_code]
   end
 
+  # A running job's request is per CPU or per node as the controller says;
+  # its exit code isn't one yet.
+  def test_a_running_job_learns_from_the_controller_how_its_memory_was_asked_for
+    job = OodCore::Job::Info.new(id: '4300096', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running),
+                                 native: { state: 'RUNNING', min_memory: '300M' })
+    @adapter.stubs(:info).returns(job)
+    line = "JobId=4300096 JobName=memprobe ExitCode=0:0 MinCPUsNode=1 MinMemoryCPU=300M MinTmpDiskNode=0\n"
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new(line))
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300096')
+
+    assert_equal 'CPU', found.native[:memory_per]
+    assert_nil found.native[:exit_code]
+  end
+
   # sacct before 21.08 refuses WorkDir and SubmitLine, and with them the
   # whole request.
   def test_an_older_slurm_still_gives_the_exit_code
@@ -587,7 +602,10 @@ class HandlersJobsTest < Minitest::Test
   def test_a_running_job_is_not_looked_up_in_accounting
     job = OodCore::Job::Info.new(id: '5', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running))
     @adapter.stubs(:info).returns(job)
-    @adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'sacct was called for a running job' })
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new do |command, *|
+      flunk 'sacct was called for a running job' if command == 'sacct'
+      ''
+    end)
 
     Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '5')
   end
