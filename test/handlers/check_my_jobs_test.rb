@@ -276,6 +276,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     assert_empty result.capped
     assert_equal ["hpc: job history isn't available"], result.skipped
+    refute_includes result.clusters, 'hpc'
   end
 
   def test_another_users_jobs_are_not_looked_at
@@ -383,8 +384,11 @@ class CheckMyJobsToolTest < Minitest::Test
     text = CheckMyJobsTool.answer(result, 7)
 
     assert_includes text, '1 interactive session left out; include_sessions looks at them too.'
-    assert text.end_with?('4 more of your jobs (grouped by name) have findings not shown here; ' \
-                          'list_historic_jobs marks each run that has one. get_job gives the detail for one job.')
+    assert text.end_with?('4 more groups of similar runs (same name, partition and cores) have findings not shown ' \
+                          'here. get_job gives the detail for one job.')
+    result.left_out = 1
+    assert_includes CheckMyJobsTool.answer(result, 7),
+                    '1 more group of similar runs (same name, partition and cores) has findings not shown here.'
   end
 
   def test_days_out_of_range_is_an_error
