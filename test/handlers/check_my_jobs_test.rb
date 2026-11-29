@@ -173,6 +173,35 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_match(/runs at 1G completed/, result.items.first[:findings].first.next_step)
   end
 
+  # A run that completed though a step ran out of memory, as when an srun
+  # step dies and the script carries on.
+  def completed_with_oom_step(id)
+    usage(id, request: 4 * GIB, peak: 100 * MIB, step_states: ['COMPLETED', 'OUT_OF_MEMORY'])
+  end
+
+  # Neither run failed, and neither got through at 4G without a memory
+  # kill, so 4G is not named as a request that worked.
+  def test_completed_runs_with_an_out_of_memory_step_are_not_failed_or_good_requests
+    history(completed_with_oom_step('602'), completed_with_oom_step('601'))
+
+    item = check.items.first
+
+    assert_equal ['out_of_memory'], rule_names(item)
+    assert_empty item[:failed_ids]
+    refute_match(/runs at 4G completed/, item[:findings].first.next_step)
+  end
+
+  def test_a_failed_run_and_a_completed_run_with_an_out_of_memory_step_at_the_same_request
+    failed = usage('612', state: 'OUT_OF_MEMORY', request: 4 * GIB, peak: 4 * GIB)
+    history(failed, completed_with_oom_step('611'))
+
+    item = check.items.first
+
+    assert_equal ['out_of_memory'], rule_names(item)
+    assert_equal ['612'], item[:failed_ids]
+    refute_match(/runs at 4G completed/, item[:findings].first.next_step)
+  end
+
   def test_a_group_with_a_timeout_is_not_told_to_ask_for_less_time
     completed = (1..3).map { |n| usage("45#{n}", run: 3600, limit: 4 * 3600) }
     timed_out = usage('454', state: 'TIMEOUT', run: 4 * 3600, limit: 4 * 3600)

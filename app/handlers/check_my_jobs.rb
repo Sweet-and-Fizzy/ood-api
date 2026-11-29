@@ -159,12 +159,24 @@ module Handlers
 
       private
 
+      # Runs that ended on a failure. A run that completed though a step ran
+      # out of memory didn't fail, but still gives the group its finding.
       def failed_runs
-        @failed_runs ||= runs.select { |run| run.findings.any?(&:failure) }
+        @failed_runs ||= with_failure.reject { |run| run.usage.completed }
+      end
+
+      def with_failure
+        @with_failure ||= runs.select { |run| run.findings.any?(&:failure) }
       end
 
       def completed_runs
         @completed_runs ||= runs.select { |run| run.usage.completed }
+      end
+
+      # Completed runs with no failure in them, whose requests are known to
+      # be enough.
+      def clean_runs
+        completed_runs - with_failure
       end
 
       # Billing × run hours over the failed runs, or core-hours where the
@@ -183,7 +195,7 @@ module Handlers
       # One finding a failure rule, from the most recent run it ended.
       def failure_findings
         @failure_findings ||= ['out_of_memory', 'out_of_time'].filter_map do |rule|
-          found = failed_runs.lazy.filter_map { |run| run.findings.find { |finding| finding.rule == rule } }.first
+          found = with_failure.lazy.filter_map { |run| run.findings.find { |finding| finding.rule == rule } }.first
           found && rule == 'out_of_memory' ? with_completed_requests(found) : found
         end
       end
@@ -191,8 +203,8 @@ module Handlers
       # A copy of the finding, saying at what request the job got through,
       # which is the best guide to what it needs.
       def with_completed_requests(finding)
-        sizes = completed_runs.map(&:usage).select(&:memory_per_node).sort_by(&:memory_per_node)
-                              .map { |used| request_words(used) }.uniq
+        sizes = clean_runs.map(&:usage).select(&:memory_per_node).sort_by(&:memory_per_node)
+                          .map { |used| request_words(used) }.uniq
         return finding if sizes.empty?
 
         listed = sizes.size == 1 ? sizes.first : "#{sizes[0..-2].join(', ')} and #{sizes.last}"
