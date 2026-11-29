@@ -908,7 +908,7 @@ class JobEfficiencyToolsTest < Minitest::Test
   # A value Slurm didn't record is said to be missing, never shown as 0.
   def test_get_job_says_what_was_not_recorded
     rows = fixture_usage_rows(['4300021'])
-    rows[:jobs]['4300021'] = rows[:jobs]['4300021'].merge('Timelimit' => 'UNLIMITED', 'TotalCPU' => '')
+    rows[:jobs]['4300021'] = rows[:jobs]['4300021'].merge('Timelimit' => '', 'TotalCPU' => '')
     rows[:steps]['4300021'] = rows[:steps]['4300021'].map { |step| step.merge('MaxRSS' => '') }
 
     text = get_job_text(demo_job('4300021'), rows: rows)
@@ -917,6 +917,14 @@ class JobEfficiencyToolsTest < Minitest::Test
     assert_match(/^Memory: most used not recorded of 1G requested, from Slurm accounting$/, text)
     assert_match(/^Time: ran 31s; time limit not recorded$/, text)
     refute_includes text, 'Findings:'
+  end
+
+  # Slurm recorded that the job had no limit, which is not a missing value.
+  def test_get_job_says_when_a_job_had_no_time_limit
+    rows = fixture_usage_rows(['4300021'])
+    rows[:jobs]['4300021'] = rows[:jobs]['4300021'].merge('Timelimit' => 'UNLIMITED')
+
+    assert_match(/^Time: ran 31s; no time limit$/, get_job_text(demo_job('4300021'), rows: rows))
   end
 
   def test_get_job_on_another_scheduler_adds_nothing

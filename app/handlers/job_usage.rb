@@ -17,12 +17,15 @@ module Handlers
   # `memory_peak` is the job's peak as its source gives it (summed over
   # nodes for Jobstats); `memory_peak_node` is the largest one node used,
   # for comparing with a per-node request, and nil when that isn't known.
+  #
+  # `limit_unlimited` is true when Slurm recorded the job had no time limit,
+  # which `limit_seconds` alone can't tell apart from a limit not recorded.
   JobUsage = Struct.new(
     :id, :owner, :name, :source, :state, :step_states, :completed, :run_seconds, :limit_seconds,
     :cores_asked, :cores_allocated, :cpu_seconds, :cpu_percent, :nodes, :idle_nodes,
     :memory_requested, :memory_per_node, :memory_peak, :memory_peak_node, :memory_peak_step_state, :memory_trusted,
     :memory_note, :memory_directive, :gpus, :gpu_percent, :gpu_idle_count, :billing, :partition, # rubocop:disable Lint/StructNewOverride
-    :interactive,
+    :interactive, :limit_unlimited,
     keyword_init: true
   )
 
@@ -63,7 +66,8 @@ module Handlers
         {
           id: row['JobID'], owner: row['User'], name: row['JobName'], state: state,
           completed: state.start_with?('COMPLETED'),
-          limit_seconds: duration(row['Timelimit'])&.round, cores_asked: count(row['ReqCPUS']),
+          limit_seconds: duration(row['Timelimit'])&.round, limit_unlimited: upper(row['Timelimit']) == 'UNLIMITED',
+          cores_asked: count(row['ReqCPUS']),
           cores_allocated: count(row['AllocCPUS']), nodes: count(row['NNodes']),
           memory_directive: memory_directive(row['SubmitLine'], script_text), partition: row['Partition'],
           interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX) || no_batch_step?(steps)

@@ -241,7 +241,10 @@ class HandlersJobUsageTest < Minitest::Test
     usage = Handlers::JobUsage.of(job_row(Timelimit: '1-00:00:00', TotalCPU: '1-01:02:03.500'), [])
     assert_equal 86_400, usage.limit_seconds
     assert_in_delta 90_123.5, usage.cpu_seconds
-    assert_nil Handlers::JobUsage.of(job_row(Timelimit: 'UNLIMITED'), []).limit_seconds
+    unlimited = Handlers::JobUsage.of(job_row(Timelimit: 'UNLIMITED'), [])
+    assert_nil unlimited.limit_seconds
+    assert unlimited.limit_unlimited
+    refute Handlers::JobUsage.of(job_row(Timelimit: ''), []).limit_unlimited
     assert_nil Handlers::JobUsage.of(job_row(Timelimit: 'Partition_Limit'), []).limit_seconds
   end
 

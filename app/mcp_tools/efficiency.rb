@@ -125,6 +125,7 @@ module OodApi
         return 'Time: run time not recorded' unless run
 
         limit = usage.limit_seconds
+        return "Time: ran #{short_time(run)}; no time limit" if usage.limit_unlimited
         return "Time: ran #{short_time(run)}; time limit not recorded" unless limit&.positive?
 
         "Time: ran #{short_time(run)} of a #{short_time(limit)} limit " \
