@@ -279,12 +279,6 @@ module Handlers
         end
       end
 
-      def beyond_node?(size)
-        return false unless @node_memory_mb
-
-        Jobs.memory_bytes(size) * (per_cpu? ? cores_per_node : 1) > @node_memory_mb * MIB
-      end
-
       def out_of_time
         return unless on?('out_of_time') && usage.state.start_with?('TIMEOUT')
 
@@ -557,36 +551,71 @@ module Handlers
         usage.memory_directive == 'mem-per-cpu' && cores_per_node
       end
 
+      # sbatch takes only one of --mem, --mem-per-cpu and --mem-per-gpu, so
+      # a job that asked per GPU is told a size per GPU. Without a GPU count
+      # there is no such size, and no memory suggestion at all.
+      def per_gpu?
+        usage.memory_directive == 'mem-per-gpu'
+      end
+
       def cores_per_node
         return nil unless usage.cores_asked&.positive? && usage.nodes&.positive?
 
         usage.cores_asked.to_f / usage.nodes
       end
 
+      def gpus_per_node
+        return nil unless usage.gpus.to_i.positive? && usage.nodes&.positive?
+
+        usage.gpus.to_f / usage.nodes
+      end
+
+      # What a per-node figure is divided by to give the job's unit; nil
+      # when that unit can't be worked out.
+      def unit_divisor
+        if per_cpu? then cores_per_node
+        elsif per_gpu? then gpus_per_node
+        else 1
+        end
+      end
+
       def memory_key
-        per_cpu? ? :mem_per_cpu : :mem
+        if per_cpu? then :mem_per_cpu
+        elsif per_gpu? then :mem_per_gpu
+        else :mem
+        end
       end
 
       def memory_flag
-        per_cpu? ? '--mem-per-cpu' : '--mem'
+        if per_cpu? then '--mem-per-cpu'
+        elsif per_gpu? then '--mem-per-gpu'
+        else '--mem'
+        end
       end
 
       # With a trailing space, so it drops out of a sentence when empty.
       def unit_words
         if per_cpu? then 'per CPU '
-        elsif usage.nodes.to_i > 1 then 'per node '
+        elsif per_gpu? && gpus_per_node then 'per GPU '
+        elsif usage.nodes.to_i > 1 || per_gpu? then 'per node '
         else ''
         end
       end
 
+      def beyond_node?(size)
+        return false unless @node_memory_mb
+
+        Jobs.memory_bytes(size) * unit_divisor > @node_memory_mb * MIB
+      end
+
       def request_unit
-        usage.memory_per_node && (usage.memory_per_node / (per_cpu? ? cores_per_node : 1))
+        usage.memory_per_node && unit_divisor && (usage.memory_per_node / unit_divisor)
       end
 
       # The largest one node's peak, so a request is never cut below what
       # the busiest node used; nil when only an estimate is known.
       def peak_unit
-        usage.memory_peak_node && (usage.memory_peak_node / (per_cpu? ? cores_per_node : 1))
+        usage.memory_peak_node && unit_divisor && (usage.memory_peak_node / unit_divisor)
       end
 
       def request_words
@@ -594,12 +623,25 @@ module Handlers
       end
 
       def memory_evidence
-        request = request_unit ? "requested #{request_words} (#{memory_flag})" : 'request not recorded'
-        "Memory #{request}, peak #{peak_words}, from #{usage.source}."
+        "Memory #{request_evidence}, peak #{peak_words}, from #{usage.source}."
+      end
+
+      def request_evidence
+        if request_unit then "requested #{request_words} (#{memory_flag})"
+        elsif no_gpu_count? && usage.memory_per_node
+          "requested #{Findings.size(usage.memory_per_node)} per node (--mem-per-gpu), with no GPU count recorded"
+        else
+          'request not recorded'
+        end
+      end
+
+      def no_gpu_count?
+        per_gpu? && !gpus_per_node
       end
 
       # In the request's unit, so the two read alike.
       def peak_words
+        return "#{Findings.size(usage.memory_peak_node)} per node" if no_gpu_count? && usage.memory_peak_node
         return "#{Findings.size(usage.memory_peak)} for the whole job (an estimate)" if !peak_unit && usage.memory_peak
         return 'not recorded' unless peak_unit
 

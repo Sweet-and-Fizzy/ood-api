@@ -209,8 +209,10 @@ module Handlers
       # The request in the form the job wrote it.
       def request_words(used)
         per_node = used.memory_per_node
-        if used.memory_directive == 'mem-per-cpu' && used.cores_asked.to_i.positive? && used.nodes.to_i.positive?
-          "#{Findings.size(per_node.to_f * used.nodes / used.cores_asked)} per CPU"
+        unit, count = { 'mem-per-cpu' => ['CPU', used.cores_asked], 'mem-per-gpu' => ['GPU', used.gpus] }
+                      .fetch(used.memory_directive, [nil, nil])
+        if unit && count.to_i.positive? && used.nodes.to_i.positive?
+          "#{Findings.size(per_node.to_f * used.nodes / count)} per #{unit}"
         elsif used.nodes.to_i > 1 then "#{Findings.size(per_node)} per node"
         else
           Findings.size(per_node)

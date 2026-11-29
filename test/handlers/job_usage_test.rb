@@ -127,6 +127,14 @@ class HandlersJobUsageTest < Minitest::Test
                                        script_text: "#!/bin/bash\n#SBATCH --mem-per-cpu=2G\n").memory_directive
   end
 
+  def test_mem_per_gpu_directive_from_submit_line_or_script
+    assert_equal 'mem-per-gpu',
+                 Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch --mem-per-gpu=8G run.sh'), []).memory_directive
+    assert_equal 'mem-per-gpu',
+                 Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch run.sh'), [],
+                                       script_text: "#!/bin/bash\n#SBATCH --mem-per-gpu 8G\n").memory_directive
+  end
+
   def test_missing_values_are_nil_not_zero
     usage = Handlers::JobUsage.of(job_row(TotalCPU: '', Elapsed: '00:00:00', ReqMem: ''), [])
     assert_nil usage.cpu_percent

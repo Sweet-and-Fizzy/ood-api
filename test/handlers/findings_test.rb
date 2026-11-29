@@ -151,6 +151,33 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ mem_per_cpu: '600M' }, f.suggestion)
   end
 
+  # sbatch refuses --mem alongside --mem-per-gpu, so a job that asked per
+  # GPU is told a size per GPU, and never a --mem one.
+  def test_oom_suggestion_is_per_gpu_when_the_job_asked_that_way
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(16), peak: gib(16), run: 60, gpus: 2,
+                   directive: 'mem-per-gpu'))
+    assert_equal({ mem_per_gpu: '16G' }, f.suggestion) # 8G per GPU: max(8G × 1.5, 8G × 2)
+    assert_match(/requested 8G per GPU \(--mem-per-gpu\)/, f.evidence)
+    assert_match(/--mem-per-gpu=16G/, f.next_step)
+    refute_match(/--mem=/, f.next_step)
+  end
+
+  def test_memory_unused_is_per_gpu_when_the_job_asked_that_way
+    f = findings(usage(state: 'COMPLETED', requested: gib(32), peak: gib(4), trusted: true, gpus: 2, gpu_percent: 90,
+                       directive: 'mem-per-gpu')).find { |found| found.rule == 'memory_unused' }
+    assert_equal({ mem_per_gpu: '3G' }, f.suggestion) # 2G per GPU × 1.2
+    assert_match(/--mem-per-gpu=3G/, f.next_step)
+  end
+
+  def test_mem_per_gpu_without_a_gpu_count_gets_no_memory_suggestion
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(16), peak: gib(16), run: 60, directive: 'mem-per-gpu'))
+    assert_empty f.suggestion
+    assert_match(/\(--mem-per-gpu\)/, f.evidence)
+    refute_match(/--mem=/, f.next_step)
+    assert_empty(findings(usage(state: 'COMPLETED', requested: gib(32), peak: gib(4), trusted: true,
+                                directive: 'mem-per-gpu')).select { |found| found.rule == 'memory_unused' })
+  end
+
   def test_demo_align_reads_gets_memory_and_time_but_not_cores
     rules = findings(demo_usage('4300073')).map { |f| [f.rule, f.strength] }
     assert_equal [['memory_unused', :plain], ['time_unused', :plain]], rules

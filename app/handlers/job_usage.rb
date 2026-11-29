@@ -38,7 +38,7 @@ module Handlers
     # the untyped figure is counted.
     GPUS = %r{(?:\A|,)gres/gpu=(\d+)(?:,|\z)}
     BILLING = /(?:\A|,)billing=(\d+)(?:,|\z)/
-    MEMORY_FLAG = /\A--mem(?<per_cpu>-per-cpu)?(?:=|\z)/
+    MEMORY_FLAG = /\A--mem(?:-per-(?<per>cpu|gpu))?(?:=|\z)/
     INTERACTIVE_PREFIX = 'ondemand/'
 
     class << self
@@ -173,7 +173,8 @@ module Handlers
         given = JobDetails.command_line(submit_line.to_s.strip.empty? ? nil : submit_line)[:options].map(&:first)
         script = script_text ? JobDetails.sbatch_lines(script_text).flatten : []
         flag = given.grep(MEMORY_FLAG).last || script.grep(MEMORY_FLAG).last
-        flag && MEMORY_FLAG.match(flag)[:per_cpu] ? 'mem-per-cpu' : 'mem'
+        per = flag && MEMORY_FLAG.match(flag)[:per]
+        per ? "mem-per-#{per}" : 'mem'
       rescue StandardError
         'mem'
       end
