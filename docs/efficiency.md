@@ -24,12 +24,12 @@ failures first, then strong, then plain.
 |---|---|---|---|
 | `out_of_memory` | The job ran out of memory | Always | |
 | `out_of_time` | The job hit its time limit | Always | |
-| `did_not_run` | A node, or the whole job, did almost no work | CPU under 1%, or a node with no CPU time | |
+| `did_not_run` | A node, or the whole job, did almost no work (not judged for GPU jobs) | CPU under 1%, or a node with no CPU time | |
 | `cores_unused` | Fewer cores used than asked for | CPU efficiency under `cpu_strong` | Under `cpu_plain` |
 | `gpu_unused` | GPUs held but not used | Any GPU at 0%, or at or under `gpu_strong` | At or under `gpu_plain` |
 | `memory_unused` | Much less memory used than asked for | | Peak under `memory_plain` of the request |
 | `time_unused` | Much less time used than the limit | Run time at or under `time_strong` of the limit | At or under `time_plain` |
-| `idle_session` | An interactive session that sat idle | A GPU at or under `idle_session_gpu` for over `idle_session_hours` | Four or more cores asked for and about one used |
+| `idle_session` | An interactive session that sat idle | A GPU at or under `idle_session_gpu` for over `idle_session_hours` | Four or more cores asked for and about one used (1.05 cores or fewer) |
 
 Out of memory is reported when Slurm recorded the state `OUT_OF_MEMORY` for the
 job or a step, when Slurm stopped a step at or above its memory request, or when
@@ -40,6 +40,12 @@ larger of the old request times 1.5 and the peak times 2, rounded up as below,
 and always above the request that died. When that is more than one node on the
 partition can give, the finding says so and suggests a partition with more
 memory per node.
+
+A job can end `COMPLETED` even though one of its steps ran out of memory, as
+when an `srun` step is killed and the script carries on. It still gets the
+out-of-memory finding, with the same suggestion, but worded as advice for next
+time: the assistant offers to edit the script rather than to resubmit, and the
+job is not also told it could ask for less memory.
 
 The failure findings come from any job. The rest are advice for next time, and
 they come only from jobs that ended `COMPLETED`, so a job that was cancelled or
@@ -53,11 +59,20 @@ assistant offers to edit the script, and no new tool is involved.
 
 The cores a job "asked for" are the CPUs it requested, not what Slurm gave it.
 When Slurm allocated more (hyperthreads, or a whole node), the finding says so
-and judges only the request. GPU jobs get no CPU finding.
+and judges only the request. GPU jobs get no CPU finding. A job is called a
+serial program, and told that asking for 1 core should be enough, only when it
+used about one core: 1.05 cores or fewer, which allows a little over the 0.85
+to 1.01 of one core that Jobstats calls serial. A job that used more than that,
+but still far fewer cores than it asked for, is told to check that the program
+is set to use them all, and is given no smaller number of cores.
 
-Suggestions are written the way the job asked: `--mem` (per node) or
-`--mem-per-cpu`, read from the job's submit line and then the `#SBATCH` lines in
-its script, defaulting to `--mem`. Never both. A memory suggestion is the peak
+Suggestions are written the way the job asked: `--mem` (per node),
+`--mem-per-cpu` or `--mem-per-gpu`, read from the job's submit line and then the
+`#SBATCH` lines in its script, defaulting to `--mem`. Never more than one, since
+sbatch takes only one. For `--mem-per-gpu` the size is the per-node figure
+divided by the GPUs on each node. When the GPU count wasn't recorded there is no
+size per GPU to give, so the finding gives no memory suggestion, and its
+evidence still names `--mem-per-gpu`. A memory suggestion is the peak
 times 1.2 (the headroom Jobstats uses), then rounded up by ood-api to the next
 100M up to 900M and to the next whole G above that. It is never below the peak,
 and is only given when it is below what the job asked for. A time suggestion is
@@ -73,9 +88,15 @@ much of the time by design and usually ends by running out of time. So it is
 judged by different rules. It keeps the out-of-memory finding, and gets only
 the `idle_session` rules: a GPU at or under `idle_session_gpu` percent for more
 than `idle_session_hours` hours, which is strong, and a note when it asked for
-four or more cores and used about one, which points at the session form's
-"Number of cores" field. It is never offered a resubmit or a script edit. Sessions are
-left out of `check_my_jobs` unless the assistant asks with `include_sessions`.
+four or more cores and used about one (1.05 cores or fewer), which points at the
+session form's "Number of cores" field. It is never offered a resubmit or a
+script edit. Sessions are left out of `check_my_jobs` unless the assistant asks
+with `include_sessions`.
+
+A shell from `salloc` or `srun --pty` is idle by design too, and has no script
+to edit. Slurm records no batch step for such a job, so a job whose steps
+include no batch step is judged as a session in the same way. A job with no
+step rows at all is judged as a batch job.
 
 ## Where the numbers come from
 
@@ -168,10 +189,12 @@ ignored. A mistake here never turns off a tool, unlike a mistake in the rest of
 default, up to 30), on one cluster or on every Slurm cluster you can see, and
 reports the few things most worth changing. Repeats of one job, meaning the
 same name, partition and number of cores, are one item, so forty runs of the same
-script are one thing to change. Failures always make the list. A plain finding
-is said only when the unused resource adds up over the runs (at least
-`check_core_hours`, `check_gpu_hours` or `check_memory_gb_hours`) or it keeps
-happening (at least `check_repeat_jobs` runs). A strong finding is always said.
+script are one thing to change. Failures come first, though at most three
+failure groups are shown. A plain finding is said only when the unused resource
+adds up over the runs (at least `check_core_hours`, `check_gpu_hours` or
+`check_memory_gb_hours`) or it keeps happening (at least `check_repeat_jobs`
+runs). A plain `time_unused` finding has no unused resource to add up, so it is
+said only when it repeats. A strong finding is always said.
 
 At most five items are shown, and no more than three of them failures, so unused
 resources always get some room. Failures are ranked by the work lost and then
