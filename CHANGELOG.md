@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_job` says what a waiting Slurm job is waiting for, in Slurm's words
+  and in plain ones, such as "afterok:4300088(unfulfilled): job 4300088 to
+  finish successfully (not yet)", and shows the last lines of a running or
+  suspended job's output and error files, so how far it has got can be read,
+  not only its time against the limit. For a job still in the queue, the
+  output and error paths come from the scheduler, which includes an `-o`
+  given to sbatch on its command line.
 - `list_queues` gives each Slurm partition's time limit and the time a job
   gets when it asks for none, whether it is the default, its nodes, CPUs and
   GPUs, its memory defaults and limits per CPU or node, its QoS and its state, such as "cpu:

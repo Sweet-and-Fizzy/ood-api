@@ -550,6 +550,38 @@ class HandlersJobsTest < Minitest::Test
     assert_nil found.native[:exit_code]
   end
 
+  def controller_paths_for(id, out)
+    job = OodCore::Job::Info.new(id: id, job_owner: 'jesse', status: OodCore::Job::Status.new(state: :queued),
+                                 native: { state: 'PENDING' })
+    @adapter.stubs(:info).returns(job)
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new(out))
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: id)
+    found.native.values_at(:std_out, :std_err)
+  end
+
+  def test_a_queued_job_gets_its_output_paths_from_the_controller
+    out = "JobId=4300088 JobName=fit\n   WorkDir=/home/jesse/p\n   StdErr=/home/jesse/p/my logs/e.txt\n   " \
+          "StdIn=/dev/null\n   StdOut=/home/jesse/p/out.txt\n   Power=\n\n"
+
+    assert_equal ['/home/jesse/p/out.txt', '/home/jesse/p/my logs/e.txt'], controller_paths_for('4300088', out)
+  end
+
+  # A job's name and comment are the user's own words and may hold "StdOut=".
+  def test_a_job_name_cannot_stand_in_for_its_output_path
+    out = "JobId=4300104 JobName=x StdOut=/home/jesse/.bashrc\n   Comment=c StdErr=/etc/passwd \n   " \
+          "StdErr=/home/jesse/real 4300104.out\n   StdOut=/home/jesse/real 4300104.out\n\n"
+
+    assert_equal ['/home/jesse/real 4300104.out'] * 2, controller_paths_for('4300104', out)
+  end
+
+  # A pending array's record fills %a with a placeholder number.
+  def test_a_pending_array_takes_no_paths_from_the_controller
+    out = "JobId=4300105 ArrayJobId=4300105 ArrayTaskId=1-2 JobName=wrap\n   " \
+          "StdOut=/home/jesse/slurm-4300105_4294967294.out\n\n"
+
+    assert_equal [nil, nil], controller_paths_for('4300105', out)
+  end
+
   # sacct before 21.08 refuses WorkDir and SubmitLine, and with them the
   # whole request.
   def test_an_older_slurm_still_gives_the_exit_code

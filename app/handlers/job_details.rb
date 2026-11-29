@@ -33,6 +33,7 @@ module Handlers
       details = {
         native_state:   state_words(value(native[:state])&.downcase),
         reason:         value(native[:reason]),
+        dependency:     waiting?(info) ? dependency_text(native[:dependency]) : nil,
         exit:           exit_for(info, native),
         expected_start: expected_start(info, native),
         ended:          ended(info, native),
@@ -41,7 +42,7 @@ module Handlers
         work_dir:       value(native[:work_dir]),
         script:         value(native[:command]) || submitted_script(native)
       }
-      details.merge!(slurm_files(info, native, details)) if adapter.to_s == 'slurm' && details[:work_dir]
+      details.merge!(output_files(info, native, details)) if adapter.to_s == 'slurm'
       details.compact
     end
 
@@ -51,7 +52,7 @@ module Handlers
     # one (TZ, if the caller set it), with no zone marked, so it is read as
     # local time.
     def expected_start(info, native)
-      return nil unless info.status.queued? || info.status.queued_held?
+      return nil unless waiting?(info)
 
       local_time(value(native[:start_time]))&.iso8601
     end
@@ -214,6 +215,63 @@ module Handlers
       end
     end
 
+    def waiting?(info)
+      info.status.queued? || info.status.queued_held?
+    end
+
+    DEPENDS = {
+      'after' => ' to start', 'afterany' => ' to end', 'afterok' => ' to finish successfully',
+      'afternotok' => ' to fail',
+      'afterburstbuffer' => ' to end and its burst buffer to be torn down'
+    }.freeze
+    DEPENDS_STATE = { 'unfulfilled' => 'not yet', 'fulfilled' => 'met', 'failed' => 'can no longer be met' }.freeze
+    DEPENDENCY = /\A(?<type>[a-z]+)(?::(?<ids>[^(]+))?(?:\((?<state>[a-z]+)\))?\z/
+
+    # What a waiting job waits for, from Slurm's dependency field such as
+    # "afterok:4300088(unfulfilled)": the field, then the same in words,
+    # "job 4300088 to finish successfully (not yet)". Several joined by ","
+    # must all be met, by "?" any one. The field alone when it doesn't parse.
+    def dependency_text(raw)
+      text = value(raw)
+      return nil unless text
+
+      joiner = text.include?('?') ? ' or ' : ' and '
+      words = text.split(/[,?]/).map { |part| dependency_words(part) }
+      words.all? ? "#{text}: #{words.join(joiner)}" : text
+    end
+
+    def dependency_words(part)
+      match = DEPENDENCY.match(part.strip)
+      return nil unless match
+
+      state = DEPENDS_STATE[match[:state]]
+      done = state ? " (#{state})" : ''
+      return "no other job of the same name and user running#{done}" if match[:type] == 'singleton'
+      return nil unless match[:ids]
+
+      waits = wait_words(match[:type], match[:ids].split(':'))
+      waits && "#{waits}#{done}"
+    end
+
+    # "jobs 1, 2 to end"; an after dependency's +N is minutes after each
+    # job starts: "job 5 to start, then 30 minutes", or "then up to 30
+    # minutes" when the jobs' delays differ.
+    def wait_words(type, ids)
+      plain = ids.map { |id| id.sub(/\+\d+\z/, '') }
+      jobs = "job#{'s' if plain.size > 1} #{plain.join(', ')}"
+      return "the matching array tasks of #{jobs} to finish successfully" if type == 'aftercorr'
+      return nil unless DEPENDS[type]
+
+      "#{jobs}#{DEPENDS[type]}#{delay_words(ids)}"
+    end
+
+    def delay_words(ids)
+      delays = ids.map { |id| id[/\+(\d+)\z/, 1].to_i }
+      return '' unless delays.max.positive?
+
+      ", then #{'up to ' if delays.uniq.size > 1}#{delays.max} minutes"
+    end
+
     # The portable status, followed by the scheduler's own word for a
     # finished job whose state the portable status hides ("completed" for a
     # failed, timed-out or out-of-memory job).
@@ -280,6 +338,13 @@ module Handlers
       EMPTY.include?(text.downcase) ? nil : text
     end
 
+    # The controller's paths, when it still has the job, over those worked
+    # out from the submission and script.
+    def output_files(info, native, details)
+      files = details[:work_dir] ? slurm_files(info, native, details) : {}
+      files.merge(from_controller(info, native))
+    end
+
     # Options given to sbatch on its command line override the script's.
     def slurm_files(info, native, details)
       given = submission(native)[:options]
@@ -294,6 +359,18 @@ module Handlers
         error_path:    absolute(expand(error, info, native), details[:work_dir]),
         error_source:  error_source || 'Slurm default'
       }
+    end
+
+    # The controller's own paths for a job still in its queue, which hold
+    # whatever sbatch was given. Slurm fills in their patterns from 21.08 on;
+    # an older one prints them as written.
+    def from_controller(info, native)
+      { output: native[:std_out], error: native[:std_err] }.each_with_object({}) do |(kind, path), found|
+        next unless value(path)
+
+        found[:"#{kind}_path"] = expand(path, info, native)
+        found[:"#{kind}_source"] = 'from the scheduler'
+      end
     end
 
     def chosen(key, given, named)

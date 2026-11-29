@@ -72,7 +72,8 @@ module OodApi
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'Get details for a specific job on a cluster: its status and the scheduler\'s own state, ' \
                   'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
-                  'its output and errors were written to, with their last lines for a job that failed'
+                  'its output and errors were written to, with their last lines for a job that is running ' \
+                  'or suspended (its progress so far) or failed'
       input_schema({
         type:       'object',
         properties: {
@@ -92,22 +93,36 @@ module OodApi
           )
         end
         details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
-        text_response([describe(job, cluster, details), *failure_output(job, details)].join("\n\n"))
+        text_response([describe(job, cluster, details), *recent_output(job, details)].join("\n\n"))
       end
 
-      # For a job that ended without succeeding, the last lines of its output
-      # and error files. The cause is usually there, and the scheduler's own
-      # reason can mislead: Slurm reports a job killed for using too much
-      # memory by some sites' settings as JobLaunchFailure.
-      def self.failure_output(job, details)
+      # The last lines of a job's output and error files: for a running or
+      # suspended job, where it has got to, which its time used and limit
+      # alone can't say; for one that ended without succeeding, the cause,
+      # usually there, where the scheduler's own reason can mislead (Slurm
+      # reports a job killed for using too much memory by some sites'
+      # settings as JobLaunchFailure). A running job's path still holding a
+      # pattern this can't fill in (%N, %t) is left out, not reported missing;
+      # a literal % in a filename, written %% in the script, is kept.
+      def self.recent_output(job, details)
+        going = going?(job)
+        return [] unless going || failed?(job, details)
+
+        paths = [[:output, details[:output_path]], [:error, details[:error_path]]].select(&:last)
+        paths = paths.reject { |_kind, path| path.match?(/%\d*[A-Za-z]/) } if going
+        paths.uniq(&:last).map { |kind, path| file_tail_text(kind, path, going: going) }
+      end
+
+      def self.going?(job)
+        job.status.running? || job.status.suspended?
+      end
+
+      def self.failed?(job, details)
         state = details[:native_state]
-        return [] unless job.status.completed? && state && state != 'completed'
-
-        paths = [[:output, details[:output_path]], [:error, details[:error_path]]]
-        paths.uniq { |_kind, path| path }.filter_map { |kind, path| path && file_tail_text(kind, path) }
+        job.status.completed? && state && state != 'completed'
       end
 
-      def self.file_tail_text(kind, path)
+      def self.file_tail_text(kind, path, going: false)
         tail = Handlers::JobDetails.file_tail(path)
         return "The #{kind} file is empty." if tail.strip.empty?
 
@@ -116,6 +131,13 @@ module OodApi
         tag = SecureRandom.hex(4)
         "Last lines of the #{kind} file, as the job wrote them, between the #{tag} markers:\n" \
           "--- start of #{kind} file text #{tag} ---\n#{tail.chomp}\n--- end of #{kind} file text #{tag} ---"
+      rescue Handlers::NotFoundError => e
+        if going
+          "The #{kind} file is not on this host yet. The job may not have written it, or it may write it " \
+            'somewhere only its compute node can see.'
+        else
+          "The #{kind} file could not be read: #{e.message}."
+        end
       rescue Handlers::Error => e
         "The #{kind} file could not be read: #{e.message}."
       end
@@ -125,7 +147,8 @@ module OodApi
         rows = [
           ['Job', job.id], ['Cluster', cluster.id], ['Name', job.job_name || '(unnamed)'],
           ['Owner', job.job_owner], ['Status', job.status],
-          ['Scheduler state', details[:native_state]], ['Reason', details[:reason]], ['Exit', details[:exit]],
+          ['Scheduler state', details[:native_state]], ['Reason', details[:reason]],
+          ['Waits for', details[:dependency]], ['Exit', details[:exit]],
           ['Queue', job.queue_name], ['Resources', resources(job)], ['Memory requested', details[:memory]],
           ['Most memory used', details[:memory_used]],
           *times(job, details),

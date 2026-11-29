@@ -339,13 +339,14 @@ class GetJobToolTest < Minitest::Test
     assert_match(%r{^Output file: /home/u/project/slurm-13\.out \(Slurm default\)$}, text)
   end
 
-  def failed_job_text(state, files)
+  def job_text_with_files(state, files, status = :completed, reason: 'JobLaunchFailure',
+                          directives: "#SBATCH --output=out-%j.log\n#SBATCH --error=err-%j.log\n")
     dir = Dir.mktmpdir('ood-get-job')
     files.each { |name, text| File.write(File.join(dir, name), text) }
     script = File.join(dir, 'run.sh')
-    File.write(script, "#!/bin/bash\n#SBATCH --output=out-%j.log\n#SBATCH --error=err-%j.log\necho hi\n")
-    job = mock_job_info(id: '13', job_name: 'fit', status: :completed,
-                        native: { state: state, reason: 'JobLaunchFailure', work_dir: dir, command: script })
+    File.write(script, "#!/bin/bash\n#{directives}echo hi\n")
+    job = mock_job_info(id: '13', job_name: 'fit', status: status,
+                        native: { state: state, reason: reason, work_dir: dir, command: script })
     adapter = mock('adapter')
     adapter.stubs(:info).returns(job)
     @cluster.stubs(:job_adapter).returns(adapter)
@@ -358,7 +359,8 @@ class GetJobToolTest < Minitest::Test
   # its memory), and the cause is usually at the end of what the job wrote.
   def test_a_failed_job_shows_the_last_lines_of_its_output_and_error_files
     output = (1..30).map { |i| "fitted plate #{i}\n" }.join
-    text = failed_job_text('FAILED', 'out-13.log' => output, 'err-13.log' => "slurmstepd: Exceeded job memory limit\n")
+    text = job_text_with_files('FAILED', { 'out-13.log' => output,
+                                           'err-13.log' => "slurmstepd: Exceeded job memory limit\n" })
 
     tag = text[/between the (\h{8}) markers/, 1]
     assert_includes text, "--- start of output file text #{tag} ---\nfitted plate 11\n"
@@ -368,22 +370,76 @@ class GetJobToolTest < Minitest::Test
     assert_match(/Exceeded job memory limit\n--- end of error file text \h{8} ---/, text)
   end
 
+  # Time used against the limit can't say whether a job will finish; how
+  # far it has got can.
+  def test_a_running_job_shows_the_last_lines_it_has_written
+    files = { 'out-13.log' => "chunk 1 of 60 done after 10 min\n" }
+    text = job_text_with_files('RUNNING', files, :running, reason: 'None')
+
+    assert_match(/--- start of output file text (\h{8}) ---\nchunk 1 of 60 done after 10 min\n--- end/, text)
+  end
+
+  def test_a_suspended_job_shows_how_far_it_got
+    text = job_text_with_files('SUSPENDED', { 'out-13.log' => "chunk 7 of 60\n" }, :suspended, reason: 'None')
+
+    assert_includes text, "chunk 7 of 60\n--- end of output file text"
+  end
+
+  def test_a_running_job_that_has_written_nothing_yet_says_so
+    text = job_text_with_files('RUNNING', {}, :running, reason: 'None')
+
+    assert_includes text, 'The output file is not on this host yet.'
+    refute_includes text, 'could not be read'
+  end
+
+  # %% in a script is a literal % in the filename, not a pattern left unfilled.
+  def test_a_running_job_with_a_percent_sign_in_its_filename_still_shows_its_output
+    directives = "#SBATCH --output=run_100%%.log\n"
+    text = job_text_with_files('RUNNING', { 'run_100%.log' => "step 3\n" }, :running, reason: 'None', directives:)
+
+    assert_includes text, "step 3\n--- end of output file text"
+  end
+
+  def test_a_running_job_whose_path_holds_an_unfilled_pattern_leaves_it_out
+    text = job_text_with_files('RUNNING', {}, :running, reason: 'None', directives: "#SBATCH --output=out-%N.log\n")
+
+    refute_match(/output file is not on this host|could not be read/, text)
+  end
+
+  def test_a_waiting_job_shows_none_of_its_output
+    text = job_text_with_files('PENDING', { 'out-13.log' => "old run\n" }, :queued, reason: 'Priority')
+
+    refute_match(/Last lines|could not be read/, text)
+  end
+
+  def test_a_waiting_job_says_what_it_waits_for
+    job = mock_job_info(id: '26', job_name: 'merge', status: :queued,
+                        native: { state: 'PENDING', reason: 'Dependency', dependency: 'afterok:4300088(unfulfilled)' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '26').content.first[:text]
+
+    assert_match(/^Waits for: afterok:4300088\(unfulfilled\): job 4300088 to finish successfully \(not yet\)$/, text)
+  end
+
   def test_a_long_output_file_shows_only_whole_lines_from_its_end
     output = "#{'x' * 5000}\nlast line\n"
-    text = failed_job_text('OUT_OF_MEMORY', 'out-13.log' => output, 'err-13.log' => '')
+    text = job_text_with_files('OUT_OF_MEMORY', { 'out-13.log' => output, 'err-13.log' => '' })
 
     assert_match(/--- start of output file text (\h{8}) ---\nlast line\n--- end of output file text \1 ---/, text)
     assert_includes text, 'The error file is empty.'
   end
 
   def test_a_missing_output_file_is_said_plainly
-    text = failed_job_text('FAILED', {})
+    text = job_text_with_files('FAILED', {})
 
     assert_includes text, 'The output file could not be read: File not found.'
   end
 
   def test_a_job_that_succeeded_shows_none_of_its_output
-    text = failed_job_text('COMPLETED', 'out-13.log' => "all done\n")
+    text = job_text_with_files('COMPLETED', { 'out-13.log' => "all done\n" })
 
     refute_includes text, 'all done'
     refute_match(/Last lines|could not be read/, text)
