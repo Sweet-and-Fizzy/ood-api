@@ -116,6 +116,29 @@ class HandlersFindingsTest < Minitest::Test
                  only(usage(state: 'FAILED', requested: gib(8), peak: gib(1), run: 600), error_tail: tail).rule
   end
 
+  # An srun step killed for memory while the script went on to exit 0: the
+  # job completed, so it is advice for next time, not a resubmit, and it is
+  # never also told it could ask for less.
+  def test_a_completed_job_with_an_out_of_memory_step_is_for_next_time
+    found = findings(usage(state: 'COMPLETED', step_states: ['COMPLETED', 'OUT_OF_MEMORY'], requested: gib(4),
+                           peak: mib(95), trusted: true, run: 3600, cpu_percent: 99))
+    assert_equal ['out_of_memory'], found.map(&:rule)
+    f = found.first
+    assert_equal({ mem: '6G' }, f.suggestion)
+    assert_match(/step ran out of memory/i, f.summary)
+    assert_match(/\AFor next time, ask for --mem=6G/, f.next_step)
+    assert_match(/Offer to edit the script\.\z/, f.next_step)
+    refute_match(/resubmit|didn't finish/i, f.next_step)
+  end
+
+  def test_a_completed_job_with_a_memory_kill_line_gets_no_memory_cut
+    tail = 'slurmstepd: error: Detected 1 oom_kill event in StepId=7.0'
+    found = findings(usage(state: 'COMPLETED', requested: gib(8), peak: gib(1), trusted: true, run: 3600,
+                           cpu_percent: 99), error_tail: tail)
+    assert_equal ['out_of_memory'], found.map(&:rule)
+    refute_match(/resubmit/i, found.first.next_step)
+  end
+
   def test_oom_beyond_the_node_points_at_another_partition
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(2), peak: gib(2), run: 60), node_memory_mb: 2600)
     assert_match(/partition with more memory/i, f.next_step)

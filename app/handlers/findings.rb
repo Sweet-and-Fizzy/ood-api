@@ -137,8 +137,12 @@ module Handlers
       end
 
       def findings
-        failures = [out_of_memory, (out_of_time unless usage.interactive)]
-        (failures + (usage.interactive ? session_findings : next_time_findings)).compact
+        oom = out_of_memory
+        rest = usage.interactive ? session_findings : next_time_findings
+        # A job that ran out of memory, even in a step of a job that went
+        # on to complete, is never told it could ask for less.
+        rest = rest.compact.reject { |finding| finding.rule == 'memory_unused' } if oom
+        ([oom, (out_of_time unless usage.interactive)] + rest).compact
       end
 
       private
@@ -213,11 +217,24 @@ module Handlers
       end
 
       def oom_summary
+        return completed_oom_summary if usage.completed
+
         what = usage.interactive ? 'The session' : 'It'
         return "#{what} ran out of memory and Slurm stopped it." unless peak_unit && request_unit
 
         "#{what} ran out of memory: it asked for #{request_words} and reached " \
           "#{Findings.size(peak_unit)} #{unit_words}before Slurm stopped it."
+      end
+
+      # A step was stopped for memory while the job itself went on to
+      # complete, as when an srun step dies and the script carries on.
+      def completed_oom_summary
+        what = usage.interactive ? 'the session' : 'the job'
+        return "A step ran out of memory and Slurm stopped it, though #{what} completed." \
+          unless peak_unit && request_unit
+
+        "A step ran out of memory: #{what} asked for #{request_words} and reached " \
+          "#{Findings.size(peak_unit)} #{unit_words}before Slurm stopped the step, though #{what} completed."
       end
 
       # The larger of the request × 1.5 and the peak × 2, in the job's own
@@ -227,25 +244,39 @@ module Handlers
         figures.empty? ? nil : Findings.memory_request(figures.max)
       end
 
+      # A job that completed despite a step running out of memory is told
+      # what to change for next time and offered a script edit, since only
+      # a failed job is offered a resubmit.
       def oom_next_step(size)
-        unknown = "The true memory need is unknown because the #{usage.interactive ? 'session' : 'job'} didn't finish."
-        ask = size ? "#{size} #{unit_words}".strip : 'more memory'
         if size && beyond_node?(size)
-          "#{unknown} It would ask for about #{ask}, more than one node on this partition can give " \
-            "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{resubmit_offer(' there')}"
+          "#{oom_lead}#{usage.completed ? 'For next time, it' : 'It'} would ask for about " \
+            "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
+            "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
         elsif usage.interactive
-          "#{unknown} Next time, ask for #{ask} on the session form if it has a memory field, " \
-            'or choose an option with more memory per node.'
+          "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
+            'form if it has a memory field, or choose an option with more memory per node.'
         elsif size
-          "#{unknown} Ask for #{memory_flag}=#{size} next, the larger of the request × 1.5 and the peak × 2" \
-            "#{resubmit_offer}"
+          "#{ask_next("#{memory_flag}=#{size}")}, the larger of the request × 1.5 and the peak × 2#{oom_offer}"
         else
-          "#{unknown} Ask for more memory next#{resubmit_offer}"
+          "#{ask_next('more memory')}#{oom_offer}"
         end
       end
 
-      def resubmit_offer(where = '')
-        usage.interactive ? '.' : ". Offer to resubmit it#{where} with that change."
+      def ask_next(what)
+        usage.completed ? "For next time, ask for #{what}" : "#{oom_lead}Ask for #{what} next"
+      end
+
+      def oom_lead
+        return '' if usage.completed
+
+        "The true memory need is unknown because the #{usage.interactive ? 'session' : 'job'} didn't finish. "
+      end
+
+      def oom_offer(where = '')
+        if usage.interactive then '.'
+        elsif usage.completed then ". #{EDIT_OFFER}"
+        else ". Offer to resubmit it#{where} with that change."
+        end
       end
 
       def beyond_node?(size)
