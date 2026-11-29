@@ -550,6 +550,19 @@ class HandlersJobsTest < Minitest::Test
     assert_nil found.native[:exit_code]
   end
 
+  def test_a_queued_job_gets_its_output_paths_from_the_controller
+    job = OodCore::Job::Info.new(id: '4300088', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running),
+                                 native: { state: 'RUNNING' })
+    @adapter.stubs(:info).returns(job)
+    line = 'JobId=4300088 WorkDir=/home/jesse/p StdErr=/home/jesse/p/my logs/e.txt StdIn=/dev/null ' \
+           "StdOut=/home/jesse/p/out.txt Power=\n"
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new(line))
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300088')
+
+    assert_equal ['/home/jesse/p/out.txt', '/home/jesse/p/my logs/e.txt'], found.native.values_at(:std_out, :std_err)
+  end
+
   # sacct before 21.08 refuses WorkDir and SubmitLine, and with them the
   # whole request.
   def test_an_older_slurm_still_gives_the_exit_code

@@ -295,4 +295,48 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_equal '300M per CPU', Handlers::JobDetails.memory_text(min_memory: '300M', memory_per: 'CPU')
     assert_equal '8G per node', Handlers::JobDetails.memory_text(min_memory: '8G', memory_per: 'node')
   end
+
+  def test_a_dependency_is_put_in_words
+    words = lambda do |raw|
+      text = Handlers::JobDetails.dependency_text(raw)
+      text&.split(': ', 2)&.last
+    end
+
+    assert_equal 'job 4300088 to finish successfully (not yet)', words.call('afterok:4300088(unfulfilled)')
+    assert_equal 'jobs 1, 2 to end (not yet)', words.call('afterany:1:2(unfulfilled)')
+    assert_equal 'job 5 to start, then 10 minutes (met)', words.call('after:5+10(fulfilled)')
+    assert_equal 'job 1 to fail (can no longer be met) and job 2 to end (met)',
+                 words.call('afternotok:1(failed),afterany:2(fulfilled)')
+    assert_equal 'job 1 to finish successfully or job 2 to finish successfully', words.call('afterok:1?afterok:2')
+    assert_equal 'the matching array tasks of jobs 7, 8 to finish successfully (not yet)',
+                 words.call('aftercorr:7:8(unfulfilled)')
+    assert_equal 'no other job of the same name and user running (not yet)', words.call('singleton(unfulfilled)')
+  end
+
+  def test_a_dependency_that_does_not_parse_is_given_as_written
+    assert_equal 'afterwhat:9(unfulfilled)', Handlers::JobDetails.dependency_text('afterwhat:9(unfulfilled)')
+    assert_nil Handlers::JobDetails.dependency_text('(null)')
+    assert_nil Handlers::JobDetails.dependency_text('')
+  end
+
+  def test_only_a_waiting_job_says_what_it_waits_for
+    native = { state: 'RUNNING', dependency: 'afterok:1(fulfilled)' }
+    running = mock_job_info(id: '14', status: :running, native: native)
+    queued = mock_job_info(id: '15', status: :queued, native: native)
+
+    assert_nil Handlers::JobDetails.of(running, 'slurm')[:dependency]
+    assert_match(/job 1 to finish successfully/, Handlers::JobDetails.of(queued, 'slurm')[:dependency])
+  end
+
+  # The controller's paths hold an -o given to sbatch and fill every pattern.
+  def test_the_controllers_output_paths_win_over_the_script
+    job = mock_job_info(id: '16', status: :running,
+                        native: { work_dir: @dir, command: script("#SBATCH --output=train.log\n"),
+                                  std_out: '/home/u/run2.log', std_err: '/home/u/run2.err' })
+
+    details = Handlers::JobDetails.of(job, 'slurm')
+
+    assert_equal ['/home/u/run2.log', 'from the scheduler'], details.values_at(:output_path, :output_source)
+    assert_equal ['/home/u/run2.err', 'from the scheduler'], details.values_at(:error_path, :error_source)
+  end
 end

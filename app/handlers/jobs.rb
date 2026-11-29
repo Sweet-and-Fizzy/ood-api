@@ -123,7 +123,9 @@ module Handlers
     end
 
     # A job still in the controller's queue: whether its memory request is
-    # per node or per CPU, which squeue leaves out, and for a finished one
+    # per node or per CPU, which squeue leaves out; where its output and
+    # errors go, with every pattern filled in, including an -o given to
+    # sbatch on its command line, which squeue doesn't show; and for a finished one
     # its exit code, which the controller holds for MinJobAge, so the answer
     # doesn't wait on the accounting database. squeue already gave its
     # directory and script.
@@ -134,7 +136,17 @@ module Handlers
       native[:exit_code] ||= code if code && job.status.completed?
       per = out[/(?:\A|\s)MinMemory(CPU|Node)=/, 1]
       native[:memory_per] ||= per == 'CPU' ? 'CPU' : 'node' if per
+      native.merge!(controller_paths(out)) { |_key, known, _found| known }
       job
+    end
+
+    # StdOut and StdErr from one line of `scontrol show job -o`; a path may
+    # hold spaces, so each runs to the next field.
+    def self.controller_paths(out)
+      { std_out: 'StdOut', std_err: 'StdErr' }.each_with_object({}) do |(key, field), paths|
+        path = out[/(?:\A|\s)#{field}=(.*?)(?=\s[A-Z][A-Za-z:]*=|\s*\z)/, 1]
+        paths[key] = path if path&.start_with?('/')
+      end
     end
 
     # The largest memory-used figure among each job's steps, by job id.
