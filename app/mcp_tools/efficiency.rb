@@ -311,7 +311,8 @@ module OodApi
       def self.closing(result)
         more = result.left_out
         left = if more.positive?
-                 "#{more} more #{more == 1 ? 'job has' : 'jobs have'} findings not shown here; " \
+                 "#{more} more of your jobs (grouped by name) #{more == 1 ? 'has' : 'have'} findings not shown " \
+                   'here; ' \
                    'list_historic_jobs marks each run that has one. '
                end
         "#{left}get_job gives the detail for one job."

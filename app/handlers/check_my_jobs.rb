@@ -70,21 +70,28 @@ module Handlers
     def look_at(cluster, user, days, include_sessions, result)
       raise NotSupportedError, 'not Slurm' unless OodApi::Tools::Efficiency.slurm?(cluster)
 
-      order = recent_ids(cluster, user, days, result).each_with_index.to_h
-      judged = OodApi::Tools::Efficiency.judge(cluster, order.keys, user: user)
+      ids, total = recent_ids(cluster, user, days)
+      order = ids.each_with_index.to_h
+      judged = OodApi::Tools::Efficiency.judge(cluster, ids, user: user)
+      # Only once the jobs were looked at, so a cluster skipped after its
+      # job list isn't also said to be capped.
+      result.capped[cluster.id.to_s] = total if total > ids.size
       result.clusters << cluster.id.to_s
       result.looked_at += judged.size
       runs = judged.sort_by { |id, _| order[id] }.map(&:last)
-      sessions, runs = runs.partition { |run| run.usage.interactive } unless include_sessions
-      result.sessions_left_out += sessions.to_a.size
-      groups(cluster, runs, order)
+      groups(cluster, include_sessions ? runs : without_sessions(runs, result), order)
     end
 
-    def recent_ids(cluster, user, days, result)
+    def without_sessions(runs, result)
+      sessions, runs = runs.partition { |run| run.usage.interactive }
+      result.sessions_left_out += sessions.size
+      runs
+    end
+
+    # The most recent `check_max_jobs` ids, and how many there were.
+    def recent_ids(cluster, user, days)
       ids = SlurmCommand.recent_job_ids(cluster.job_adapter, user, days)
-      most = OodApi::EfficiencySettings.for(cluster.id).check_max_jobs
-      result.capped[cluster.id.to_s] = ids.size if ids.size > most
-      ids.first(most)
+      [ids.first(OodApi::EfficiencySettings.for(cluster.id).check_max_jobs), ids.size]
     end
 
     # Repeats of the same job: the same name, partition and cores, whatever
@@ -213,12 +220,13 @@ module Handlers
       # The rules worked out once for the group's completed runs, so the
       # suggestion fits every one of them, and kept when they are clear
       # waste, add up, or keep happening. A job that has run out of memory
-      # isn't told to ask for less.
+      # or time isn't told to ask for less of it.
       def next_time_findings
         return [] if completed_runs.empty?
 
         found = Findings.for(group_usage, rules: @rules).reject(&:failure)
-        found = found.reject { |finding| finding.rule == 'memory_unused' } if ran_out_of_memory?
+        found = found.reject { |finding| finding.rule == 'memory_unused' } if ran_out_of?('out_of_memory')
+        found = found.reject { |finding| finding.rule == 'time_unused' } if ran_out_of?('out_of_time')
         found.filter_map { |finding| for_the_group(finding) }
       end
 
@@ -230,8 +238,8 @@ module Handlers
         summed if worth_saying?(summed, with.size)
       end
 
-      def ran_out_of_memory?
-        runs.any? { |run| run.findings.any? { |finding| finding.rule == 'out_of_memory' } }
+      def ran_out_of?(rule)
+        runs.any? { |run| run.findings.any? { |finding| finding.rule == rule } }
       end
 
       # The group as one job: the longest run, with its CPU and GPU figures

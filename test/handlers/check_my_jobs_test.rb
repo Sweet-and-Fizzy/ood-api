@@ -173,6 +173,17 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_match(/runs at 1G completed/, result.items.first[:findings].first.next_step)
   end
 
+  def test_a_group_with_a_timeout_is_not_told_to_ask_for_less_time
+    completed = (1..3).map { |n| usage("45#{n}", run: 3600, limit: 4 * 3600) }
+    timed_out = usage('454', state: 'TIMEOUT', run: 4 * 3600, limit: 4 * 3600)
+    history(timed_out, *completed.reverse)
+
+    item = check.items.first
+
+    assert_includes rule_names(item), 'out_of_time'
+    refute_includes rule_names(item), 'time_unused'
+  end
+
   def test_group_suggestion_uses_the_largest_peak_and_longest_run
     runs = [usage('501', run: 3600, limit: 8 * 3600, peak: 100 * MIB),
             usage('502', run: 3 * 3600, limit: 8 * 3600, peak: 200 * MIB),
@@ -252,6 +263,19 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     assert_equal 2, result.looked_at
     assert_equal({ 'hpc' => 5 }, result.capped)
+  end
+
+  # A cluster whose usage can't be read after its job list is skipped, and
+  # not also said to be capped.
+  def test_a_cluster_failing_after_its_job_list_is_not_said_to_be_capped
+    OodApi::EfficiencySettings.stubs(:for).returns(rules(check_max_jobs: 2))
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns(['5', '4', '3'])
+    Handlers::Jobs.stubs(:usage_for).raises(Handlers::AdapterError, 'sacct: error: slurmdbd: connection refused')
+
+    result = check
+
+    assert_empty result.capped
+    assert_equal ["hpc: job history isn't available"], result.skipped
   end
 
   def test_another_users_jobs_are_not_looked_at
@@ -359,8 +383,8 @@ class CheckMyJobsToolTest < Minitest::Test
     text = CheckMyJobsTool.answer(result, 7)
 
     assert_includes text, '1 interactive session left out; include_sessions looks at them too.'
-    assert text.end_with?('4 more jobs have findings not shown here; list_historic_jobs marks each run that has ' \
-                          'one. get_job gives the detail for one job.')
+    assert text.end_with?('4 more of your jobs (grouped by name) have findings not shown here; ' \
+                          'list_historic_jobs marks each run that has one. get_job gives the detail for one job.')
   end
 
   def test_days_out_of_range_is_an_error
