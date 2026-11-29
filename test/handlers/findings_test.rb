@@ -21,8 +21,9 @@ class HandlersFindingsTest < Minitest::Test
 
   USAGE_DEFAULTS = {
     run: 3600, limit: nil, cores_asked: 1, cores_allocated: nil, cpu_percent: 99, nodes: 1, idle_nodes: nil,
-    requested: nil, peak: nil, trusted: nil, note: :default, directive: 'mem', gpus: 0, gpu_percent: nil,
-    gpu_idle_count: nil, billing: nil, interactive: false, source: 'Slurm accounting', step_states: []
+    requested: nil, peak: nil, peak_node: :default, trusted: nil, note: :default, directive: 'mem', gpus: 0,
+    gpu_percent: nil, gpu_idle_count: nil, billing: nil, interactive: false, source: 'Slurm accounting',
+    step_states: []
   }.freeze
 
   # A JobUsage with ordinary defaults: one node, one core, a single-task
@@ -39,6 +40,7 @@ class HandlersFindingsTest < Minitest::Test
       cores_allocated: u[:cores_allocated] || u[:cores_asked], cpu_seconds: cpu_seconds(u),
       cpu_percent: u[:cpu_percent], nodes: u[:nodes], idle_nodes: u[:idle_nodes], memory_requested: u[:requested],
       memory_per_node: u[:requested] && (u[:requested] / u[:nodes]), memory_peak: u[:peak],
+      memory_peak_node: peak_node(u, note),
       memory_peak_step_state: nil, memory_trusted: u[:trusted].nil? ? note.nil? : u[:trusted], memory_note: note,
       memory_directive: u[:directive], gpus: u[:gpus], gpu_percent: u[:gpu_percent],
       gpu_idle_count: u[:gpu_idle_count] || gpu_idle_count(u), billing: u[:billing], partition: 'cpu',
@@ -51,6 +53,16 @@ class HandlersFindingsTest < Minitest::Test
     return given[:note] unless given[:note] == :default
 
     'one task' if given[:nodes] > 1 && given[:source] != 'Jobstats'
+  end
+
+  # As JobUsage gives it: the one node's figure on one node or for one
+  # task's peak, an even share of a Jobstats total unless a test says, and
+  # unknown for an estimate.
+  def peak_node(given, note)
+    return given[:peak_node] unless given[:peak_node] == :default
+    return nil if note == 'estimate' || given[:peak].nil?
+
+    note.nil? && given[:nodes] > 1 ? given[:peak] / given[:nodes] : given[:peak]
   end
 
   def cpu_seconds(given)
@@ -107,6 +119,7 @@ class HandlersFindingsTest < Minitest::Test
   def test_oom_beyond_the_node_points_at_another_partition
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(2), peak: gib(2), run: 60), node_memory_mb: 2600)
     assert_match(/partition with more memory/i, f.next_step)
+    assert_match(/would ask for about 4G/, f.next_step)
   end
 
   def test_oom_suggestion_uses_mem_per_cpu_when_the_job_did
@@ -129,13 +142,39 @@ class HandlersFindingsTest < Minitest::Test
   def test_demo_train_model_gpu_is_strong_with_no_cpu_finding
     # 4300072: CPU near 0%, GPU 0% from Jobstats, 6:20 of 2:00:00, batch MaxRSS 5529600 of 512M
     rules = findings(demo_usage('4300072')).map { |f| [f.rule, f.strength] }
-    assert_equal [['gpu_unused', :strong], ['time_unused', :strong], ['memory_unused', :plain]], rules
+    assert_equal [['gpu_unused', :strong]], rules
     refute_includes rules.map(&:first), 'did_not_run'
   end
 
   def test_multi_node_oom_suggestion_is_per_node
     f = only(usage(state: 'OUT_OF_MEMORY', nodes: 2, requested: gib(8), peak: gib(4), run: 60, node_memory_mb: 16_000))
     assert_equal({ mem: '8G' }, f.suggestion) # 4G per node: max(4G × 1.5, 4G per node × 2) = 8G per node
+  end
+
+  def test_multi_node_jobstats_memory_is_cut_from_the_largest_node
+    f = only(usage(state: 'COMPLETED', nodes: 2, requested: gib(32), peak: gib(11), peak_node: gib(10),
+                   source: 'Jobstats'))
+    assert_equal ['memory_unused', { mem: '12G' }], [f.rule, f.suggestion]
+    assert_match(/about 63%/, f.summary)
+  end
+
+  def test_a_cancelled_step_under_the_request_on_each_node_is_not_out_of_memory
+    assert_empty findings(usage(state: 'CANCELLED BY 0', nodes: 2, requested: gib(32), peak: gib(19),
+                                peak_node: mib(9728), source: 'Jobstats', step_states: ['CANCELLED BY 0'], run: 60))
+    assert_empty findings(usage(state: 'CANCELLED BY 0', requested: gib(8), peak: gib(2),
+                                step_states: ['CANCELLED BY 0'], run: 60))
+  end
+
+  def test_a_job_that_did_no_work_gets_no_shrink_advice
+    found = findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 0.5, run: 400, limit: 24 * 3600,
+                           requested: gib(32), peak: gib(1), trusted: true))
+    assert_equal ['did_not_run'], found.map(&:rule)
+  end
+
+  def test_summaries_use_whole_percents_and_spoken_times
+    found = findings(demo_usage('4300073'))
+    assert_match(/about 15% of the memory/, found.first.summary)
+    assert_match(/about 6 minutes of its 30-minute limit/, found.last.summary)
   end
 
   def test_untrusted_memory_never_suggests_less

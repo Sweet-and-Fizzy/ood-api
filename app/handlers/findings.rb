@@ -85,6 +85,35 @@ module Handlers
       "#{format('%.1f', value).delete_suffix('.0')}%"
     end
 
+    # A percent for the plain-words part: whole numbers, or "under 1%".
+    def rough_percent(value)
+      return 'under 1%' if value.positive? && value < 1
+
+      "#{value.round}%"
+    end
+
+    # A run time as people say it: seconds, then minutes, then hours, with
+    # the minutes kept between one and two hours.
+    def spoken_time(seconds)
+      return plural(seconds.to_f.round, 'second') if seconds.to_f < 60
+
+      minutes = (seconds.to_f / 60).round
+      if minutes < 60 then plural(minutes, 'minute')
+      elsif minutes < 120 then ['1 hour', (plural(minutes - 60, 'minute') if minutes > 60)].compact.join(' ')
+      else plural((seconds.to_f / 3600).round, 'hour')
+      end
+    end
+
+    # A limit as an adjective ("a 30-minute limit"), or H:MM:SS when it isn't
+    # a whole number of minutes.
+    def limit_words(seconds)
+      seconds = seconds.to_i
+      if (seconds % 3600).zero? then "#{seconds / 3600}-hour"
+      elsif (seconds % 60).zero? then "#{seconds / 60}-minute"
+      else clock(seconds)
+      end
+    end
+
     def number(value)
       value.is_a?(Integer) || value.to_s.end_with?('.0') ? value.to_i.to_s : value.to_s
     end
@@ -177,7 +206,7 @@ module Handlers
       end
 
       def peak_reached_request?
-        usage.memory_peak && usage.memory_per_node && usage.memory_peak >= usage.memory_per_node
+        usage.memory_peak_node && usage.memory_per_node && usage.memory_peak_node >= usage.memory_per_node
       end
 
       def oom_summary
@@ -199,7 +228,7 @@ module Handlers
         unknown = "The true memory need is unknown because the #{usage.interactive ? 'session' : 'job'} didn't finish."
         ask = size ? "#{size} #{unit_words}".strip : 'more memory'
         if size && beyond_node?(size)
-          "#{unknown} It needs about #{ask}, more than one node on this partition can give " \
+          "#{unknown} It would ask for about #{ask}, more than one node on this partition can give " \
             "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{resubmit_offer(' there')}"
         elsif usage.interactive
           "#{unknown} Next time, ask for #{ask} on the session form if it has a memory field, " \
@@ -226,9 +255,10 @@ module Handlers
         return unless on?('out_of_time') && usage.state.start_with?('TIMEOUT')
 
         limit = usage.limit_seconds && Findings.clock(usage.limit_seconds)
+        spoken = usage.limit_seconds && "#{Findings.limit_words(usage.limit_seconds)} "
         finding('out_of_time', :strong,
                 failure:   true,
-                summary:   "It ran out of time: it reached its #{"#{limit} " if limit}limit before finishing.",
+                summary:   "It ran out of time: it reached its #{spoken}limit before finishing.",
                 evidence:  "State TIMEOUT. Ran #{run_clock}#{" of a #{limit} limit" if limit}.",
                 next_step: 'Ask for more time, or have the program save checkpoints so a rerun picks up where it ' \
                            'stopped. Offer to resubmit it with a longer limit.',
@@ -241,7 +271,19 @@ module Handlers
         return [] unless judged?
 
         idle = did_not_run
-        [idle, (cores_unused unless idle), gpu_unused, memory_unused, time_unused]
+        found = [idle, (cores_unused unless idle), gpu_unused]
+        # A job that did nothing says nothing about what it needs, so there
+        # is no smaller request or shorter limit to suggest from it.
+        no_work? ? found : found + [memory_unused, time_unused]
+      end
+
+      def no_work?
+        no_cpu = usage.cpu_percent && usage.cpu_percent < NO_WORK_PERCENT
+        if gpu_job?
+          no_cpu && usage.gpu_percent && usage.gpu_idle_count.to_i >= usage.gpus
+        else
+          no_cpu || usage.idle_nodes.to_i.positive?
+        end
       end
 
       def did_not_run
@@ -262,7 +304,7 @@ module Handlers
       def no_work_words(idle_nodes)
         return "#{idle_nodes} of the #{usage.nodes} nodes did no work." if idle_nodes.positive?
 
-        "It did almost no work: its CPU use was #{Findings.percent(usage.cpu_percent)}."
+        "It did almost no work: its CPU use was #{Findings.rough_percent(usage.cpu_percent)}."
       end
 
       def cores_unused
@@ -358,7 +400,7 @@ module Handlers
 
       def gpu_summary
         idle = usage.gpu_idle_count.to_i
-        use = Findings.percent(usage.gpu_percent)
+        use = Findings.rough_percent(usage.gpu_percent)
         if idle >= usage.gpus
           "It held #{Findings.plural(usage.gpus, 'GPU')} and didn't use #{usage.gpus == 1 ? 'it' : 'them'}."
         elsif idle.positive?
@@ -373,7 +415,7 @@ module Handlers
       def memory_unused
         return unless on?('memory_unused') && usage.memory_trusted && peak_unit && request_unit
 
-        used = usage.memory_peak.to_f / usage.memory_requested * 100
+        used = usage.memory_peak_node.to_f / usage.memory_per_node * 100
         size = Findings.memory_request(peak_unit * rules.memory_headroom)
         return unless used < rules.memory_plain && Jobs.memory_bytes(size) < request_unit
 
@@ -385,8 +427,8 @@ module Handlers
       end
 
       def memory_unused_words(used)
-        "It used about #{Findings.percent(used)} of the memory it asked for: at most " \
-          "#{Findings.size(usage.memory_peak)} of #{Findings.size(usage.memory_requested)}."
+        "It used about #{Findings.rough_percent(used)} of the memory it asked for: at most " \
+          "#{Findings.size(peak_unit)} of #{request_words}."
       end
 
       def memory_unused_hours
@@ -422,7 +464,8 @@ module Handlers
       def time_words(used, time)
         limit = Findings.clock(usage.limit_seconds)
         {
-          summary:    "It ran #{run_clock} of its #{limit} limit. A shorter limit can help it start sooner.",
+          summary:    "It ran about #{Findings.spoken_time(usage.run_seconds)} of its " \
+                      "#{Findings.limit_words(usage.limit_seconds)} limit. A shorter limit can help it start sooner.",
           evidence:   "Ran #{run_clock} of a #{limit} limit (#{Findings.percent(used)}), from #{usage.source}.",
           suggestion: { time: time },
           next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
@@ -444,11 +487,12 @@ module Handlers
       def idle_gpu_session
         return unless long_idle_gpu?
 
-        use = Findings.percent(usage.gpu_percent)
         finding('idle_session', :strong,
-                summary:   "The session held #{Findings.plural(usage.gpus, 'GPU')} for #{run_clock} with about " \
-                           "#{use} use.",
-                evidence:  "GPU utilization #{use} over #{run_clock}, from #{usage.source}.",
+                summary:   "The session held #{Findings.plural(usage.gpus, 'GPU')} for about " \
+                           "#{Findings.spoken_time(usage.run_seconds)} with about " \
+                           "#{Findings.rough_percent(usage.gpu_percent)} use.",
+                evidence:  "GPU utilization #{Findings.percent(usage.gpu_percent)} over #{run_clock}, " \
+                           "from #{usage.source}.",
                 unused:    gpu_unused_hours,
                 next_step: "Next time, start the session without a GPU when the work doesn't need one, or end " \
                            'the session once the GPU work is done.',
@@ -505,13 +549,10 @@ module Handlers
         usage.memory_per_node && (usage.memory_per_node / (per_cpu? ? cores_per_node : 1))
       end
 
-      # One task's peak (sacct on several nodes) is already a per-node
-      # figure; a whole-job peak is shared out over the nodes.
+      # The largest one node's peak, so a request is never cut below what
+      # the busiest node used; nil when only an estimate is known.
       def peak_unit
-        return nil unless usage.memory_peak && usage.nodes&.positive?
-
-        per_node = usage.memory_note == 'one task' ? usage.memory_peak : usage.memory_peak.to_f / usage.nodes
-        per_node / (per_cpu? ? cores_per_node : 1)
+        usage.memory_peak_node && (usage.memory_peak_node / (per_cpu? ? cores_per_node : 1))
       end
 
       def request_words
@@ -525,6 +566,7 @@ module Handlers
 
       # In the request's unit, so the two read alike.
       def peak_words
+        return "#{Findings.size(usage.memory_peak)} for the whole job (an estimate)" if !peak_unit && usage.memory_peak
         return 'not recorded' unless peak_unit
 
         label = { 'one task' => " (one task's peak)", 'estimate' => ' (an estimate)' }[usage.memory_note]
