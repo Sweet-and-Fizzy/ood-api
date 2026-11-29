@@ -13,6 +13,7 @@ require 'fileutils'
 require 'ood_core'
 require_relative '../lib/api_token'
 require_relative '../lib/app_auth'
+require_relative '../lib/process_user'
 require_relative '../lib/origin_check'
 require_relative '../lib/capabilities'
 require_relative '../lib/site_clusters'
@@ -376,7 +377,7 @@ module OodApi
         Handlers::Jobs.list(
           clusters:   self.class.clusters,
           cluster_id: params[:cluster],
-          user:       current_user
+          user:       OodApi::ProcessUser.name
         )
       end
       { data: jobs.map { |j| job_json(j, cluster) } }.to_json
@@ -390,7 +391,7 @@ module OodApi
         Handlers::Jobs.historic(
           clusters:   self.class.clusters,
           cluster_id: params[:cluster],
-          user:       current_user,
+          user:       OodApi::ProcessUser.name,
           days:       Handlers::Jobs.history_days(params[:days])
         )
       end
@@ -672,8 +673,9 @@ module OodApi
     end
 
     def current_user
-      # In OOD's PUN architecture, the app runs as the authenticated user
-      ENV['USER'] || ENV['LOGNAME'] || Etc.getlogin
+      # In OOD's PUN architecture, the app runs as the authenticated user.
+      # Audit lines and messages need a name even when nothing gives one.
+      OodApi::ProcessUser.label
     end
 
     def cluster_json(cluster)

@@ -5,6 +5,7 @@ require 'json'
 require 'pathname'
 require 'yaml'
 require_relative 'errors'
+require_relative '../../lib/process_user'
 require_relative '../../lib/site_config'
 
 module Handlers
@@ -104,7 +105,10 @@ module Handlers
     def current_jobs(cluster, user)
       return nil unless cluster
 
-      cluster.job_adapter.info_where_owner(user || Etc.getpwuid(Process.uid).name).to_h do |info|
+      owner = user || OodApi::ProcessUser.name
+      return nil unless owner
+
+      cluster.job_adapter.info_where_owner(owner).to_h do |info|
         [info.id.to_s, info.status.to_s]
       end
     rescue StandardError

@@ -8,6 +8,7 @@ require 'json'
 require 'set'
 require 'stringio'
 require_relative '../lib/app_auth'
+require_relative '../lib/process_user'
 require_relative '../lib/origin_check'
 require_relative '../lib/capabilities'
 require_relative 'mcp_tools/clusters'
@@ -38,7 +39,7 @@ MCP.configure do |config|
     begin
       client = data[:client]
       if data[:method] == 'initialize' && client.is_a?(Hash)
-        user = ENV['USER'] || ENV['LOGNAME'] || 'unknown'
+        user = OodApi::ProcessUser.label
         Handlers::Audit.emit_event(
           op:             'mcp_initialize',
           user:           user,
@@ -138,7 +139,7 @@ module OodApi
 
     Handlers::Audit.emit_event(
       op:               'mcp_initialize',
-      user:             ENV['USER'] || ENV['LOGNAME'] || 'unknown',
+      user:             OodApi::ProcessUser.label,
       source:           'mcp',
       client:           clip_client_field(name),
       client_version:   clip_client_field(version),
@@ -180,7 +181,7 @@ module OodApi
       true
     end
     if first_refusal
-      Handlers::Audit.emit_event(op: 'mcp_clients_limit', user: ENV['USER'] || ENV['LOGNAME'] || 'unknown',
+      Handlers::Audit.emit_event(op: 'mcp_clients_limit', user: OodApi::ProcessUser.label,
                                  source: 'mcp', limit: MCP_CLIENTS_SEEN_LIMIT)
     end
     remembered
@@ -209,7 +210,7 @@ module OodApi
     )
 
     server.resources_read_handler do |params|
-      user = ENV['USER'] || ENV['LOGNAME'] || 'unknown'
+      user = OodApi::ProcessUser.label
       case params[:uri]
       when 'ood://context'
         content = Handlers::Audit.log(op: 'read_context', user: user, source: 'mcp', uri: 'ood://context') do
@@ -415,7 +416,7 @@ module OodApi
     name = parsed['params']['name'].to_s
     return unless Capabilities::ALL_TOOLS.include?(name) && !Capabilities.enabled?(name)
 
-    user = ENV['USER'] || ENV['LOGNAME'] || 'unknown'
+    user = OodApi::ProcessUser.label
     Handlers::Audit.emit_event(op: name, user: user, source: 'mcp', status: 'disabled')
   end
 
@@ -450,7 +451,7 @@ module OodApi
       return refusal(404, 'not_found', 'The MCP endpoint is not enabled at this site')
     end
 
-    user = ENV['USER'] || ENV['LOGNAME'] || 'unknown'
+    user = OodApi::ProcessUser.label
     Handlers::Audit.context = nil
     token = OodApi::AppAuth.authenticate(env)
     if token == false

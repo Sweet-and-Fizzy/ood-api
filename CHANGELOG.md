@@ -133,6 +133,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The signed-in user is the account the process runs as, from its uid,
+  falling back to `USER` and `LOGNAME` only when the uid has no account. A
+  process started without `USER`, such as by a service manager or `docker
+  exec`, had been treated as user "unknown", so the job tools found none of
+  the user's jobs. When nothing names the user, listing jobs and job history
+  now fails with a clear message instead of asking the scheduler about
+  "unknown", and audit lines still record "unknown". The quota tool and
+  interactive sessions use the same lookup.
 - A job cancelled or failed before it ran no longer shows "exit code 0",
   which read as success, in the MCP tools or in `GET /api/v1/jobs/:id`'s
   details. A nonzero exit code is still given.

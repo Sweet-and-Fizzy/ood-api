@@ -14,9 +14,19 @@ module Handlers
   # release, with the paths a job writes to checked like any other write.
   module Jobs
     def self.list(clusters:, cluster_id:, user:)
+      require_user!(user)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       jobs = Handlers.with_adapter(cluster, 'list jobs') { cluster.job_adapter.info_where_owner(user) }
       [jobs, cluster]
+    end
+
+    # A scheduler asked about a missing user lists nobody's jobs or, for
+    # history, everybody's; so neither is asked.
+    def self.require_user!(user)
+      return unless user.to_s.strip.empty?
+
+      raise ConfigurationError, "This app can't tell which user it is running as: the process's account has " \
+                                'no entry and USER and LOGNAME are unset, so jobs are not looked up.'
     end
 
     # What a scheduler says when it keeps no record of finished jobs: Slurm's
@@ -43,6 +53,7 @@ module Handlers
     end
 
     def self.historic(clusters:, cluster_id:, user:, days: HISTORY_DAYS)
+      require_user!(user)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       # Relative to the clock of the host sacct runs on, which may not share
       # this process's time zone.
