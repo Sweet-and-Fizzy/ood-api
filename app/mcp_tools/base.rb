@@ -4,6 +4,7 @@ require 'mcp'
 require_relative '../handlers/audit'
 require_relative '../handlers/errors'
 require_relative '../../lib/capabilities'
+require_relative '../../lib/process_user'
 
 module OodApi
   module Tools
@@ -32,8 +33,15 @@ module OodApi
         end
 
         # The PUN runs as the authenticated user, so the OS user is the caller.
+        # Audit lines and messages need a name even when nothing gives one.
         def current_user
-          ENV['USER'] || ENV['LOGNAME'] || 'unknown'
+          OodApi::ProcessUser.label
+        end
+
+        # The user a scheduler is asked about; nil when nothing names them,
+        # which the job handlers refuse rather than ask about "unknown".
+        def scheduler_user
+          OodApi::ProcessUser.name
         end
 
         # Runs the block inside an audit record for `operation`.

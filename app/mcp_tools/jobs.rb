@@ -28,7 +28,7 @@ module OodApi
           Handlers::Jobs.list(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
-            user:       current_user
+            user:       scheduler_user
           )
         end
         now = Time.now
@@ -235,7 +235,7 @@ module OodApi
           Handlers::Jobs.historic(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
-            user:       current_user,
+            user:       scheduler_user,
             days:       days
           )
         end

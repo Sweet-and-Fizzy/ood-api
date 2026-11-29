@@ -29,8 +29,6 @@ module OodApi
 
       # The account name the Dashboard matches quota entries against.
       def self.account
-        Etc.getpwuid(Process.uid).name
-      rescue ArgumentError
         current_user
       end
 

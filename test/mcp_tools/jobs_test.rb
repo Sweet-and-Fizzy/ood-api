@@ -97,6 +97,24 @@ class ListJobsToolTest < Minitest::Test
     refute_includes text, 'list_historic_jobs'
   end
 
+  # With no user to ask about, the scheduler isn't asked: it would list
+  # nobody's jobs, or for history everybody's.
+  def test_no_user_means_no_query
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    adapter = mock('adapter')
+    adapter.expects(:info_where_owner).never
+    adapter.expects(:info_historic).never
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    listed = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h
+    history = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h
+
+    [listed, history].each do |result|
+      assert result[:isError]
+      assert_includes result[:content].first[:text], "can't tell which user it is running as"
+    end
+  end
+
   def test_empty_jobs
     adapter = mock('adapter')
     adapter.stubs(:info_where_owner).returns([])
@@ -369,8 +387,8 @@ class ListHistoricJobsToolTest < Minitest::Test
 
   def test_lists_historic_jobs
     jobs = [
-      mock_job_info(id: '100', job_name: 'old_sim', status: :completed, job_owner: ENV.fetch('USER', nil)),
-      mock_job_info(id: '101', job_name: 'old_sim2', status: :completed, job_owner: ENV.fetch('USER', nil))
+      mock_job_info(id: '100', job_name: 'old_sim', status: :completed, job_owner: OodApi::ProcessUser.name),
+      mock_job_info(id: '101', job_name: 'old_sim2', status: :completed, job_owner: OodApi::ProcessUser.name)
     ]
     adapter = mock('adapter')
     adapter.stubs(:info_historic).returns(jobs)
@@ -387,9 +405,9 @@ class ListHistoricJobsToolTest < Minitest::Test
 
   def test_shows_how_each_job_ended_and_its_memory
     jobs = [
-      mock_job_info(id: '200', job_name: 'fit', status: :completed, job_owner: ENV.fetch('USER', nil),
+      mock_job_info(id: '200', job_name: 'fit', status: :completed, job_owner: OodApi::ProcessUser.name,
                     native: { state: 'OUT_OF_MEMORY', req_mem: '4G', max_rss: '', elapsed: '00:12:03' }),
-      mock_job_info(id: '201', job_name: 'plot', status: :completed, job_owner: ENV.fetch('USER', nil))
+      mock_job_info(id: '201', job_name: 'plot', status: :completed, job_owner: OodApi::ProcessUser.name)
     ]
     adapter = mock('adapter')
     adapter.stubs(:info_historic).returns(jobs)
@@ -401,7 +419,7 @@ class ListHistoricJobsToolTest < Minitest::Test
   end
 
   def test_a_long_history_lists_the_most_recent_jobs_and_says_how_many_were_left_out
-    user = ENV.fetch('USER', nil)
+    user = OodApi::ProcessUser.name
     jobs = (1..250).map { |i| mock_job_info(id: i.to_s, job_name: "task#{i}", status: :completed, job_owner: user) }
     adapter = mock('adapter')
     adapter.stubs(:info_historic).returns(jobs)
@@ -428,7 +446,7 @@ class ListHistoricJobsToolTest < Minitest::Test
   end
 
   def test_shows_how_each_job_exited_from_accounting
-    user = ENV.fetch('USER', nil)
+    user = OodApi::ProcessUser.name
     started = Time.utc(2026, 11, 27, 14, 7, 39)
     jobs = [mock_job_info(id: '4300003', job_name: 'bad-input', status: :completed, job_owner: user,
                           dispatch_time: started,
@@ -460,7 +478,7 @@ class ListHistoricJobsToolTest < Minitest::Test
   def test_shows_when_each_job_ended
     Time.stubs(:now).returns(Time.utc(2026, 11, 29, 9, 0, 0))
     ended = Time.utc(2026, 11, 27, 7, 30, 0)
-    jobs = [mock_job_info(id: '210', job_name: 'fit', status: :completed, job_owner: ENV.fetch('USER', nil),
+    jobs = [mock_job_info(id: '210', job_name: 'fit', status: :completed, job_owner: OodApi::ProcessUser.name,
                           native: { state: 'COMPLETED', end: ended.getlocal.strftime('%Y-%m-%dT%H:%M:%S') })]
     adapter = mock('adapter')
     adapter.stubs(:info_historic).returns(jobs)
@@ -471,7 +489,7 @@ class ListHistoricJobsToolTest < Minitest::Test
   end
 
   def test_shows_the_most_memory_a_job_used_from_its_steps
-    user = ENV.fetch('USER', nil)
+    user = OodApi::ProcessUser.name
     rows = [
       mock_job_info(id: '300', job_name: 'growth-fit', status: :completed, job_owner: user,
                     native: { state: 'COMPLETED', req_mem: '0.59G', max_rss: nil, elapsed: '00:00:25', user: user }),
