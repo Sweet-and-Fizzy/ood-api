@@ -68,9 +68,28 @@ class HandlersJobstatsTest < Minitest::Test
     assert_nil Handlers::Jobstats.decode(fixture_admin_comment('4300073').downcase.sub('js1:', 'JS1:'))
   end
 
+  def padded_summary(bytes)
+    json = JSON.generate(nodes: { 'c1' => node }, total_time: 1)
+    "JS1:#{Base64.strict_encode64(Zlib.gzip(json + (' ' * (bytes - json.bytesize))))}"
+  end
+
   def test_refuses_a_summary_larger_than_the_limit
-    big = Zlib.gzip(' ' * (Handlers::Jobstats::MAX_BYTES + 1))
-    assert_nil Handlers::Jobstats.decode("JS1:#{Base64.strict_encode64(big)}")
+    assert_nil Handlers::Jobstats.decode(padded_summary(Handlers::Jobstats::MAX_BYTES + 1))
+  end
+
+  def test_accepts_a_summary_of_exactly_the_limit
+    assert Handlers::Jobstats.decode(padded_summary(Handlers::Jobstats::MAX_BYTES))
+  end
+
+  def test_reads_only_the_first_gzip_member
+    first = Zlib.gzip(JSON.generate(nodes: { 'c1' => node }, total_time: 1))
+    second = Zlib.gzip(' ' * (Handlers::Jobstats::MAX_BYTES + 1))
+    data = Handlers::Jobstats.decode("JS1:#{Base64.strict_encode64(first + second)}")
+    assert_equal ['c1'], data[:nodes].keys
+  end
+
+  def test_empty_nodes_decode_to_no_nodes
+    assert_equal({ run_seconds: 1, gpus: nil, nodes: {} }, Handlers::Jobstats.decode(summary(nodes: {}, total_time: 1)))
   end
 
   def test_rejects_json_of_the_wrong_shape
