@@ -263,4 +263,36 @@ class HandlersJobDetailsTest < Minitest::Test
   def test_a_job_with_no_native_data_has_no_details
     assert_empty Handlers::JobDetails.of(mock_job_info(id: '1'), 'slurm')
   end
+
+  def test_memory_figures_come_in_one_form
+    sizes = ['451704K', '256M', '1536M', '16G', '0.59G', '512K', '2T', 'Unknown', '600'].map { |raw| Handlers::JobDetails.memory_size(raw) }
+
+    assert_equal ['441M', '256M', '1.5G', '16G', '604M', '512K', '2048G', 'Unknown', '600'], sizes
+  end
+
+  # sacct's ReqMem is the whole job's total from Slurm 21.08 on (2 nodes
+  # at 200M read 400M); before that it carries a c or n suffix.
+  def test_a_finished_jobs_request_says_what_it_counts
+    text = ->(raw) { Handlers::JobDetails.memory_text(req_mem: raw) }
+
+    assert_equal '400M for the whole job', text.call('400M')
+    assert_equal '300M per CPU', text.call('300Mc')
+    assert_equal '4G per node', text.call('4Gn')
+    assert_nil text.call('0n')
+    assert_nil text.call('0')
+    assert_nil Handlers::JobDetails.memory_per(req_mem: '0n')
+  end
+
+  def test_figures_on_a_unit_boundary_move_up
+    assert_equal '1G', Handlers::JobDetails.memory_size('1048064K')
+    assert_equal '1M', Handlers::JobDetails.memory_size('1023.8K')
+  end
+
+  # squeue's figure alone doesn't say which; the controller's does.
+  def test_a_queued_jobs_request_is_per_whatever_the_controller_said
+    assert_equal '16G (per node, or per CPU if the job asked for memory per CPU)',
+                 Handlers::JobDetails.memory_text(min_memory: '16G')
+    assert_equal '300M per CPU', Handlers::JobDetails.memory_text(min_memory: '300M', memory_per: 'CPU')
+    assert_equal '8G per node', Handlers::JobDetails.memory_text(min_memory: '8G', memory_per: 'node')
+  end
 end

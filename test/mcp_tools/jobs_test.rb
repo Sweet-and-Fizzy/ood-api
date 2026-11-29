@@ -284,6 +284,21 @@ class GetJobToolTest < Minitest::Test
     assert_match(/^Memory requested: 16G \(per node, or per CPU if the job asked for memory per CPU\)$/, text)
   end
 
+  # Slurm writes a request as 256M and a use as 451704K; read side by side,
+  # the two are easy to misread, so both come in the same form.
+  def test_a_finished_job_shows_its_memory_request_and_use_alike
+    job = mock_job_info(id: '25', job_name: 'mesh', job_owner: 'jesse', status: :completed,
+                        native: { state: 'FAILED', req_mem: '256M', max_rss: '451704K' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '25').content.first[:text]
+
+    assert_match(/^Memory requested: 256M for the whole job$/, text)
+    assert_match(/^Most memory used: 441M$/, text)
+  end
+
   def test_gpus_on_several_nodes_are_per_node
     nodes = Array.new(2) { OodCore::Job::NodeInfo.new(name: nil) }
     job = mock_job_info(id: '24', status: :queued, procs: 16, gpus: 2, allocated_nodes: nodes)
@@ -414,7 +429,7 @@ class ListHistoricJobsToolTest < Minitest::Test
     @cluster.stubs(:job_adapter).returns(adapter)
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
-    assert_includes text, '- 200: fit [OUT_OF_MEMORY, memory requested 4G, ran for 00:12:03]'
+    assert_includes text, '- 200: fit [OUT_OF_MEMORY, memory requested 4G for the whole job, ran for 00:12:03]'
     assert_includes text, '- 201: plot [completed]'
   end
 
@@ -501,8 +516,8 @@ class ListHistoricJobsToolTest < Minitest::Test
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
     assert_includes text, 'Found 1 job(s) on cluster1 in the last 7 days'
-    assert_includes text,
-                    '- 300: growth-fit [COMPLETED, memory requested 0.59G, most memory used 0.20G, ran for 00:00:25]'
+    assert_includes text, '- 300: growth-fit [COMPLETED, memory requested 604M for the whole job, ' \
+                          'most memory used 205M, ran for 00:00:25]'
   end
 
   # A cluster that keeps no history is an answer, not a failure, so a client

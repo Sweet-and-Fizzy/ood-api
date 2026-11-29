@@ -122,13 +122,18 @@ module Handlers
       end
     end
 
-    # A finished job still in the queue: its exit code from the controller,
-    # which holds it for MinJobAge, so the answer doesn't wait on the
-    # accounting database. squeue already gave its directory and script.
-    def self.with_queue_exit_code(adapter, job)
-      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s, '-o')
-      code = out.to_s[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
-      native_of(job)[:exit_code] ||= code if code
+    # A job still in the controller's queue: whether its memory request is
+    # per node or per CPU, which squeue leaves out, and for a finished one
+    # its exit code, which the controller holds for MinJobAge, so the answer
+    # doesn't wait on the accounting database. squeue already gave its
+    # directory and script.
+    def self.with_controller_details(adapter, job)
+      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s, '-o').to_s
+      native = native_of(job)
+      code = out[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
+      native[:exit_code] ||= code if code && job.status.completed?
+      per = out[/(?:\A|\s)MinMemory(CPU|Node)=/, 1]
+      native[:memory_per] ||= per == 'CPU' ? 'CPU' : 'node' if per
       job
     end
 
@@ -189,8 +194,8 @@ module Handlers
         raise NotFoundError, 'Job not found' unless job
 
         with_accounting(cluster.job_adapter, [job], submission: true)
-      elsif job.status.completed?
-        with_queue_exit_code(cluster.job_adapter, job)
+      else
+        with_controller_details(cluster.job_adapter, job)
       end
 
       [job, cluster]

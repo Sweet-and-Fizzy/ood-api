@@ -4,6 +4,7 @@ require 'etc'
 require 'shellwords'
 require 'time'
 require_relative 'files'
+require_relative 'jobs'
 
 module Handlers
   # What a job's scheduler knows about it beyond the portable status: its own
@@ -35,8 +36,8 @@ module Handlers
         exit:           exit_for(info, native),
         expected_start: expected_start(info, native),
         ended:          ended(info, native),
-        memory:         memory(native[:min_memory] || native[:req_mem]),
-        memory_used:    value(native[:max_rss]),
+        memory:         memory_text(native),
+        memory_used:    memory_size(native[:max_rss]),
         work_dir:       value(native[:work_dir]),
         script:         value(native[:command]) || submitted_script(native)
       }
@@ -151,11 +152,66 @@ module Handlers
       "#{minutes}m"
     end
 
-    # The memory the job asked the scheduler for, as the scheduler writes it
-    # (Slurm: per node, such as 4G); nothing when it asked for none.
-    def memory(raw)
+    # The memory the job asked the scheduler for, written as memory_size
+    # writes it; nothing when it asked for none. squeue gives a waiting or
+    # running job's request, sacct a finished one's.
+    def memory(native)
+      raw = value(native[:min_memory]) || value(native[:req_mem])
+      return nil if raw.nil? || raw.match?(/\A0+(\.0+)?[KMGTP]?[cn]?\z/i)
+
+      memory_size(raw.sub(PER_SUFFIX, ''))
+    end
+
+    # Slurm before 21.08 marks sacct's ReqMem per CPU (c) or per node (n).
+    PER_SUFFIX = /(?<=[KMGTP])[cn]\z/
+
+    # What the request counts: 'node', 'CPU' or 'job' (the whole job's
+    # total), or nil when that is not known or there is no request.
+    # squeue's figure doesn't say: the controller does, which Jobs.get asks
+    # for a job still in the queue. From Slurm 21.08 on, sacct's ReqMem is
+    # the whole job's total, the request multiplied out over its nodes or
+    # CPUs; before that it is marked per CPU or per node with a suffix.
+    def memory_per(native)
+      return nil unless memory(native)
+      return native[:memory_per] if native[:memory_per]
+      return nil if value(native[:min_memory])
+
+      { 'c' => 'CPU', 'n' => 'node' }.fetch(value(native[:req_mem])[PER_SUFFIX], 'job')
+    end
+
+    # The request with what it counts, such as "256M per node" or "1G for
+    # the whole job"; nil when there is none.
+    def memory_text(native)
+      size = memory(native)
+      return nil unless size
+
+      case memory_per(native)
+      when 'job' then "#{size} for the whole job"
+      when nil then "#{size} (per node, or per CPU if the job asked for memory per CPU)"
+      else "#{size} per #{memory_per(native)}"
+      end
+    end
+
+    MIB = 1024**2
+    GIB = 1024**3
+
+    # A memory figure as Slurm writes it, where K, M and G count in 1024s
+    # (214316K, 0.59G, 256M), in one form: K below a megabyte, M below a
+    # gigabyte, and G with one decimal place from there, so a job's request
+    # and its use read alike. A figure with no unit, or that isn't one, is
+    # kept as written.
+    def memory_size(raw)
       text = value(raw)
-      text.nil? || text.match?(/\A0+[KMGT]?\z/i) ? nil : text
+      match = text && Jobs::MEMORY.match(text)
+      return text unless match && !match[:unit].empty?
+
+      bytes = Jobs.memory_bytes(text)
+      kib = (bytes / 1024.0).round
+      mib = (bytes.to_f / MIB).round
+      if kib < 1024 then "#{kib}K"
+      elsif mib < 1024 then "#{mib}M"
+      else "#{format('%.1f', bytes.to_f / GIB).delete_suffix('.0')}G"
+      end
     end
 
     # The portable status, followed by the scheduler's own word for a

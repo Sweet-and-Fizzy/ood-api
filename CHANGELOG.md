@@ -78,8 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own state, which tells a failed, timed-out or out-of-memory job from one
   that succeeded where the status says only `completed`; the reason it ended
   or is waiting, and for a waiting Slurm job when it is expected to start; the
-  nodes, CPUs and GPUs (per node on several nodes) it asked for or holds, and
-  the memory it asked for, per node or per CPU as squeue gives it; how
+  nodes, CPUs and GPUs (per node on several nodes) it asked for or holds; the
+  memory it asked for and the most it used, both in one form (`441M`, `1.5G`)
+  rather than Slurm's mix of units, with whether the request is per node, per
+  CPU or the whole job's total; how
   long it has run, its time limit and the time left, with the time of the
   answer, every time with its UTC offset in the local time zone (`TZ`, when the
   caller sets it); its working directory and script; and on Slurm, the files
