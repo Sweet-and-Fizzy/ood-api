@@ -310,6 +310,19 @@ class HandlersFindingsTest < Minitest::Test
                  only(usage(state: 'COMPLETED', cores_asked: 4, cpu_percent: 40, run: 3600), rules: rules).rule_text)
   end
 
+  # Only the headroom is the site's, so only the headroom is credited to it.
+  def test_credit_names_the_site_only_for_what_the_site_set
+    rules = rules_with(memory_headroom: 1.3, time_headroom: 1.3, from_site: Set[:memory_headroom, :time_headroom])
+    found = findings(usage(state: 'COMPLETED', requested: gib(8), peak: gib(1), trusted: true, run: 3600,
+                           limit: 24 * 3600), rules: rules)
+    memory = found.find { |f| f.rule == 'memory_unused' }.rule_text
+    assert_match(/70% of the request \(the defaults, from Jobstats\)/, memory)
+    assert_match(/headroom × 1\.3 \(this site's setting\)/, memory)
+    time = found.find { |f| f.rule == 'time_unused' }.rule_text
+    assert_match(/60% plain \(the defaults, from Jobstats\)/, time)
+    assert_match(/run time × 1\.3 \(this site's setting\)/, time)
+  end
+
   def test_wording_says_unused_never_wasted
     all = findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 5, run: 3600, requested: gib(32),
                          peak: gib(1), trusted: true, limit: 48 * 3600))

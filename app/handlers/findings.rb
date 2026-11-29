@@ -464,11 +464,12 @@ module Handlers
         with_billing({ memory_gb_hours: (spare.to_f / GIB * run_hours).round(2) }, spare.to_f / usage.memory_requested)
       end
 
+      # Each number is credited to whoever set it, so a site that changed
+      # only the headroom isn't said to have set the threshold too.
       def memory_rule_text
-        headroom = rules.from_site.include?(:memory_headroom) ? "this site's setting" : 'Jobstats'
         "Memory unused: a peak under #{Findings.number(rules.memory_plain)}% of the request " \
-          "#{credit(:memory_plain, :memory_headroom)}; the suggestion is the peak with headroom × " \
-          "#{Findings.number(rules.memory_headroom)} from #{headroom}, rounded up by ood-api."
+          "#{credit(:memory_plain)}; the suggestion is the peak with headroom × " \
+          "#{Findings.number(rules.memory_headroom)} #{credit(:memory_headroom)}, rounded up by ood-api."
       end
 
       def time_unused
@@ -499,9 +500,15 @@ module Handlers
           next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
           rule_text:  "Time unused: at or under #{Findings.number(rules.time_strong)}% of the limit is strong, at " \
                       "or under #{Findings.number(rules.time_plain)}% plain " \
-                      "#{credit(:time_strong, :time_plain, :time_headroom)}; the suggestion is the run time × " \
-                      "#{Findings.number(rules.time_headroom)}, rounded up to 15 minutes (Caltech's rule)."
+                      "#{credit(:time_strong, :time_plain)}; the suggestion is the run time × " \
+                      "#{Findings.number(rules.time_headroom)}#{time_headroom_credit}, rounded up to 15 minutes " \
+                      "(Caltech's rule)."
         }
+      end
+
+      # The default 1.2 is part of Caltech's rule, credited at the end.
+      def time_headroom_credit
+        rules.from_site.include?(:time_headroom) ? " #{SITE_CREDIT}" : ''
       end
 
       # ---- interactive sessions ----
