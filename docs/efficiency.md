@@ -1,0 +1,198 @@
+# Job efficiency findings
+
+When you ask about a finished Slurm job, the assistant can say what the job
+used against what it asked for, and what to change next time. These notes are
+called findings. They appear in `get_job` for one job, as a short note on each
+job in `list_historic_jobs`, and as a ranked summary of the last few days in
+`check_my_jobs`. This page explains what they say, where the numbers come from,
+and the settings a site can change.
+
+Findings are only given for your own jobs, and only on Slurm clusters. Other
+schedulers don't keep the figures. A job that belongs to someone else gets no
+usage and no findings, and ood-api makes no accounting call for it.
+
+## What a finding says
+
+Each finding names its rule, says in plain words what happened ("It used about
+2 of the 16 cores it asked for"), gives the exact numbers, says what to do, and
+says where the numbers came from and which thresholds were used. A finding is
+one of two strengths. A strong finding is a failure or clear waste. A plain
+finding is something that could be tuned. A job gets at most three findings,
+failures first, then strong, then plain.
+
+| Rule | Says | Strong | Plain |
+|---|---|---|---|
+| `out_of_memory` | The job ran out of memory | Always | |
+| `out_of_time` | The job hit its time limit | Always | |
+| `did_not_run` | A node, or the whole job, did almost no work | CPU under 1%, or a node with no CPU time | |
+| `cores_unused` | Fewer cores used than asked for | CPU efficiency under `cpu_strong` | Under `cpu_plain` |
+| `gpu_unused` | GPUs held but not used | Any GPU at 0%, or at or under `gpu_strong` | At or under `gpu_plain` |
+| `memory_unused` | Much less memory used than asked for | | Peak under `memory_plain` of the request |
+| `time_unused` | Much less time used than the limit | Run time at or under `time_strong` of the limit | At or under `time_plain` |
+| `idle_session` | An interactive session that sat idle | A GPU at or under `idle_session_gpu` for over `idle_session_hours` | Four or more cores asked for and about one used |
+
+Out of memory is reported when Slurm recorded the state `OUT_OF_MEMORY` for the
+job or a step, when Slurm stopped a step at or above its memory request, or when
+the end of the job's error file has slurmstepd's own out-of-memory message. A
+program's message such as "CUDA out of memory" doesn't count, since that is
+about a GPU or the program's own limit. The next request suggested is the
+larger of the old request times 1.5 and the peak times 2, rounded up as below,
+and always above the request that died. When that is more than one node on the
+partition can give, the finding says so and suggests a partition with more
+memory per node.
+
+The failure findings come from any job. The rest are advice for next time, and
+they come only from jobs that ended `COMPLETED`, so a job that was cancelled or
+failed is never told to ask for less. They are also left out for a job that
+ran under `min_run_seconds`, which is too short to judge. A job that did
+essentially no work says nothing about what it needs, so it gets the
+`did_not_run` finding but no suggestion of a smaller memory request or shorter
+limit. A job that ran out of memory or time is not told to ask for less of
+either. Resubmitting is offered only for failed jobs. For a completed job the
+assistant offers to edit the script, and no new tool is involved.
+
+The cores a job "asked for" are the CPUs it requested, not what Slurm gave it.
+When Slurm allocated more (hyperthreads, or a whole node), the finding says so
+and judges only the request. GPU jobs get no CPU finding.
+
+Suggestions are written the way the job asked: `--mem` (per node) or
+`--mem-per-cpu`, read from the job's submit line and then the `#SBATCH` lines in
+its script, defaulting to `--mem`. Never both. A memory suggestion is the peak
+times 1.2 (the headroom Jobstats uses), then rounded up by ood-api to the next
+100M up to 900M and to the next whole G above that. It is never below the peak,
+and is only given when it is below what the job asked for. A time suggestion is
+the run time times 1.2, rounded up to the next 15 minutes.
+
+The wording says "unused", and makes no judgement about the person.
+
+### Interactive sessions
+
+A session started from the Dashboard (a job whose name begins `ondemand/`, or
+whose id is in the Dashboard's session records for that cluster) sits idle
+much of the time by design and usually ends by running out of time. So it is
+judged by different rules. It keeps the out-of-memory finding, and gets only
+the `idle_session` rules: a GPU at or under `idle_session_gpu` percent for more
+than `idle_session_hours` hours, which is strong, and a note when it asked for
+four or more cores and used about one, which points at the session form's
+"Number of cores" field. It is never offered a resubmit or a script edit. Sessions are
+left out of `check_my_jobs` unless the assistant asks with `include_sessions`.
+
+## Where the numbers come from
+
+If Jobstats is running on the cluster, it writes a summary of each job into
+Slurm's AdminComment field, and ood-api reads that. Otherwise, or when the
+summary is missing or doesn't parse, it uses Slurm accounting (`sacct`). Every
+finding says which one: "Jobstats" or "Slurm accounting".
+
+Jobstats measures each node, so its memory and GPU figures are for the whole
+job. Accounting is coarser. Its memory figure is the largest one task used on
+one node, and it counts as the job's own figure only for a single-node job in
+which every step that has a figure ran one task. Otherwise the finding labels
+it "one task's peak" (a multi-node job, where the figure is one task on one
+node) or "an estimate" (a step of several tasks, where the figure is multiplied
+out), and the number is never used to suggest asking for less. Accounting
+doesn't measure GPUs at all, so a GPU finding needs Jobstats. A value Slurm
+didn't record is shown as "not recorded", never as 0.
+
+ood-api never reads Jobstats' `config.py` and never runs the `jobstats`
+command. It reads the summary text in AdminComment and applies its own copy
+of the thresholds, below. A site that changed its Jobstats thresholds should
+set the same values in `config.yml`, or the two will disagree.
+
+For an ordinary user's `sacct` to return AdminComment for their own jobs, the
+cluster must allow it. This was confirmed on Slurm 22.05 with and without
+`PrivateData=jobs,usage` in `slurmdbd.conf`. If a cluster hides it, findings
+fall back to accounting figures.
+
+## Settings
+
+Everything is optional. With no settings, the thresholds are Jobstats' own and
+every finding says so, as "(the defaults, from Jobstats)". Settings go in an
+`efficiency` section of the app's `config.yml`, which takes effect within a
+couple of seconds like the rest of that file, and a finding that uses a changed
+value says "(this site's setting)" instead.
+
+| Setting | Jobstats `config.py` name | Default | Meaning |
+|---|---|---|---|
+| `cpu_strong` | `CPU_UTIL_RED` | 65 | CPU efficiency under this is strong |
+| `cpu_plain` | `CPU_UTIL_BLACK` | 80 | CPU efficiency under this is plain |
+| `gpu_strong` | `GPU_UTIL_RED` | 15 | GPU use at or under this is strong |
+| `gpu_plain` | `GPU_UTIL_BLACK` | 25 | GPU use at or under this is plain |
+| `time_strong` | `TIME_EFFICIENCY_RED` | 10 | Share of the time limit used, at or under this is strong |
+| `time_plain` | `TIME_EFFICIENCY_BLACK` | 60 | At or under this is plain |
+| `memory_plain` | `MIN_MEMORY_USAGE` | 70 | Peak under this share of the request is plain |
+| `min_run_seconds` | | 300 | Jobs shorter than this are not judged for efficiency (failures still are) |
+| `memory_headroom` | | 1.2 | A memory suggestion is the peak times this (Jobstats uses 1.2) |
+| `time_headroom` | | 1.2 | A time suggestion is the run time times this |
+| `idle_session_gpu` | | 15 | A session's GPU use at or under this counts as idle |
+| `idle_session_hours` | | 8 | Hours a session must run to be called idle |
+| `check_core_hours` | | 10 | Unused core-hours that make a plain finding worth saying in `check_my_jobs` |
+| `check_gpu_hours` | | 2 | The same for unused GPU-hours |
+| `check_memory_gb_hours` | | 100 | The same for unused memory, in GB-hours |
+| `check_repeat_jobs` | | 3 | Runs of one job with the same plain finding that make it worth saying |
+| `check_max_jobs` | | 1000 | The most recent jobs `check_my_jobs` examines on a cluster |
+
+The rounding ood-api applies to a memory suggestion happens after the 1.2
+headroom, so a suggestion can be a little above 1.2 times the peak, and the
+finding credits each part to its owner.
+
+A setting can be given for the whole site, for one cluster, or for one
+partition, and the most specific one wins. The same goes for `off`, a list of
+rules to switch off, taken as a whole list from the most specific level that
+names it. The rule names are `out_of_memory`, `memory_unused`, `cores_unused`,
+`gpu_unused`, `out_of_time`, `time_unused`, `did_not_run` and `idle_session`.
+
+```yaml
+efficiency:
+  cpu_strong: 60
+  "off": [time_unused]
+  clusters:
+    hpc:
+      memory_plain: 50
+      partitions:
+        gpu:
+          gpu_strong: 10
+          "off": []
+```
+
+Write `off` in quotes, as above. YAML reads a bare `off` as the word false,
+and the setting would then be reported as unknown.
+
+A value of the wrong kind or out of range is logged in the PUN log and ignored,
+and the next level's value, or the default, is used. Percentages go from 0 to
+100, headrooms are at least 1, counts are whole numbers, and a strong threshold
+may not be above its plain one. An unknown setting or rule name is logged and
+ignored. A mistake here never turns off a tool, unlike a mistake in the rest of
+`config.yml`.
+
+## check_my_jobs
+
+`check_my_jobs` looks at your finished jobs from the last `days` days (7 by
+default, up to 30), on one cluster or on every Slurm cluster you can see, and
+reports the few things most worth changing. Repeats of one job, meaning the
+same name, partition and number of cores, are one item, so forty runs of the same
+script are one thing to change. Failures always make the list. A plain finding
+is said only when the unused resource adds up over the runs (at least
+`check_core_hours`, `check_gpu_hours` or `check_memory_gb_hours`) or it keeps
+happening (at least `check_repeat_jobs` runs). A strong finding is always said.
+
+At most five items are shown, and no more than three of them failures, so unused
+resources always get some room. Failures are ranked by the work lost and then
+by how many runs failed. The rest are ranked by strength, then by what was left
+unused, with the most recent first among equals, and a group whose only finding
+is a shorter time limit comes last in its tier. The reply says how many more
+groups were left out. A failure item says which runs completed and at what
+request, since that is the best guide to what the job needs. If a cluster has
+more than `check_max_jobs` jobs in the window, the most recent are examined and
+the reply says so.
+
+## What it costs the scheduler
+
+Findings add Slurm calls, all made as the user. For up to 200 jobs examined,
+two `sacct` calls: one for the jobs' own rows, and one with their steps, which
+supplies CPU time that `sacct` leaves out of the first on Slurm 22.05. Slurm
+is asked for 200 jobs at a time. `check_my_jobs` adds one `sacct` call per
+cluster for the job list. An out-of-memory finding adds one `sinfo` call per
+partition to learn the memory of a node, only for partitions whose limits don't
+already give it. `get_job` on a job that is still running or that isn't yours
+makes none of these calls.

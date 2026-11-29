@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Job efficiency findings for finished Slurm jobs. `get_job` says what the
+  job used against what it asked for, in plain words and exact numbers, and
+  what to change: more memory after an out-of-memory failure, a shorter time
+  limit, fewer cores, or a GPU that sat idle. `list_historic_jobs` notes the
+  first finding on each of your finished jobs. The numbers come from Jobstats
+  when the cluster has it and from Slurm accounting otherwise, and each
+  finding says which. Advice for next time comes only from jobs that
+  completed, and only your own jobs get findings. Sites can change the
+  thresholds, per cluster or partition, or switch a rule off, in an
+  `efficiency` section of `config.yml`; see [docs/efficiency.md](docs/efficiency.md).
+- `check_my_jobs` looks over your finished jobs from the last few days and
+  reports the few things most worth changing, such as the job that keeps
+  running out of memory or the GPU job that never used its GPU, grouping
+  repeat runs of one job into one item.
 - `get_job` says what a waiting Slurm job is waiting for, in Slurm's words
   and in plain ones, such as "afterok:4300088(unfulfilled): job 4300088 to
   finish successfully (not yet)", and shows the last lines of a running or
