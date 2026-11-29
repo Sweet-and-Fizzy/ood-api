@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `list_queues` gives each Slurm partition's time limit and the time a job
+  gets when it asks for none, whether it is the default, its nodes, CPUs and
+  GPUs, its memory defaults and limits per CPU or node, its QoS and its state, such as "cpu:
+  default partition, time limit 2 days (1 hour if a job asks for none), 1
+  node, 4 CPUs, 512 MB per CPU by default, up". Other schedulers' queues are
+  listed by name as before.
+- A finished Slurm job's exit code, in words: "exit code 2", "killed by
+  signal 9 (KILL)", or "ended by Slurm (code 125)" for a code of Slurm's
+  own. `get_job` shows it, from the controller for a job still in the
+  queue and from accounting after that, and `list_historic_jobs` gives it
+  for each finished job it lists.
+- An empty `list_jobs` on a Slurm cluster says that the queue holds a
+  finished job for only a few minutes and that earlier jobs are in
+  `list_historic_jobs` when the cluster keeps accounting, if that tool is
+  on.
+
 - Job times say how long ago or how far ahead they are, such as "expected
   start 2026-11-28T17:01:00-05:00 (in 2h 06m)" or "ended … (4m ago)", so an
   assistant reading them doesn't have to subtract timestamps. `get_job`,

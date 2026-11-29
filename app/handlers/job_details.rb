@@ -31,6 +31,7 @@ module Handlers
       details = {
         native_state:   value(native[:state])&.downcase,
         reason:         value(native[:reason]),
+        exit:           exit_text(native[:exit_code]),
         expected_start: expected_start(info, native),
         ended:          ended(info, native),
         memory:         memory(native[:min_memory] || native[:req_mem]),
@@ -136,6 +137,21 @@ module Handlers
       start = expected_start(info, native)
       parts = [reason && "reason=#{reason}", start && "expected start #{when_text(start, now)}"].compact
       parts.empty? ? nil : parts.join(', ')
+    end
+
+    # Slurm's ExitCode, "<exit>:<signal>", in words: "exit code 2", or
+    # "killed by signal 9 (KILL)" when a signal ended it; nil when unknown.
+    # Slurm also puts codes of its own in the signal place, such as 125 for
+    # a job it ended for running out of memory, which name no signal.
+    def exit_text(raw)
+      match = value(raw)&.match(/\A(\d+):(\d+)\z/)
+      return nil unless match
+
+      code, signal = match.captures.map(&:to_i)
+      return "exit code #{code}" if signal.zero?
+
+      name = signal < 64 ? Signal.signame(signal) : nil
+      name ? "killed by signal #{signal} (#{name})" : "ended by Slurm (code #{signal})"
     end
 
     TAIL_BYTES = 4096

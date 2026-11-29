@@ -108,7 +108,8 @@ module OodApi
     class ListQueuesTool < Base
       tool_name 'list_queues'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
-      description 'List queues/partitions available on a cluster'
+      description 'List queues/partitions available on a cluster, with each Slurm partition\'s time limit ' \
+                  'and default time, size, GPUs, memory defaults and limits, and QoS'
       input_schema({
         type:       'object',
         properties: {
@@ -118,16 +119,81 @@ module OodApi
       })
 
       def self.run(cluster_id:, **_params)
-        queues = audited('list_queues', cluster: cluster_id) do
-          Handlers::Clusters.queues(clusters: SiteClusters.all, id: cluster_id)
+        names, limits = audited('list_queues', cluster: cluster_id) do
+          Handlers::Clusters.queues_with_limits(clusters: SiteClusters.all, id: cluster_id)
         end
-        if queues.empty?
+        if names.empty?
           text = "No queues found on cluster #{cluster_id}."
         else
-          lines = queues.map { |q| "- #{q.name}" }
+          lines = names.map { |name| "- #{[name, *partition_text(limits[name])].join(': ')}" }
           text = "Queues on #{cluster_id}:\n#{lines.join("\n")}"
         end
         text_response(text)
+      end
+
+      # One partition's limits in words, such as "default partition, time
+      # limit 2 days (1 hour if a job asks for none), 1 node, 4 CPUs,
+      # 512 MB per CPU by default, up"; nil when Slurm gave nothing.
+      def self.partition_text(fields)
+        return nil unless fields
+
+        parts = [
+          ('default partition' if fields['Default'] == 'YES'),
+          time_limits(fields['MaxTime'], fields['DefaultTime']),
+          *size_text(fields),
+          memory_text(fields),
+          ("QoS #{fields['QoS']}" unless ['N/A', nil, ''].include?(fields['QoS'])),
+          fields['State']&.downcase
+        ]
+        parts = parts.compact.reject(&:empty?)
+        parts.empty? ? nil : [parts.join(', ')]
+      end
+
+      def self.size_text(fields)
+        gpus = fields['TRES'].to_s[%r{gres/gpu=(\d+)}, 1]
+        [count(fields['TotalNodes'], 'node'), count(fields['TotalCPUs'], 'CPU'), count(gpus, 'GPU')]
+      end
+
+      def self.time_limits(max, default)
+        return nil unless max
+
+        text = "time limit #{slurm_time(max)}"
+        return text if default.nil? || default == max || default.start_with?('NONE')
+
+        "#{text} (#{slurm_time(default)} if a job asks for none)"
+      end
+
+      MEMORY_FIELDS = {
+        'DefMemPerCPU' => '%s MB per CPU by default', 'DefMemPerNode' => '%s MB per node by default',
+        'MaxMemPerCPU' => 'at most %s MB per CPU', 'MaxMemPerNode' => 'at most %s MB per node'
+      }.freeze
+
+      # Slurm writes UNLIMITED, or 0, for a memory setting it doesn't apply.
+      def self.memory_text(fields)
+        parts = MEMORY_FIELDS.filter_map do |key, words|
+          value = fields[key].to_s
+          format(words, value) if value.match?(/\A\d+\z/) && value.to_i.positive?
+        end
+        parts.empty? ? nil : parts.join(', ')
+      end
+
+      def self.count(value, unit)
+        n = value.to_s[/\A\d+\z/] && value.to_i
+        n&.positive? ? "#{n} #{unit}#{'s' unless n == 1}" : nil
+      end
+
+      # Slurm's [days-]hours:minutes:seconds, or UNLIMITED, in words.
+      def self.slurm_time(text)
+        return 'none (unlimited)' if text.to_s.casecmp?('UNLIMITED')
+
+        match = text.to_s.match(/\A(?:(\d+)-)?(\d+):(\d+)(?::(\d+))?\z/)
+        return text unless match
+
+        days, hours, minutes = match.captures.first(3).map(&:to_i)
+        words = { 'day' => days, 'hour' => hours, 'minute' => minutes }.filter_map do |unit, n|
+          "#{n} #{unit}#{'s' unless n == 1}" if n.positive?
+        end
+        words.empty? ? 'none' : words.join(' ')
       end
     end
   end

@@ -7,6 +7,7 @@ require_relative 'errors'
 require_relative 'clusters'
 require_relative 'files'
 require_relative 'audit'
+require_relative 'slurm_command'
 
 module Handlers
   # Scheduler jobs through ood_core: list, inspect, submit, cancel, hold and
@@ -82,29 +83,41 @@ module Handlers
       end
     end
 
-    SACCT_SEPARATOR = "\x1F"
+    ACCOUNTING_FIELDS = { exit_code: 'ExitCode', work_dir: 'WorkDir', submit_line: 'SubmitLine' }.freeze
 
-    # Where a finished job ran and the sbatch command that submitted it,
-    # which together say where its output went. ood_core's accounting fields
-    # leave both out; Slurm keeps them from 21.08 on. They are asked for
-    # through the Slurm adapter's own command runner, so the site's bin,
-    # conf, cluster and submit host apply. The job is returned unchanged for
-    # any other adapter, an older Slurm, or a failed call.
-    def self.with_submission(adapter, job)
-      slurm = adapter.instance_variable_get(:@slurm)
-      return job unless slurm.respond_to?(:call, true)
+    # What accounting knows about jobs that ood_core's calls leave out: the
+    # exit code, and, with `submission`, where each ran and the sbatch
+    # command that submitted it, which together say where its output went.
+    # Slurm keeps those two from 21.08 on, and an older sacct refuses the
+    # whole request when asked for them, so it is asked again for the exit
+    # code alone. Only plain job ids are asked about: a pending array's
+    # range such as 123_[1-50] would make sacct refuse the list. A field
+    # already known is kept; nothing changes for another adapter or a
+    # failed call.
+    def self.with_accounting(adapter, jobs, submission: false)
+      ids = jobs.map { |job| job.id.to_s }.grep(/\A[\w.+]+\z/)
+      fields = submission ? ACCOUNTING_FIELDS.values : ['ExitCode']
+      rows = SlurmCommand.accounting(adapter, ids, fields)
+      rows = SlurmCommand.accounting(adapter, ids, ['ExitCode']) if rows.empty? && submission
+      jobs.each { |job| fill_native(job, rows[job.id.to_s]) }
+    end
 
-      out = slurm.send(:call, 'sacct', '-j', job.id.to_s, '-X', '-n', '-P', '--delimiter', SACCT_SEPARATOR,
-                       '-o', 'WorkDir,SubmitLine')
-      # The PUN has no LANG, so command output arrives tagged US-ASCII; paths
-      # are UTF-8.
-      text = out.to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
-      work_dir, submit_line = text.lines.first.to_s.chomp.split(SACCT_SEPARATOR, 2)
+    def self.fill_native(job, row)
+      return unless row
+
       native = native_of(job)
-      native[:work_dir] ||= work_dir unless work_dir.to_s.strip.empty?
-      native[:submit_line] ||= submit_line unless submit_line.to_s.strip.empty?
-      job
-    rescue StandardError
+      ACCOUNTING_FIELDS.each do |key, field|
+        native[key] ||= row[field] unless row[field].to_s.strip.empty?
+      end
+    end
+
+    # A finished job still in the queue: its exit code from the controller,
+    # which holds it for MinJobAge, so the answer doesn't wait on the
+    # accounting database. squeue already gave its directory and script.
+    def self.with_queue_exit_code(adapter, job)
+      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s, '-o')
+      code = out.to_s[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
+      native_of(job)[:exit_code] ||= code if code
       job
     end
 
@@ -163,6 +176,10 @@ module Handlers
       if job.job_owner.nil? && job.status.to_s == 'completed'
         job = from_history(cluster, job_id)
         raise NotFoundError, 'Job not found' unless job
+
+        with_accounting(cluster.job_adapter, [job], submission: true)
+      elsif job.status.completed?
+        with_queue_exit_code(cluster.job_adapter, job)
       end
 
       [job, cluster]
@@ -178,8 +195,7 @@ module Handlers
       jobs = Handlers.with_adapter(cluster, 'get job history') do
         adapter.info_historic(opts: { job_ids: [job_id.to_s], show_steps: true })
       end
-      found = with_step_memory(jobs).find { |job| job.id.to_s == job_id.to_s && job.job_owner }
-      found && with_submission(adapter, found)
+      with_step_memory(jobs).find { |job| job.id.to_s == job_id.to_s && job.job_owner }
     rescue NotSupportedError
       nil
     rescue AdapterError => e

@@ -173,6 +173,17 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_nil Handlers::JobDetails.of(running, 'slurm')[:ended]
   end
 
+  def test_a_slurm_exit_code_in_words
+    assert_equal 'exit code 2', Handlers::JobDetails.exit_text('2:0')
+    assert_equal 'exit code 0', Handlers::JobDetails.exit_text('0:0')
+    assert_equal 'killed by signal 9 (KILL)', Handlers::JobDetails.exit_text('0:9')
+    assert_equal 'killed by signal 15 (TERM)', Handlers::JobDetails.exit_text('0:15')
+    assert_equal 'ended by Slurm (code 125)', Handlers::JobDetails.exit_text('0:125')
+    assert_nil Handlers::JobDetails.exit_text('')
+    assert_nil Handlers::JobDetails.exit_text('n/a')
+    assert_equal 'killed by signal 9 (KILL)', Handlers::JobDetails.of(failed_job(exit_code: '0:9'), 'pbspro')[:exit]
+  end
+
   def test_a_time_says_how_far_it_is_from_now
     now = Time.utc(2026, 11, 28, 19, 55, 0)
     {
