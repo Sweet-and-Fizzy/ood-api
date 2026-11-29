@@ -86,6 +86,12 @@ class HandlersJobUsageTest < Minitest::Test
     refute usage.memory_trusted
     assert_equal 'estimate', usage.memory_note
     assert_equal 1600 * (1024**2), usage.memory_peak
+    assert_nil usage.memory_peak_node
+  end
+
+  def test_one_node_trusted_peak_is_the_node_peak
+    usage = Handlers::JobUsage.of(job_row(NNodes: '1'), [step('7.batch', 1, 300 * (1024**2))])
+    assert_equal 300 * (1024**2), usage.memory_peak_node
   end
 
   def test_extern_step_is_ignored_for_trust
@@ -195,6 +201,7 @@ class HandlersJobUsageTest < Minitest::Test
     refute usage.memory_trusted
     assert_equal 'one task', usage.memory_note
     assert_equal 300 * (1024**2), usage.memory_peak
+    assert_equal 300 * (1024**2), usage.memory_peak_node
     assert_equal 4 * (1024**3), usage.memory_per_node
   end
 
@@ -250,6 +257,7 @@ class HandlersJobUsageTest < Minitest::Test
     usage = Handlers::JobUsage.of(job_row(AdminComment: comment, NNodes: '2'), [])
     assert_equal [1, 2000, 500, 50, 100.0], [usage.idle_nodes, usage.memory_requested, usage.memory_peak,
                                              usage.run_seconds, usage.cpu_seconds]
+    assert_equal 400, usage.memory_peak_node
     assert_nil usage.gpu_percent
   end
 

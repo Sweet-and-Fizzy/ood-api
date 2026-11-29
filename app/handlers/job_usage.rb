@@ -13,10 +13,14 @@ module Handlers
   #
   # `partition` is the Slurm partition; Enumerable#partition, which it
   # hides, means nothing for one job's figures.
+  #
+  # `memory_peak` is the job's peak as its source gives it (summed over
+  # nodes for Jobstats); `memory_peak_node` is the largest one node used,
+  # for comparing with a per-node request, and nil when that isn't known.
   JobUsage = Struct.new(
     :id, :owner, :name, :source, :state, :step_states, :completed, :run_seconds, :limit_seconds,
     :cores_asked, :cores_allocated, :cpu_seconds, :cpu_percent, :nodes, :idle_nodes,
-    :memory_requested, :memory_per_node, :memory_peak, :memory_peak_step_state, :memory_trusted,
+    :memory_requested, :memory_per_node, :memory_peak, :memory_peak_node, :memory_peak_step_state, :memory_trusted,
     :memory_note, :memory_directive, :gpus, :gpu_percent, :gpu_idle_count, :billing, :partition, # rubocop:disable Lint/StructNewOverride
     :interactive,
     keyword_init: true
@@ -85,6 +89,7 @@ module Handlers
           idle_nodes: nodes.count { |node| node[:cpu_seconds].zero? },
           memory_requested: positive(nodes.sum { |node| node[:memory_total] }),
           memory_peak: positive(nodes.sum { |node| node[:memory_used] }),
+          memory_peak_node: positive(nodes.map { |node| node[:memory_used] }.max),
           memory_trusted: true, memory_note: nil
         }.merge(gpu_figures(nodes.flat_map { |node| node[:gpu_utilization].values }))
       end
@@ -111,13 +116,15 @@ module Handlers
       # several nodes the figure is one task's.
       def sacct_memory(steps, nodes)
         measured = measured_steps(steps)
-        return { memory_peak: nil, memory_trusted: false, memory_note: nil } if measured.empty?
+        return { memory_peak: nil, memory_peak_node: nil, memory_trusted: false, memory_note: nil } if measured.empty?
 
         peak = measured.map(&:last).max
         tasks = measured.map { |step, _| count(step['NTasks']) }
         note = memory_note(nodes, tasks)
         peak = [peak, *measured.zip(tasks).map { |(_, bytes), n| bytes * n }].max if note == 'estimate'
-        { memory_peak: peak, memory_trusted: note.nil?, memory_note: note }
+        # One task's peak is a figure from one node; an estimate is not.
+        { memory_peak: peak, memory_peak_node: (peak unless note == 'estimate'), memory_trusted: note.nil?,
+          memory_note: note }
       end
 
       # An unknown task count can't be multiplied out, so its figure is one
