@@ -34,6 +34,8 @@ module OodApi
     DEFAULT_GROUPS = ['read'].freeze
 
     SETTINGS = SiteConfig::OWN_NAMES
+    # Settings with their own checks, whose problems must not turn the tools off.
+    CHECKED_ELSEWHERE = [:efficiency].freeze
     ON = ['true', '1', 'yes', 'on'].freeze
     OFF = ['false', '0', 'no', 'off'].freeze
     # What is served while the settings cannot be understood.
@@ -150,7 +152,11 @@ module OodApi
     def unknown_settings
       settings = SiteConfig.settings
       (settings.keys - SETTINGS).map { |key| "unknown setting #{key}" } +
-        settings.select { |key, value| SETTINGS.include?(key) && value.nil? }.keys.map { |key| "#{key} has no value" }
+        empty_settings(settings).map { |key| "#{key} has no value" }
+    end
+
+    def empty_settings(settings)
+      settings.select { |key, value| value.nil? && (SETTINGS - CHECKED_ELSEWHERE).include?(key) }.keys
     end
 
     # A comma-separated environment variable, or a list (or comma-separated
