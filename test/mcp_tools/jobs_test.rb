@@ -49,7 +49,7 @@ class ListJobsToolTest < Minitest::Test
 
     text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
     assert_includes text, '- 13: long-fit [queued] queue=batch reason=BeginTime, ' \
-                          'expected start 2026-11-28T20:59:35+00:00 (in 2h 06m)'
+                          'expected start Sat 28 Nov 2026, 8:59 PM UTC, in 2h 06m'
     assert_includes text, '- 14: held [queued_held] queue=batch reason=JobHeldUser'
     refute_match(/15: now .*reason/, text)
   ensure
@@ -70,8 +70,9 @@ class ListJobsToolTest < Minitest::Test
     Time.stubs(:now).returns(Time.utc(2026, 11, 28, 16, 12, 50))
 
     text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
-    assert_includes text, '- 19: fit-curves [completed (failed)] queue=batch ended 2026-11-28T16:08:48+00:00 (4m ago)'
-    assert_match(/^Checked at: 2026-11-28T16:12:50\+00:00$/, text)
+    assert_includes text, '- 19: fit-curves [completed (failed)] queue=batch ' \
+                          'ended Sat 28 Nov 2026, 4:08 PM UTC, 4m ago'
+    assert_match(/^Checked at: Sat 28 Nov 2026, 4:12 PM UTC$/, text)
   ensure
     saved ? ENV['TZ'] = saved : ENV.delete('TZ')
   end
@@ -178,7 +179,7 @@ class GetJobToolTest < Minitest::Test
     assert_match(/^Run time so far: 1h 07m 14s$/, text)
     assert_match(/^Time limit: 8h 00m 00s$/, text)
     assert_match(/^Time left: 6h 52m 46s$/, text)
-    assert_match(/^Checked at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)$/, text)
+    assert_match(/^Checked at: \w{3} \d{1,2} \w{3} \d{4}, \d{1,2}:\d{2} [AP]M \S+$/, text)
     refute_match(/Wall time/, text)
   end
 
@@ -195,9 +196,9 @@ class GetJobToolTest < Minitest::Test
 
     text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '17').content.first[:text]
 
-    assert_match(/^Submitted: 2026-11-25T14:00:00-05:00 \(.+ ago\)$/, text)
-    assert_match(/^Started: 2026-11-25T14:01:00-05:00 \(.+ ago\)$/, text)
-    assert_match(/^Checked at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}-0[45]:00$/, text)
+    assert_match(/^Submitted: Wed 25 Nov 2026, 2:00 PM EST \(UTC-05:00\), .+ ago$/, text)
+    assert_match(/^Started: Wed 25 Nov 2026, 2:01 PM EST \(UTC-05:00\), .+ ago$/, text)
+    assert_match(/^Checked at: .+ E[SD]T \(UTC-0[45]:00\)$/, text)
   ensure
     saved ? ENV['TZ'] = saved : ENV.delete('TZ')
   end
@@ -213,7 +214,7 @@ class GetJobToolTest < Minitest::Test
     text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '22').content.first[:text]
 
     assert_match(%r{^Started: N/A$}, text)
-    assert_match(/^Expected start: #{Regexp.escape(estimate.getlocal.iso8601)} \(.+\)$/, text)
+    assert_match(/^Expected start: #{Regexp.escape(Handlers::JobDetails.clock_text(estimate))}, .+$/, text)
   end
 
   # Each time says how far it is from the answer's own time, so the reader
@@ -229,8 +230,8 @@ class GetJobToolTest < Minitest::Test
 
     text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '17').content.first[:text]
 
-    assert_match(/^Submitted: \S+ \(3h 00m ago\)$/, text)
-    assert_match(/^Expected start: \S+ \(in 2h 06m\)$/, text)
+    assert_match(/^Submitted: .+, 3h 00m ago$/, text)
+    assert_match(/^Expected start: .+, in 2h 06m$/, text)
     assert_match(/^Run time so far: /, text)
   end
 
@@ -246,7 +247,7 @@ class GetJobToolTest < Minitest::Test
 
     text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '19').content.first[:text]
 
-    assert_match(/^Ended: #{Regexp.escape(ended.getlocal.iso8601)} \(3h 47m ago\)$/, text)
+    assert_match(/^Ended: #{Regexp.escape(Handlers::JobDetails.clock_text(ended))}, 3h 47m ago$/, text)
     assert_match(/^Run time: 0h 00m 20s$/, text)
     refute_match(/so far/, text)
   end
@@ -428,9 +429,12 @@ class ListHistoricJobsToolTest < Minitest::Test
 
   def test_shows_how_each_job_exited_from_accounting
     user = ENV.fetch('USER', nil)
+    started = Time.utc(2026, 11, 27, 14, 7, 39)
     jobs = [mock_job_info(id: '4300003', job_name: 'bad-input', status: :completed, job_owner: user,
+                          dispatch_time: started,
                           native: { state: 'FAILED' }),
             mock_job_info(id: '4300019', job_name: 'fit-curves', status: :completed, job_owner: user,
+                          dispatch_time: started,
                           native: { state: 'FAILED' }),
             mock_job_info(id: '4300300', job_name: 'still-going', status: :running, job_owner: user,
                           native: { state: 'RUNNING', exit_code: '0:0' })]
@@ -463,7 +467,7 @@ class ListHistoricJobsToolTest < Minitest::Test
     @cluster.stubs(:job_adapter).returns(adapter)
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
-    assert_includes text, "- 210: fit [COMPLETED, ended #{ended.getlocal.iso8601} (2d 01h ago)]"
+    assert_includes text, "- 210: fit [COMPLETED, ended #{Handlers::JobDetails.clock_text(ended)}, 2d 01h ago]"
   end
 
   def test_shows_the_most_memory_a_job_used_from_its_steps

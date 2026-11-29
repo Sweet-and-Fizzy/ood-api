@@ -23,6 +23,7 @@ class HandlersJobDetailsTest < Minitest::Test
 
   def failed_job(native = {})
     mock_job_info(id: '13', job_name: 'growth', job_owner: 'jesse', status: :completed,
+                  dispatch_time: Time.utc(2026, 11, 28, 16, 8, 28),
                   native: { state: 'FAILED', reason: 'NonZeroExitCode', work_dir: @dir }.merge(native))
   end
 
@@ -184,6 +185,56 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_equal 'killed by signal 9 (KILL)', Handlers::JobDetails.of(failed_job(exit_code: '0:9'), 'pbspro')[:exit]
   end
 
+  # Slurm records 0:0 for a job cancelled before it ran, which would read
+  # as success. A job cancelled while queued gets the cancel time as its
+  # start, so having a start time isn't proof that it ran.
+  def test_a_job_that_never_ran_has_no_zero_exit_code
+    cancelled_at = Time.utc(2026, 11, 28, 14, 59, 35)
+    never = mock_job_info(id: '6', status: :completed, dispatch_time: nil,
+                          native: { state: 'CANCELLED by 1000', exit_code: '0:0' })
+    cancelled_waiting = mock_job_info(id: '7', status: :completed, dispatch_time: cancelled_at, wallclock_time: 0,
+                                      native: { state: 'CANCELLED by 1000', exit_code: '0:0' })
+    ran = mock_job_info(id: '8', status: :completed, dispatch_time: cancelled_at, wallclock_time: 20,
+                        native: { state: 'COMPLETED', exit_code: '0:0' })
+
+    assert_nil Handlers::JobDetails.of(never, 'slurm')[:exit]
+    assert_nil Handlers::JobDetails.of(cancelled_waiting, 'slurm')[:exit]
+    assert_equal 'exit code 0', Handlers::JobDetails.of(ran, 'slurm')[:exit]
+  end
+
+  # A prolog or launch failure can leave a nonzero code on a job that never
+  # ran, and it may be the only sign of what went wrong.
+  def test_a_nonzero_exit_code_is_kept_for_a_job_that_never_ran
+    prolog = mock_job_info(id: '9', status: :completed, dispatch_time: nil,
+                           native: { state: 'FAILED', exit_code: '1:0' })
+
+    assert_equal 'exit code 1', Handlers::JobDetails.of(prolog, 'slurm')[:exit]
+  end
+
+  def test_a_user_id_in_the_state_is_given_as_a_name
+    Etc.stubs(:getpwuid).with(51_234).returns(Struct.new(:name).new('JSmith'))
+    Etc.stubs(:getpwuid).with(51_235).raises(ArgumentError, "can't find user for 51235")
+
+    assert_equal 'CANCELLED by JSmith', Handlers::JobDetails.state_words('CANCELLED by 51234')
+    assert_equal 'CANCELLED by user id 51235', Handlers::JobDetails.state_words('CANCELLED by 51235')
+    assert_equal 'FAILED', Handlers::JobDetails.state_words('FAILED')
+    assert_nil Handlers::JobDetails.state_words('')
+    assert_equal 'cancelled by JSmith',
+                 Handlers::JobDetails.of(failed_job(state: 'CANCELLED by 51234'), 'slurm')[:native_state]
+  end
+
+  def test_a_time_reads_as_a_person_would_write_it
+    saved = ENV.fetch('TZ', nil)
+    ENV['TZ'] = 'America/New_York'
+    now = Time.utc(2026, 11, 29, 2, 0, 0)
+    assert_equal 'Sat 28 Nov 2026, 5:12 PM EST (UTC-05:00)',
+                 Handlers::JobDetails.clock_text(Time.utc(2026, 11, 28, 22, 12, 4))
+    assert_equal 'Sat 28 Nov 2026, 5:12 PM EST (UTC-05:00), 3h 47m ago',
+                 Handlers::JobDetails.when_text('2026-11-28T22:12:04+00:00', now)
+  ensure
+    saved ? ENV['TZ'] = saved : ENV.delete('TZ')
+  end
+
   def test_a_time_says_how_far_it_is_from_now
     now = Time.utc(2026, 11, 28, 19, 55, 0)
     {
@@ -193,7 +244,8 @@ class HandlersJobDetailsTest < Minitest::Test
     }.each do |offset, words|
       assert_equal words, Handlers::JobDetails.relative(now + offset, now), "offset #{offset}"
     end
-    assert_equal "#{(now + 60).getlocal.iso8601} (in 1m)", Handlers::JobDetails.when_text((now + 60).iso8601, now)
+    assert_equal "#{Handlers::JobDetails.clock_text(now + 60)}, in 1m",
+                 Handlers::JobDetails.when_text((now + 60).iso8601, now)
   end
 
   # squeue prints the estimate in local time with no zone; the answer says
