@@ -145,18 +145,15 @@ names it. The rule names are `out_of_memory`, `memory_unused`, `cores_unused`,
 ```yaml
 efficiency:
   cpu_strong: 60
-  "off": [time_unused]
+  off: [time_unused]
   clusters:
     hpc:
       memory_plain: 50
       partitions:
         gpu:
           gpu_strong: 10
-          "off": []
+          off: []
 ```
-
-Write `off` in quotes, as above. YAML reads a bare `off` as the word false,
-and the setting would then be reported as unknown.
 
 A value of the wrong kind or out of range is logged in the PUN log and ignored,
 and the next level's value, or the default, is used. Percentages go from 0 to

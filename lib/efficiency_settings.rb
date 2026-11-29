@@ -118,7 +118,7 @@ module OodApi
 
       def collect(hash, key, path, nested)
         layer = (@layers[key] ||= Layer.new(path, {}))
-        hash.each do |name, value|
+        named(hash, path).each do |name, value|
           if name == nested
             children(value, key, path, name)
           elsif DEFAULTS.key?(name) || name == :off
@@ -127,6 +127,18 @@ module OodApi
             @problems << "unknown setting #{path}.#{name}"
           end
         end
+      end
+
+      # YAML 1.1 reads an unquoted `off:` as the key false, so a false key
+      # is the `off` setting. When both are written the quoted one is used.
+      def named(hash, path)
+        return hash unless hash.key?(false)
+
+        if hash.key?(:off)
+          @problems << "#{path} has both an unquoted off and a quoted \"off\"; the quoted one is used"
+          return hash.reject { |name, _| name == false }
+        end
+        hash.to_h { |name, value| [name == false ? :off : name, value] }
       end
 
       def children(value, key, path, nested)

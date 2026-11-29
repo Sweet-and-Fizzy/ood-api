@@ -159,6 +159,33 @@ class EfficiencySettingsTest < Minitest::Test
     assert_equal before, OodApi::Capabilities.enabled_tools
   end
 
+  def from_yaml(text)
+    settings(efficiency: YAML.safe_load(text, aliases: true, symbolize_names: true))
+  end
+
+  def test_an_unquoted_off_from_real_yaml_switches_a_rule_off_at_every_level
+    from_yaml(<<~YAML)
+      off: [time_unused]
+      clusters:
+        hpc:
+          off: [gpu_unused]
+          partitions:
+            gpu:
+              off: [memory_unused]
+    YAML
+    assert_equal ['time_unused'], rules('other').off.to_a
+    assert_equal ['gpu_unused'], rules('hpc').off.to_a
+    assert_equal ['memory_unused'], rules('hpc', 'gpu').off.to_a
+    assert_empty OodApi::EfficiencySettings.problems
+  end
+
+  def test_an_unquoted_and_a_quoted_off_together_are_a_problem_and_the_quoted_one_wins
+    from_yaml("off: [time_unused]\n\"off\": [gpu_unused]\n")
+    assert_equal ['gpu_unused'], rules.off.to_a
+    assert_equal 1, OodApi::EfficiencySettings.problems.size
+    assert_match(/both an unquoted off/, OodApi::EfficiencySettings.problems.first)
+  end
+
   def test_an_empty_or_malformed_section_leaves_the_served_tools_alone
     before = OodApi::Capabilities.enabled_tools
     [nil, 'on', { clusters: 3, bogus: 1 }].each do |value|
