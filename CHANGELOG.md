@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files named on that command line, as the Dashboard names them, take
   precedence over the script's `#SBATCH` lines, and say so.
 - `list_historic_jobs` and `GET /api/v1/jobs/historic` take `days`, how far
-  back to look (1 to 366, default 7).
+  back to look (1 to 366, default 7). `list_historic_jobs` lists at most the
+  200 most recently submitted jobs and says how many it left out.
 
 - `list_jobs` gives each waiting job's reason and, when the scheduler has
   one, its expected start, so an assistant does not have to guess why a job

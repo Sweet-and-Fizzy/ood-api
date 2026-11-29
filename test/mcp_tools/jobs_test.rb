@@ -306,19 +306,19 @@ class GetJobToolTest < Minitest::Test
     output = (1..30).map { |i| "fitted plate #{i}\n" }.join
     text = failed_job_text('FAILED', 'out-13.log' => output, 'err-13.log' => "slurmstepd: Exceeded job memory limit\n")
 
-    assert_includes text, "Last lines of the output file, as the job wrote them:\n--- start of output file text ---\n" \
-                          "fitted plate 11\n"
-    assert_includes text, "fitted plate 30\n--- end of output file text ---"
+    tag = text[/between the (\h{8}) markers/, 1]
+    assert_includes text, "--- start of output file text #{tag} ---\nfitted plate 11\n"
+    assert_includes text, "fitted plate 30\n--- end of output file text #{tag} ---"
     refute_includes text, "fitted plate 10\n"
-    assert_includes text, "--- start of error file text ---\nslurmstepd: Exceeded job memory limit\n" \
-                          '--- end of error file text ---'
+    assert_match(/--- start of error file text (\h{8}) ---\nslurmstepd: Exceeded job memory limit\n/, text)
+    assert_match(/Exceeded job memory limit\n--- end of error file text \h{8} ---/, text)
   end
 
   def test_a_long_output_file_shows_only_whole_lines_from_its_end
     output = "#{'x' * 5000}\nlast line\n"
     text = failed_job_text('OUT_OF_MEMORY', 'out-13.log' => output, 'err-13.log' => '')
 
-    assert_includes text, "--- start of output file text ---\nlast line\n--- end of output file text ---"
+    assert_match(/--- start of output file text (\h{8}) ---\nlast line\n--- end of output file text \1 ---/, text)
     assert_includes text, 'The error file is empty.'
   end
 
@@ -377,6 +377,20 @@ class ListHistoricJobsToolTest < Minitest::Test
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
     assert_includes text, '- 200: fit [OUT_OF_MEMORY, memory requested 4G, ran for 00:12:03]'
     assert_includes text, '- 201: plot [completed]'
+  end
+
+  def test_a_long_history_lists_the_most_recent_jobs_and_says_how_many_were_left_out
+    user = ENV.fetch('USER', nil)
+    jobs = (1..250).map { |i| mock_job_info(id: i.to_s, job_name: "task#{i}", status: :completed, job_owner: user) }
+    adapter = mock('adapter')
+    adapter.stubs(:info_historic).returns(jobs)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    assert_includes text, 'Found 250 job(s) on cluster1 in the last 7 days'
+    assert_includes text, '- 250: task250 '
+    refute_includes text, '- 50: task50 '
+    assert_includes text, 'Showing the 200 most recently submitted; 50 earlier job(s) left out.'
   end
 
   def test_looks_back_as_many_days_as_asked

@@ -323,13 +323,14 @@ class HandlersJobsTest < Minitest::Test
 
   # Without a start, sacct lists only jobs since midnight, so just after
   # midnight a user's history would look empty.
+  # The start is relative to the clock where sacct runs, which may be a
+  # submit host in another time zone.
   def test_historic_looks_back_a_week_unless_told_otherwise
-    now = Time.local(2026, 11, 29, 0, 6, 0)
-    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: '2026-11-22T00:06:00' }).returns([])
-    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', now: now)
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-7days' }).returns([])
+    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew')
 
-    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: '2026-11-28T00:06:00' }).returns([])
-    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: 1, now: now)
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-1days' }).returns([])
+    Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: 1)
   end
 
   def test_history_days_must_be_a_whole_number_in_range
@@ -502,6 +503,17 @@ class HandlersJobsTest < Minitest::Test
     assert_equal ['sacct', '-j', '4300058', '-X'], seen.first(4)
     assert_equal '/home/jesse/project', found.native[:work_dir]
     assert_equal 'sbatch --parsable fit_curves.sh', found.native[:submit_line]
+  end
+
+  # The PUN has no LANG, so command output arrives tagged US-ASCII.
+  def test_a_non_ascii_working_directory_from_accounting_is_kept
+    aged_out_job('4300061')
+    out = "/home/jos\u00e9/proj\x1Fsbatch run.sh\n".b.force_encoding(Encoding::US_ASCII)
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new(out))
+
+    found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: '4300061')
+
+    assert_equal "/home/jos\u00e9/proj", found.native[:work_dir]
   end
 
   def test_an_aged_out_job_is_still_found_when_accounting_cannot_say_how_it_was_submitted

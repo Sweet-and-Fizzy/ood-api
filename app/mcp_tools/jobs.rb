@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'securerandom'
 require_relative 'base'
 require_relative '../../lib/site_clusters'
 require_relative '../handlers/jobs'
@@ -97,8 +98,11 @@ module OodApi
         tail = Handlers::JobDetails.file_tail(path)
         return "The #{kind} file is empty." if tail.strip.empty?
 
-        "Last lines of the #{kind} file, as the job wrote them:\n" \
-          "--- start of #{kind} file text ---\n#{tail.chomp}\n--- end of #{kind} file text ---"
+        # The marker carries a random tag, so text the job wrote can't close
+        # it early and have what follows read as this tool's own words.
+        tag = SecureRandom.hex(4)
+        "Last lines of the #{kind} file, as the job wrote them, between the #{tag} markers:\n" \
+          "--- start of #{kind} file text #{tag} ---\n#{tail.chomp}\n--- end of #{kind} file text #{tag} ---"
       rescue Handlers::Error => e
         "The #{kind} file could not be read: #{e.message}."
       end
@@ -218,8 +222,7 @@ module OodApi
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
             user:       current_user,
-            days:       days,
-            now:        now
+            days:       days
           )
         end
         text_response(historic_text(jobs, cluster_id, days, now))
@@ -229,12 +232,22 @@ module OodApi
         text_response(e.message)
       end
 
+      # The most jobs listed in one answer; a long window at a busy site can
+      # hold thousands.
+      HISTORY_LINES = 200
+
       def self.historic_text(jobs, cluster_id, days, now)
         window = "in the last #{days} day#{'s' unless days == 1}"
         return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
 
-        lines = jobs.map { |j| historic_line(j, now) }
-        "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}\n" \
+        shown = jobs.last(HISTORY_LINES)
+        lines = shown.map { |j| historic_line(j, now) }
+        left_out = jobs.size - shown.size
+        note = if left_out.positive?
+                 "\nShowing the #{shown.size} most recently submitted; #{left_out} earlier job(s) left out. " \
+                   'Ask for fewer days to see them.'
+               end
+        "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \
           "Checked at: #{now.getlocal.iso8601}"
       end
 

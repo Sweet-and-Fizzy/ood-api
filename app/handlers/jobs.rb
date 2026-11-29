@@ -41,10 +41,11 @@ module Handlers
       raise ValidationError, 'days must be a whole number'
     end
 
-    def self.historic(clusters:, cluster_id:, user:, days: HISTORY_DAYS, now: Time.now)
+    def self.historic(clusters:, cluster_id:, user:, days: HISTORY_DAYS)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      # sacct reads the start in local time.
-      from = (now - (days * 86_400)).strftime('%Y-%m-%dT%H:%M:%S')
+      # Relative to the clock of the host sacct runs on, which may not share
+      # this process's time zone.
+      from = "now-#{days}days"
       jobs = begin
         Handlers.with_adapter(cluster, 'get job history') do
           cluster.job_adapter.info_historic(opts: { show_steps: true, from: from })
@@ -95,7 +96,10 @@ module Handlers
 
       out = slurm.send(:call, 'sacct', '-j', job.id.to_s, '-X', '-n', '-P', '--delimiter', SACCT_SEPARATOR,
                        '-o', 'WorkDir,SubmitLine')
-      work_dir, submit_line = out.to_s.scrub.lines.first.to_s.chomp.split(SACCT_SEPARATOR, 2)
+      # The PUN has no LANG, so command output arrives tagged US-ASCII; paths
+      # are UTF-8.
+      text = out.to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
+      work_dir, submit_line = text.lines.first.to_s.chomp.split(SACCT_SEPARATOR, 2)
       native = native_of(job)
       native[:work_dir] ||= work_dir unless work_dir.to_s.strip.empty?
       native[:submit_line] ||= submit_line unless submit_line.to_s.strip.empty?

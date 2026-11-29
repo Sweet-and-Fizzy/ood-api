@@ -142,12 +142,14 @@ module Handlers
     TAIL_LINES = 20
 
     # The last lines of a file a job wrote, read through the same checks as
-    # read_file. A partly read first line is dropped.
+    # read_file, as UTF-8 with anything else replaced. One byte more than is
+    # kept is read, which says whether the file goes back further; if it
+    # does, the first line read is partial and is dropped.
     def file_tail(path)
-      text = Handlers::Files.read(path: path, max_size: TAIL_BYTES, from_end: true).scrub('?')
-      lines = text.lines
-      lines.shift if text.bytesize >= TAIL_BYTES && lines.size > 1
-      lines.last(TAIL_LINES).join
+      raw = Handlers::Files.read(path: path, max_size: TAIL_BYTES + 1, from_end: true)
+      lines = raw.b.lines
+      lines.shift if raw.bytesize > TAIL_BYTES
+      lines.last(TAIL_LINES).join.force_encoding(Encoding::UTF_8).scrub('?')
     end
 
     def value(raw)
@@ -157,7 +159,7 @@ module Handlers
 
     # Options given to sbatch on its command line override the script's.
     def slurm_files(info, native, details)
-      given = given_options(native)
+      given = submission(native)[:options]
       named = details[:script] ? directives(details[:script]) : {}
       array = value(native[:array_task_id])
       output, output_source = chosen(:output, given, named) || [array ? 'slurm-%A_%a.out' : 'slurm-%j.out', nil]
@@ -177,10 +179,51 @@ module Handlers
       [named[key], 'job script'] if named[key]
     end
 
-    # The words of the sbatch command that submitted a job, which accounting
-    # keeps, without the program and without what --wrap runs.
-    def submitted_words(native)
-      line = value(native[:submit_line])
+    # sbatch options that take no value as a separate word: flags, and those
+    # whose value is optional and so can only be given with "=". Every other
+    # option takes the next word as its value unless it has one attached.
+    FLAG_SHORT = ['-h', '-H', '-I', '-k', '-O', '-Q', '-s', '-v', '-V', '-W'].freeze
+    FLAG_LONG = [
+      '--contiguous', '--exclusive', '--get-user-env', '--help', '--hold', '--ignore-pbs', '--immediate',
+      '--no-kill', '--no-requeue', '--overcommit', '--oversubscribe', '--parsable', '--propagate', '--quiet',
+      '--reboot', '--requeue', '--spread-job', '--test-only', '--usage', '--use-min-nodes', '--verbose',
+      '--version', '--wait'
+    ].freeze
+
+    # What the sbatch command that submitted a job says, which accounting
+    # keeps: the options before the script, read as sbatch reads them, and
+    # the script it was given, if any. Words after the script are the
+    # script's own arguments, and what --wrap runs is the job's command, so
+    # neither is read as an option. A job whose script came on standard
+    # input, as the Dashboard sends it, has no script here.
+    def submission(native)
+      words = submit_words(value(native[:submit_line]))
+      options = {}
+      script = nil
+      index = 0
+      while index < words.size
+        word = words[index]
+        break if word.start_with?('--wrap')
+
+        unless word.start_with?('-') && word != '-'
+          script = word
+          break
+        end
+        index += option(word, takes_value?(word) ? words[index + 1] : nil, options)
+      end
+      { options: options, script: script }
+    end
+
+    # Records an --output or --error option; the number of words it used.
+    def option(word, following, options)
+      FLAGS.each do |key, (long, short)|
+        given = flag_value(word, following, long, short)
+        options[key] = given if given
+      end
+      following ? 2 : 1
+    end
+
+    def submit_words(line)
       return [] unless line
 
       words = begin
@@ -188,26 +231,27 @@ module Handlers
       rescue ArgumentError
         line.split
       end
-      words.drop(1).take_while { |word| !word.start_with?('--wrap') }
+      words.drop(1)
     end
 
-    def given_options(native)
-      found = {}
-      options_in(submitted_words(native), found)
-      found
+    def takes_value?(word)
+      return false if word.include?('=') || FLAG_LONG.include?(word) || FLAG_SHORT.include?(word)
+
+      word.start_with?('--') || word.length == 2
     end
 
-    # The script a job was submitted from, when sbatch was given a file: the
-    # first word of its command that isn't an option and names a file in the
-    # job's working directory. A job whose script came on standard input,
-    # as the Dashboard sends it, has none.
+    # The script a job was submitted from, as a full path. sbatch finds a
+    # relative script from the directory it was run in, which is the job's
+    # working directory unless the command moved it with -D or --chdir;
+    # then the directory sbatch ran in is unknown and so is the script.
     def submitted_script(native)
-      work_dir = value(native[:work_dir])
-      return nil unless work_dir
+      found = submission(native)
+      script = found[:script]
+      return script if script.nil? || script.start_with?('/')
 
-      submitted_words(native).reject { |word| word.start_with?('-') }
-                             .map { |word| absolute(word, work_dir) }
-                             .find { |path| File.file?(path) }
+      work_dir = value(native[:work_dir])
+      moved = submit_words(value(native[:submit_line])).any? { |word| word.match?(/\A(-D|--chdir)/) }
+      work_dir && !moved ? File.join(work_dir, script) : nil
     end
 
     # The --output and --error a batch script names. sbatch reads #SBATCH
@@ -236,10 +280,6 @@ module Handlers
       rescue ArgumentError
         rest.split
       end
-      options_in(words, found)
-    end
-
-    def options_in(words, found)
       words.each_with_index do |word, i|
         FLAGS.each do |key, (long, short)|
           given = flag_value(word, words[i + 1], long, short)
