@@ -7,16 +7,41 @@ module SacctFixtures
   DIR = File.expand_path('../fixtures/sacct', __dir__)
   JOB_COLUMNS = ['JobID', 'State', 'ReqMem', 'ReqCPUS', 'AllocCPUS', 'NNodes', 'Elapsed', 'Timelimit', 'ReqTRES',
                  'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'SubmitLine'].freeze
+  STEP_COLUMNS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU'].freeze
+  RECENT_COLUMNS = ['JobID', 'Submit'].freeze
+  UNIT_SEPARATOR = "\x1F"
 
   # Rows of demo_hpc_jobs.txt keyed by JobID, each a Hash of column name to value.
   def sacct_job_rows
-    File.readlines(File.join(DIR, 'demo_hpc_jobs.txt'), chomp: true).to_h do |line|
-      row = JOB_COLUMNS.zip(line.split('|', -1)).to_h
-      [row['JobID'], row]
-    end
+    fixture_rows('demo_hpc_jobs.txt', JOB_COLUMNS).to_h { |row| [row['JobID'], row] }
+  end
+
+  # Rows of demo_hpc_steps.txt in file order, job rows and step rows alike.
+  def sacct_step_rows
+    fixture_rows('demo_hpc_steps.txt', STEP_COLUMNS)
+  end
+
+  # Rows of demo_hpc_recent_ids.txt in file order.
+  def sacct_recent_rows
+    fixture_rows('demo_hpc_recent_ids.txt', RECENT_COLUMNS)
   end
 
   def fixture_admin_comment(id)
     sacct_job_rows.fetch(id)['AdminComment']
+  end
+
+  # A capture as ood-api's own sacct call prints it: unit separators, not `|`.
+  # Only the first columns - 1 bars on a line are delimiters; a SubmitLine
+  # may hold bars of its own.
+  def sacct_output(name, columns, ids: nil)
+    lines = File.readlines(File.join(DIR, name), chomp: true)
+    lines = lines.select { |line| ids.include?(line.split(/[|.]/, 2).first) } if ids
+    lines.map { |line| "#{line.split('|', columns.size).join(UNIT_SEPARATOR)}\n" }.join
+  end
+
+  def fixture_rows(name, columns)
+    File.readlines(File.join(DIR, name), chomp: true).map do |line|
+      columns.zip(line.split('|', columns.size)).to_h
+    end
   end
 end

@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'pathname'
+require 'set'
 require 'ood_core'
 require_relative 'errors'
 require_relative 'clusters'
@@ -238,6 +239,32 @@ module Handlers
     rescue AdapterError => e
       raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
 
+      nil
+    end
+
+    # Usage of finished jobs, keyed by job id, for the jobs accounting knows;
+    # a job still pending or running has used nothing to judge yet. Ids in
+    # `interactive_ids` are the Dashboard's sessions on this cluster. A job's
+    # script is read, through the same checks as read_file, for #SBATCH
+    # memory lines; one that can't be read leaves its submit line alone to
+    # say how memory was asked for. JobUsage (job_usage.rb) loads this file,
+    # so callers require that one.
+    def self.usage_for(cluster, job_ids, interactive_ids: Set.new)
+      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids)
+      rows[:jobs].each_with_object({}) do |(id, row), usage|
+        next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
+
+        usage[id] = JobUsage.of(row, rows[:steps].fetch(id, []), interactive: interactive_ids.include?(id),
+                                                                 script_text: script_text(row['SubmitLine']))
+      end
+    end
+
+    def self.script_text(submit_line)
+      return nil if submit_line.to_s.strip.empty?
+
+      path = JobDetails.submitted_script({ submit_line: submit_line })
+      path && Files.read(path: path, max_size: JobDetails::SCRIPT_LIMIT)
+    rescue StandardError
       nil
     end
 

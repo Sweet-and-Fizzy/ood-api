@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+require_relative 'jobstats'
+require_relative 'job_details'
+require_relative 'jobs'
+require_relative 'slurm_command'
+
+module Handlers
+  # What a finished job used against what it asked for, from the Jobstats
+  # summary in its AdminComment when there is one, otherwise from Slurm
+  # accounting. A value that wasn't recorded is nil, never 0, so nothing
+  # downstream reads a missing figure as an idle job.
+  #
+  # `partition` is the Slurm partition; Enumerable#partition, which it
+  # hides, means nothing for one job's figures.
+  JobUsage = Struct.new(
+    :id, :owner, :name, :source, :state, :step_states, :completed, :run_seconds, :limit_seconds,
+    :cores_asked, :cores_allocated, :cpu_seconds, :cpu_percent, :nodes, :idle_nodes,
+    :memory_requested, :memory_per_node, :memory_peak, :memory_peak_step_state, :memory_trusted,
+    :memory_note, :memory_directive, :gpus, :gpu_percent, :gpu_idle_count, :billing, :partition, # rubocop:disable Lint/StructNewOverride
+    :interactive,
+    keyword_init: true
+  )
+
+  # Reading sacct and Jobstats rows into a JobUsage. Rows are Hashes keyed by
+  # sacct field name, as SlurmCommand.usage_rows gives them.
+  class JobUsage
+    # Elapsed and Timelimit are [DD-]HH:MM:SS; TotalCPU is [DD-][HH:]MM:SS[.mmm].
+    DURATION = /\A(?:(?<days>\d+)-)?(?:(?<hours>\d+):)?(?<minutes>\d+):(?<seconds>\d+(?:\.\d+)?)\z/
+    # ReqMem before 21.08 ends in c or n for a request per CPU or per node;
+    # from 21.08 on it is the job's total.
+    REQUESTED = /\A(?<size>\d+(?:\.\d+)?[KMGTP]?)(?<per>[cn]?)\z/i
+    # AllocTRES lists both gres/gpu=N and each typed gres/gpu:TYPE=N, so only
+    # the untyped figure is counted.
+    GPUS = %r{(?:\A|,)gres/gpu=(\d+)(?:,|\z)}
+    BILLING = /(?:\A|,)billing=(\d+)(?:,|\z)/
+    MEMORY_FLAG = /\A--mem(?<per_cpu>-per-cpu)?(?:=|\z)/
+    INTERACTIVE_PREFIX = 'ondemand/'
+
+    class << self
+      # @param job_row [Hash] the job's row, with TotalCPU from its own row in the steps call
+      # @param step_rows [Array<Hash>] rows whose JobID has a step part
+      # @param interactive [Boolean] the Dashboard holds a session for this job
+      # @param script_text [String, nil] the batch script, for its #SBATCH lines
+      def of(job_row, step_rows, interactive: false, script_text: nil)
+        summary = Jobstats.decode(job_row['AdminComment'])
+        # A summary with no nodes measured nothing; accounting says more.
+        summary = nil if summary && summary[:nodes].empty?
+        fields = common(job_row, step_rows, interactive, script_text)
+        fields.merge!(summary ? from_jobstats(summary) : from_sacct(job_row, step_rows, fields[:nodes]))
+        fields[:gpus] = summary[:gpus] if summary && summary[:gpus]
+        fields[:memory_per_node] = per_node(fields[:memory_requested], fields[:nodes])
+        fields[:cpu_percent] = cpu_percent(fields[:cpu_seconds], fields[:cores_asked], fields[:run_seconds])
+        new(**fields)
+      end
+
+      def common(row, steps, interactive, script_text)
+        state = upper(row['State'])
+        {
+          id: row['JobID'], owner: row['User'], name: row['JobName'], state: state,
+          completed: state.start_with?('COMPLETED'),
+          limit_seconds: duration(row['Timelimit'])&.round, cores_asked: count(row['ReqCPUS']),
+          cores_allocated: count(row['AllocCPUS']), nodes: count(row['NNodes']),
+          memory_directive: memory_directive(row['SubmitLine'], script_text), partition: row['Partition'],
+          interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX)
+        }.merge(tres(row), step_figures(steps))
+      end
+
+      def step_figures(steps)
+        { step_states:            steps.map { |step| upper(step['State']) },
+          memory_peak_step_state: peak_step(steps)&.then { |step| upper(step['State']) } }
+      end
+
+      def tres(row)
+        { gpus: row['AllocTRES'].to_s[GPUS, 1].to_i, billing: row['ReqTRES'].to_s[BILLING, 1]&.to_i }
+      end
+
+      # Jobstats measures each node, so its memory figures are whole-job and
+      # trustworthy however many tasks ran.
+      def from_jobstats(summary)
+        nodes = summary[:nodes].values
+        {
+          source: 'Jobstats', run_seconds: summary[:run_seconds],
+          cpu_seconds: nodes.sum { |node| node[:cpu_seconds] },
+          idle_nodes: nodes.count { |node| node[:cpu_seconds].zero? },
+          memory_requested: positive(nodes.sum { |node| node[:memory_total] }),
+          memory_peak: positive(nodes.sum { |node| node[:memory_used] }),
+          memory_trusted: true, memory_note: nil
+        }.merge(gpu_figures(nodes.flat_map { |node| node[:gpu_utilization].values }))
+      end
+
+      # The mean over every GPU and how many sat at 0; nil for both when no
+      # GPU was measured.
+      def gpu_figures(utilization)
+        return { gpu_percent: nil, gpu_idle_count: nil } if utilization.empty?
+
+        { gpu_percent: utilization.sum / utilization.size, gpu_idle_count: utilization.count(&:zero?) }
+      end
+
+      def from_sacct(row, steps, nodes)
+        {
+          source: 'Slurm accounting', run_seconds: duration(row['Elapsed'])&.round,
+          cpu_seconds: duration(row['TotalCPU']), idle_nodes: nil,
+          memory_requested: requested(row, nodes), gpu_percent: nil, gpu_idle_count: nil
+        }.merge(sacct_memory(steps, nodes))
+      end
+
+      # A step's MaxRSS is the largest of its tasks, on one node. It stands
+      # for the job only on a single node with one task per step; a
+      # several-task step is estimated as that figure for every task, and on
+      # several nodes the figure is one task's.
+      def sacct_memory(steps, nodes)
+        measured = measured_steps(steps)
+        return { memory_peak: nil, memory_trusted: false, memory_note: nil } if measured.empty?
+
+        peak = measured.map(&:last).max
+        tasks = measured.map { |step, _| count(step['NTasks']) }
+        note = memory_note(nodes, tasks)
+        peak = [peak, *measured.zip(tasks).map { |(_, bytes), n| bytes * n }].max if note == 'estimate'
+        { memory_peak: peak, memory_trusted: note.nil?, memory_note: note }
+      end
+
+      # An unknown task count can't be multiplied out, so its figure is one
+      # task's, as on several nodes.
+      def memory_note(nodes, tasks)
+        return 'one task' if nodes != 1 || tasks.include?(nil)
+
+        'estimate' unless tasks.all?(1)
+      end
+
+      # Steps with a MaxRSS, as [row, bytes], leaving out extern, which
+      # holds the job's allocation open and runs none of its work.
+      def measured_steps(steps)
+        steps.filter_map do |step|
+          next if step['JobID'].to_s.end_with?('.extern')
+
+          bytes = positive(Jobs.memory_bytes(step['MaxRSS']))
+          [step, bytes] if bytes
+        end
+      end
+
+      def peak_step(steps)
+        measured_steps(steps).max_by(&:last)&.first
+      end
+
+      def requested(row, nodes)
+        match = REQUESTED.match(row['ReqMem'].to_s.strip)
+        bytes = match && positive(Jobs.memory_bytes(match[:size]))
+        return nil unless bytes
+
+        times = { '' => 1, 'c' => count(row['ReqCPUS']), 'n' => nodes }[match[:per].downcase]
+        times && (bytes * times)
+      end
+
+      # Command-line options override the script's, as in sbatch. What
+      # --wrap runs is the job's command, not sbatch's options. A script is
+      # the user's own text, so nothing in it stops the rest being read.
+      def memory_directive(submit_line, script_text)
+        given = JobDetails.command_line(submit_line.to_s.strip.empty? ? nil : submit_line)[:options].map(&:first)
+        script = script_text ? JobDetails.sbatch_lines(script_text).flatten : []
+        flag = given.grep(MEMORY_FLAG).last || script.grep(MEMORY_FLAG).last
+        flag && MEMORY_FLAG.match(flag)[:per_cpu] ? 'mem-per-cpu' : 'mem'
+      rescue StandardError
+        'mem'
+      end
+
+      def per_node(total, nodes)
+        total && nodes&.positive? ? total / nodes : nil
+      end
+
+      def cpu_percent(cpu_seconds, cores, run_seconds)
+        return nil unless [cpu_seconds, cores, run_seconds].all? { |value| value&.positive? }
+
+        cpu_seconds.to_f / (cores * run_seconds) * 100
+      end
+
+      # Seconds as a Float, or nil for a limit Slurm leaves open (UNLIMITED,
+      # Partition_Limit) or a field it didn't fill.
+      def duration(text)
+        match = DURATION.match(text.to_s.strip)
+        return nil unless match
+
+        (((match[:days].to_i * 24) + match[:hours].to_i) * 3600) + (match[:minutes].to_i * 60) + match[:seconds].to_f
+      end
+
+      def count(text)
+        Integer(text.to_s.strip, 10, exception: false)
+      end
+
+      def positive(number)
+        number&.positive? ? number : nil
+      end
+
+      def upper(text)
+        text.to_s.strip.upcase
+      end
+    end
+  end
+end

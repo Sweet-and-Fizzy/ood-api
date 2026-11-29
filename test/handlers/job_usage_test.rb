@@ -1,0 +1,279 @@
+# frozen_string_literal: true
+
+require_relative '../test_helper'
+require_relative '../support/sacct_fixtures'
+require_relative '../../app/handlers/job_usage'
+
+class HandlersJobUsageTest < Minitest::Test
+  include SacctFixtures
+
+  SEP = Handlers::SlurmCommand::SEPARATOR
+
+  def setup
+    @adapter = Object.new
+    @cluster = Struct.new(:job_adapter).new(@adapter)
+  end
+
+  # Usage for a demo job, through usage_for with sacct answering from the
+  # captured output.
+  def demo_usage(id)
+    stub_sacct(jobs:  sacct_output('demo_hpc_jobs.txt', JOB_COLUMNS, ids: [id]),
+               steps: sacct_output('demo_hpc_steps.txt', STEP_COLUMNS, ids: [id]))
+    Handlers::Jobs.usage_for(@cluster, [id]).fetch(id)
+  end
+
+  # Answers the jobs call (with or without SubmitLine) and the steps call.
+  def stub_sacct(jobs:, steps:, jobs_without_submit_line: nil)
+    Handlers::SlurmCommand.stubs(:run).with { |_adapter, command| command == 'sacct' }.returns(nil)
+    Handlers::SlurmCommand.stubs(:run).with { |_a, _c, *args| jobs_call?(args, submit_line: true) }.returns(jobs)
+    Handlers::SlurmCommand.stubs(:run).with { |_a, _c, *args| jobs_call?(args, submit_line: false) }
+                          .returns(jobs_without_submit_line)
+    Handlers::SlurmCommand.stubs(:run).with { |_a, _c, *args| !args.include?('-X') }.returns(steps)
+  end
+
+  def jobs_call?(args, submit_line:)
+    args.include?('-X') && args.last.include?('SubmitLine') == submit_line
+  end
+
+  def job_row(**fields)
+    {
+      'JobID' => '7', 'State' => 'COMPLETED', 'ReqMem' => '4G', 'ReqCPUS' => '4', 'AllocCPUS' => '4',
+      'NNodes' => '1', 'Elapsed' => '01:00:00', 'Timelimit' => '02:00:00',
+      'ReqTRES' => 'billing=4,cpu=4,mem=4G,node=1', 'AllocTRES' => 'billing=4,cpu=4,mem=4G,node=1',
+      'Partition' => 'cpu', 'User' => 'jesse', 'JobName' => 'fit-curves', 'AdminComment' => '',
+      'SubmitLine' => 'sbatch run.sh', 'TotalCPU' => '02:00:00'
+    }.merge(fields.transform_keys(&:to_s))
+  end
+
+  def step(id, ntasks, maxrss, state: 'COMPLETED')
+    { 'JobID' => id, 'State' => state, 'NTasks' => ntasks.to_s, 'MaxRSS' => maxrss.to_s, 'TotalCPU' => '00:01:00' }
+  end
+
+  def line(*values)
+    "#{values.join(SEP)}\n"
+  end
+
+  def job_line(id, state: 'COMPLETED', name: 'run', submit_line: 'sbatch run.sh')
+    line(id, state, '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1,cpu=1,mem=1G,node=1',
+         'billing=1,cpu=1,mem=1G,node=1', 'cpu', 'jesse', name, '', submit_line)
+  end
+
+  def test_demo_oom_job_keeps_its_step_state_and_peak
+    usage = demo_usage('4300019')
+    assert_equal 'FAILED', usage.state
+    assert_includes usage.step_states, 'CANCELLED BY 0'
+    assert_equal 512_909_312, usage.memory_peak
+    assert_equal 256 * (1024**2), usage.memory_requested
+  end
+
+  def test_demo_align_reads_from_jobstats
+    usage = demo_usage('4300073')
+    assert_equal 'Jobstats', usage.source
+    assert usage.memory_trusted
+    assert_in_delta 100.0, usage.cpu_percent, 1.0
+    assert_equal 'mem', usage.memory_directive
+  end
+
+  def test_demo_train_model_counts_one_gpu_measured_idle
+    usage = demo_usage('4300072')
+    assert_equal [1, 0.0, 1], [usage.gpus, usage.gpu_percent, usage.gpu_idle_count]
+  end
+
+  def test_memory_is_untrusted_when_any_step_ran_several_tasks
+    usage = Handlers::JobUsage.of(job_row(ReqMem: '4G', NNodes: '1'),
+                                  [step('7.batch', 1, 300 * (1024**2)), step('7.0', 8, 200 * (1024**2))])
+    refute usage.memory_trusted
+    assert_equal 'estimate', usage.memory_note
+    assert_equal 1600 * (1024**2), usage.memory_peak
+  end
+
+  def test_extern_step_is_ignored_for_trust
+    usage = Handlers::JobUsage.of(job_row(NNodes: '1'),
+                                  [step('7.extern', 1, 1000), step('7.batch', 1, 300 * (1024**2))])
+    assert usage.memory_trusted
+  end
+
+  def test_request_per_cpu_is_multiplied_out
+    assert_equal 8 * 2000 * (1024**2),
+                 Handlers::JobUsage.of(job_row(ReqMem: '2000Mc', ReqCPUS: '8'), []).memory_requested
+  end
+
+  def test_cores_asked_is_reqcpus_when_allocation_is_larger
+    usage = Handlers::JobUsage.of(job_row(ReqCPUS: '1', AllocCPUS: '2', TotalCPU: '01:00:00',
+                                          Elapsed: '01:00:00'), [])
+    assert_equal [1, 2], [usage.cores_asked, usage.cores_allocated]
+    assert_in_delta 100.0, usage.cpu_percent
+  end
+
+  def test_gpus_count_untyped_gres_once
+    usage = Handlers::JobUsage.of(job_row(AllocTRES: 'billing=4,cpu=1,gres/gpu=1,gres/gpu:a100=1,mem=512M,node=1'),
+                                  [])
+    assert_equal 1, usage.gpus
+    assert_equal 4, usage.billing
+  end
+
+  def test_mem_per_cpu_directive_from_submit_line_or_script
+    assert_equal 'mem-per-cpu',
+                 Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch --mem-per-cpu=2G run.sh'), []).memory_directive
+    assert_equal 'mem-per-cpu',
+                 Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch run.sh'), [],
+                                       script_text: "#!/bin/bash\n#SBATCH --mem-per-cpu=2G\n").memory_directive
+  end
+
+  def test_missing_values_are_nil_not_zero
+    usage = Handlers::JobUsage.of(job_row(TotalCPU: '', Elapsed: '00:00:00', ReqMem: ''), [])
+    assert_nil usage.cpu_percent
+    assert_nil usage.memory_peak
+    assert_nil usage.gpu_percent
+    assert_nil usage.memory_requested
+  end
+
+  def test_array_ranges_are_not_sent_to_sacct
+    Handlers::SlurmCommand.expects(:run).with { |_a, _c, *args| args[0] == '-j' && args[1] == '123_4' }
+                          .at_least_once.returns(nil)
+    Handlers::SlurmCommand.expects(:run).with { |_a, _c, *args| args[1].to_s.include?('[') }.never
+    assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['123_4', '123_[5-100]']))
+  end
+
+  def test_array_task_steps_attach_to_their_task
+    jobs = job_line('123_4') + job_line('123_5')
+    steps = line('123_4', 'COMPLETED', '', '', '00:01:00') + line('123_4.batch', 'COMPLETED', '1', '1000', '00:01:00') +
+            line('123_5', 'COMPLETED', '', '', '00:02:00') + line('123_5.batch', 'COMPLETED', '1', '2000', '00:02:00')
+    stub_sacct(jobs: jobs, steps: steps)
+    usage = Handlers::Jobs.usage_for(@cluster, ['123_4', '123_5'])
+    assert_equal [1000, 2000], [usage['123_4'].memory_peak, usage['123_5'].memory_peak]
+    assert_equal [60.0, 120.0], [usage['123_4'].cpu_seconds, usage['123_5'].cpu_seconds]
+  end
+
+  def test_usage_rows_falls_back_without_submit_line
+    old = line('9', 'COMPLETED', '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1', 'billing=1', 'cpu',
+               'jesse', 'run', '')
+    stub_sacct(jobs: '', jobs_without_submit_line: old, steps: line('9.batch', 'COMPLETED', '1', '1000', '00:01:00'))
+    usage = Handlers::Jobs.usage_for(@cluster, ['9']).fetch('9')
+    assert_equal 'mem', usage.memory_directive
+    assert_equal 1000, usage.memory_peak
+  end
+
+  def test_failing_sacct_gives_no_usage_and_no_error
+    Handlers::SlurmCommand.stubs(:run).returns(nil)
+    assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['1', '2']))
+    assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['1']))
+  end
+
+  def test_pending_and_running_rows_are_skipped
+    stub_sacct(jobs: job_line('1', state: 'PENDING') + job_line('2', state: 'RUNNING') + job_line('3'), steps: '')
+    assert_equal ['3'], Handlers::Jobs.usage_for(@cluster, ['1', '2', '3']).keys
+  end
+
+  def test_interactive_by_name_or_session_id
+    assert Handlers::JobUsage.of(job_row(JobName: 'ondemand/sys/dashboard/sys/jupyter'), []).interactive
+    refute Handlers::JobUsage.of(job_row, []).interactive
+    stub_sacct(jobs: job_line('5'), steps: '')
+    assert Handlers::Jobs.usage_for(@cluster, ['5'], interactive_ids: Set['5']).fetch('5').interactive
+  end
+
+  def test_ids_go_to_sacct_in_batches_of_two_hundred
+    ids = (1..450).map(&:to_s)
+    sizes = []
+    Handlers::SlurmCommand.stubs(:run).with do |_a, _c, *args|
+      sizes << args[1].split(',').size if args.include?('-X')
+      true
+    end.returns(nil)
+    Handlers::SlurmCommand.usage_rows(@adapter, ids)
+    # Each batch is asked with SubmitLine, then again without it when that gave nothing.
+    assert_equal [200, 200, 200, 200, 50, 50], sizes
+  end
+
+  def test_duplicate_job_rows_from_a_requeue_keep_the_last
+    stub_sacct(jobs: job_line('8', state: 'NODE_FAIL') + job_line('8', state: 'COMPLETED'), steps: '')
+    assert_equal 'COMPLETED', Handlers::Jobs.usage_for(@cluster, ['8']).fetch('8').state
+  end
+
+  def test_multi_node_memory_is_one_tasks_peak
+    usage = Handlers::JobUsage.of(job_row(NNodes: '2', ReqMem: '8G'), [step('7.batch', 1, 300 * (1024**2))])
+    refute usage.memory_trusted
+    assert_equal 'one task', usage.memory_note
+    assert_equal 300 * (1024**2), usage.memory_peak
+    assert_equal 4 * (1024**3), usage.memory_per_node
+  end
+
+  def test_request_per_node_is_multiplied_out
+    assert_equal 2 * (1024**3), Handlers::JobUsage.of(job_row(ReqMem: '1024Mn', NNodes: '2'), []).memory_requested
+  end
+
+  def test_older_maxrss_with_a_suffix_is_read
+    usage = Handlers::JobUsage.of(job_row, [step('7.batch', 1, '2048K', state: 'OUT_OF_MEMORY')])
+    assert_equal 2 * (1024**2), usage.memory_peak
+    assert_equal 'OUT_OF_MEMORY', usage.memory_peak_step_state
+  end
+
+  def test_time_limits_and_cpu_time_formats
+    usage = Handlers::JobUsage.of(job_row(Timelimit: '1-00:00:00', TotalCPU: '1-01:02:03.500'), [])
+    assert_equal 86_400, usage.limit_seconds
+    assert_in_delta 90_123.5, usage.cpu_seconds
+    assert_nil Handlers::JobUsage.of(job_row(Timelimit: 'UNLIMITED'), []).limit_seconds
+    assert_nil Handlers::JobUsage.of(job_row(Timelimit: 'Partition_Limit'), []).limit_seconds
+  end
+
+  def test_completed_and_state_case
+    usage = Handlers::JobUsage.of(job_row(State: 'CANCELLED by 12'), [])
+    assert_equal 'CANCELLED BY 12', usage.state
+    refute usage.completed
+    assert Handlers::JobUsage.of(job_row, []).completed
+  end
+
+  def test_submit_line_mem_overrides_script_mem_per_cpu
+    usage = Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch --mem=4G run.sh'), [],
+                                  script_text: "#!/bin/bash\n#SBATCH --mem-per-cpu=2G\n")
+    assert_equal 'mem', usage.memory_directive
+  end
+
+  def test_wrapped_command_is_not_read_for_directives
+    usage = Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch --wrap "srun --mem-per-cpu=1G x"'), [])
+    assert_equal 'mem', usage.memory_directive
+  end
+
+  def test_a_summary_without_nodes_falls_back_to_sacct
+    empty = "JS1:#{Base64.strict_encode64(Zlib.gzip(JSON.generate(nodes: {}, total_time: 10)))}"
+    usage = Handlers::JobUsage.of(job_row(AdminComment: empty), [step('7.batch', 1, 1000)])
+    assert_equal 'Slurm accounting', usage.source
+    assert_nil usage.idle_nodes
+  end
+
+  def test_jobstats_counts_idle_nodes_and_sums_memory
+    nodes = {
+      'n1' => { cpus: 2, total_time: 100.0, total_memory: 1000, used_memory: 400 },
+      'n2' => { cpus: 2, total_time: 0, total_memory: 1000, used_memory: 100 }
+    }
+    comment = "JS1:#{Base64.strict_encode64(Zlib.gzip(JSON.generate(nodes: nodes, total_time: 50, gpus: 0)))}"
+    usage = Handlers::JobUsage.of(job_row(AdminComment: comment, NNodes: '2'), [])
+    assert_equal [1, 2000, 500, 50, 100.0], [usage.idle_nodes, usage.memory_requested, usage.memory_peak,
+                                             usage.run_seconds, usage.cpu_seconds]
+    assert_nil usage.gpu_percent
+  end
+
+  def test_usage_for_reads_an_absolute_script_for_directives
+    stub_sacct(jobs: job_line('6', submit_line: 'sbatch /home/jesse/run.sh'), steps: '')
+    Handlers::Files.expects(:read).with(path: '/home/jesse/run.sh', max_size: Handlers::JobDetails::SCRIPT_LIMIT)
+                   .returns("#!/bin/bash\n#SBATCH --mem-per-cpu=1G\n")
+    assert_equal 'mem-per-cpu', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+  end
+
+  def test_usage_for_survives_an_unreadable_script
+    stub_sacct(jobs: job_line('6', submit_line: 'sbatch /home/jesse/run.sh'), steps: '')
+    Handlers::Files.stubs(:read).raises(Handlers::NotFoundError, 'File not found')
+    assert_equal 'mem', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+  end
+
+  def test_node_memory_is_the_smallest_node
+    Handlers::SlurmCommand.expects(:run).with(@adapter, 'sinfo', '-h', '-p', 'cpu', '-o', '%m')
+                          .returns("192000\n64000+\n")
+    assert_equal 64_000, Handlers::SlurmCommand.node_memory_mb(@adapter, 'cpu')
+  end
+
+  def test_node_memory_is_nil_when_unknown
+    Handlers::SlurmCommand.stubs(:run).returns(nil)
+    assert_nil Handlers::SlurmCommand.node_memory_mb(@adapter, 'cpu')
+    assert_nil Handlers::SlurmCommand.node_memory_mb(@adapter, 'bad name;')
+  end
+end
