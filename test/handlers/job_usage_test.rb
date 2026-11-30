@@ -85,8 +85,37 @@ class HandlersJobUsageTest < Minitest::Test
                                   [step('7.batch', 1, 300 * (1024**2)), step('7.0', 8, 200 * (1024**2))])
     refute usage.memory_trusted
     assert_equal 'estimate', usage.memory_note
-    assert_equal 1600 * (1024**2), usage.memory_peak
+    assert_equal 1900 * (1024**2), usage.memory_peak
     assert_nil usage.memory_peak_node
+  end
+
+  def concurrent_farm_steps
+    gib = 1024**3
+    [step('7.batch', 1, 20 * gib), step('7.extern', 1, 1000)] + (0..3).map { |i| step("7.#{i}", 1, 10 * gib) }
+  end
+
+  def test_concurrent_single_task_steps_are_summed_and_capped_at_the_request
+    usage = Handlers::JobUsage.of(job_row(ReqMem: '48G', SubmitLine: 'sbatch --mem=48G farm.sh'), concurrent_farm_steps)
+    assert usage.memory_trusted
+    assert_equal 48 * (1024**3), usage.memory_peak
+    assert_equal 48 * (1024**3), usage.memory_peak_node
+    rules = OodApi::EfficiencySettings::Rules.new(*OodApi::EfficiencySettings::DEFAULTS.values, Set.new, Set.new)
+    findings = Handlers::Findings.for(usage, rules: rules)
+    refute_includes findings.map(&:rule), 'memory_unused'
+  end
+
+  def test_concurrent_steps_below_the_request_give_the_sum
+    gib = 1024**3
+    usage = Handlers::JobUsage.of(job_row(ReqMem: '96G'), concurrent_farm_steps)
+    assert usage.memory_trusted
+    assert_equal 60 * gib, usage.memory_peak_node
+  end
+
+  def test_estimate_sums_across_steps
+    steps = [step('7.batch', 1, 300 * (1024**2)), step('7.0', 4, 100 * (1024**2)), step('7.1', 2, 50 * (1024**2))]
+    usage = Handlers::JobUsage.of(job_row(ReqMem: '4G'), steps)
+    assert_equal 'estimate', usage.memory_note
+    assert_equal 800 * (1024**2), usage.memory_peak
   end
 
   def test_one_node_trusted_peak_is_the_node_peak

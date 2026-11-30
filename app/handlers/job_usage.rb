@@ -118,24 +118,38 @@ module Handlers
           source: 'Slurm accounting', run_seconds: duration(row['Elapsed'])&.round,
           cpu_seconds: duration(row['TotalCPU']), idle_nodes: nil,
           memory_requested: requested(row, nodes), gpu_percent: nil, gpu_idle_count: nil
-        }.merge(sacct_memory(steps, nodes))
+        }.merge(sacct_memory(steps, nodes, row))
       end
 
-      # A step's MaxRSS is the largest of its tasks, on one node. It stands
-      # for the job only on a single node with one task per step; a
-      # several-task step is estimated as that figure for every task, and on
-      # several nodes the figure is one task's.
-      def sacct_memory(steps, nodes)
+      # A step's MaxRSS is the largest of its tasks, on one node. Every step
+      # of a job shares its allocation and the batch step lives as long as
+      # the job, so the fields fetched can't show the steps ran one after
+      # another. On a single node with one task per step the job's peak is
+      # therefore the sum over the steps, an upper bound on the real peak,
+      # capped at the request, for a job that completed, because the job's
+      # memory limit holds all its steps (a failed job's figures above the
+      # request are the evidence of its failure). A several-task step is estimated as that figure for every
+      # task, summed over steps; on several nodes the figure is one task's.
+      def sacct_memory(steps, nodes, row)
         measured = measured_steps(steps)
         return { memory_peak: nil, memory_peak_node: nil, memory_trusted: false, memory_note: nil } if measured.empty?
 
-        peak = measured.map(&:last).max
         tasks = measured.map { |step, _| count(step['NTasks']) }
         note = memory_note(nodes, tasks)
-        peak = [peak, *measured.zip(tasks).map { |(_, bytes), n| bytes * n }].max if note == 'estimate'
+        cap = requested(row, nodes) if upper(row['State']).start_with?('COMPLETED')
+        peak = sacct_peak(measured, tasks, note, cap)
         # One task's peak is a figure from one node; an estimate is not.
         { memory_peak: peak, memory_peak_node: (peak unless note == 'estimate'), memory_trusted: note.nil?,
           memory_note: note }
+      end
+
+      def sacct_peak(measured, tasks, note, requested)
+        bytes = measured.map(&:last)
+        return bytes.max if note == 'one task'
+        return measured.zip(tasks).sum { |(_, step_bytes), n| step_bytes * n } if note == 'estimate'
+
+        total = bytes.sum
+        requested ? [total, requested].min : total
       end
 
       # An unknown task count can't be multiplied out, so its figure is one

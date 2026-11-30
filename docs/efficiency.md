@@ -106,12 +106,13 @@ summary is missing or doesn't parse, it uses Slurm accounting (`sacct`). Every
 finding says which one: "Jobstats" or "Slurm accounting".
 
 Jobstats measures each node, so its memory and GPU figures are for the whole
-job. Accounting is coarser. Its memory figure is the largest one task used on
-one node, and it counts as the job's own figure only for a single-node job in
-which every step that has a figure ran one task. Otherwise the finding labels
+job. Accounting is coarser. Its memory figure is per step, and steps of one
+job can run at the same time, so for a single-node job in which every step that
+has a figure ran one task the job's peak is taken as the sum over those steps
+(an upper bound, capped at the request for a job that completed). Otherwise the finding labels
 it "one task's peak" (a multi-node job, where the figure is one task on one
 node) or "an estimate" (a step of several tasks, where the figure is multiplied
-out), and the number is never used to suggest asking for less. Accounting
+out and summed over steps), and the number is never used to suggest asking for less. Accounting
 doesn't measure GPUs at all, so a GPU finding needs Jobstats. A value Slurm
 didn't record is shown as "not recorded", never as 0.
 
