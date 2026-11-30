@@ -46,6 +46,39 @@ class SiteConfigTest < Minitest::Test
     ENV.delete('OOD_DATAROOT')
   end
 
+  # The Dashboard's dotenv fills in ${VAR} and $VAR from its environment,
+  # so the data root a site writes with ${HOME} is where the Dashboard
+  # keeps its data.
+  def test_the_dashboards_data_root_expands_variables_as_dotenv_does
+    ENV['OOD_TEST_PART'] = 'part'
+    {
+      "OOD_DATAROOT=\"${HOME}/od\"\n"              => "#{ENV.fetch('HOME')}/od",
+      "OOD_DATAROOT=$HOME/od-$OOD_TEST_PART\n"     => "#{ENV.fetch('HOME')}/od-part",
+      "BASE=/scratch\nOOD_DATAROOT=${BASE}/dash\n" => '/scratch/dash',
+      "OOD_DATAROOT='${HOME}/literal'\n"           => nil
+    }.each do |text, expected|
+      File.write(File.join(@dir, 'dashboard.env'), text)
+      OodApi::SiteConfig.reset!
+      expected ||= File.expand_path("~/#{ENV.fetch('OOD_PORTAL', 'ondemand')}/data/sys/dashboard")
+      assert_equal Pathname.new(expected), OodApi::SiteConfig.dashboard_data_root, text
+    end
+  ensure
+    ENV.delete('OOD_TEST_PART')
+  end
+
+  # A root that still names a variable after that is not one the Dashboard
+  # would agree on, so the default is used and the site is told once.
+  def test_a_data_root_left_with_a_variable_falls_back_to_the_default
+    File.write(File.join(@dir, 'dashboard.env'), "OOD_DATAROOT=${NO_SUCH_VAR_HERE}/dash\n")
+    OodApi::SiteConfig.reset!
+    OodApi::Log.expects(:line).with(regexp_matches(/op=site_config status=error.*OOD_DATAROOT/)).once
+
+    2.times do
+      assert_equal Pathname.new(File.expand_path("~/#{ENV.fetch('OOD_PORTAL', 'ondemand')}/data/sys/dashboard")),
+                   OodApi::SiteConfig.dashboard_data_root
+    end
+  end
+
   def test_no_allowlist_by_default
     assert_empty OodApi::SiteConfig.allowlist_paths
   end

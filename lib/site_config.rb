@@ -249,11 +249,27 @@ module OodApi
     # read.
     #
     # @return [Pathname]
+    #
+    # A root still holding `$` after the variables are filled in, such as one
+    # using a command or a variable this process doesn't have, is not one
+    # the Dashboard would agree on, so the default is used and logged once.
     def dashboard_data_root
       given = ['OOD_DATAROOT', 'RAILS_DATAROOT'].map { |name| dashboard_env[name] }
       root = given.map { |value| value.to_s.scrub.strip }.find { |value| !value.empty? }
+      root = nil if root && unexpanded_root?(root)
       root ||= "~/#{ENV.fetch('OOD_PORTAL', 'ondemand')}/data/sys/dashboard"
       Pathname.new(File.expand_path(root))
+    end
+
+    def unexpanded_root?(root)
+      return false unless root.include?('$')
+
+      unless @unexpanded_root_logged == root
+        @unexpanded_root_logged = root
+        OodApi::Log.line 'op=site_config status=error error="OOD_DATAROOT in the Dashboard env file names a ' \
+                         'variable this app cannot fill in; the default data root is used"'
+      end
+      true
     end
 
     # The directories the Project Manager offers shared projects from, read
@@ -379,15 +395,23 @@ module OodApi
 
       text.each_line.with_object({}) do |line, vars|
         match = line.match(/\A\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*\z/)
-        vars[match[1]] = env_value(match[2]) if match
+        vars[match[1]] = env_value(match[2], vars) if match
       end
     end
 
     # A quoted value is taken whole. An unquoted one ends at a comment, as
-    # in the dotenv files the Dashboard reads.
-    def env_value(raw)
+    # in the dotenv files the Dashboard reads. As there, `${VAR}` and `$VAR`
+    # are filled in from the lines above and then the environment, except in
+    # single quotes. One that names nothing is left as written.
+    def env_value(raw, vars = {})
       quoted = raw.match(/\A(['"])(.*)\1\s*(?:#.*)?\z/)
-      quoted ? quoted[2] : raw.sub(/\s+#.*\z/, '')
+      return quoted[2] if quoted && quoted[1] == "'"
+
+      value = quoted ? quoted[2] : raw.sub(/\s+#.*\z/, '')
+      value.gsub(/(?<!\\)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/) do |whole|
+        name = Regexp.last_match(1) || Regexp.last_match(2)
+        vars[name] || ENV.fetch(name, whole)
+      end
     end
 
     # The app's own settings: one plain YAML file. Nothing in it is
