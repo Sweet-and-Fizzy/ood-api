@@ -621,8 +621,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 The Files API provides access to files on the cluster. Access is restricted to the directories the site allows in the Open OnDemand file browser, or, when the site has set no allowlist, to the user's home directory and the system temp directories. Listing and reading are on by default; writing, creating and deleting are available only where the site has enabled `files_write`.
 
-**Denied paths.** Within those roots, a few locations are refused for both read
-and write, and return `403 forbidden`:
+**Denied paths.** Within those roots, a few locations are refused and return
+`403 forbidden`. Those in the first table are refused for both read and write:
 
 | Path | Why |
 |---|---|
@@ -640,14 +640,32 @@ and write, and return `403 forbidden`:
 | `~/bin`, `~/.bashrc.d`, `~/.config/environment.d`, `~/.config/fish` | On `PATH` or read at login |
 | `.k5login`, `.rhosts`, `.shosts` | Decide who may log in as the user |
 | `.xsession`, `.xinitrc`, `.xprofile`, `.zlogout`, `.logout`, `.Rprofile`, `.Renviron` | Run at session start or end, or by every R process |
-| `~/.vnc`, `~/.jupyter`, `~/.ipython/profile_default/startup` | Run when a desktop, notebook or IPython session starts |
+| `~/.vnc`, `~/.jupyter`, `~/.config/jupyter`, `~/.local/etc/jupyter` | Run when a desktop or notebook session starts; Jupyter's config can hold the server's password hash |
+| `~/.local/share/jupyter/runtime` | Running kernels' connection keys, which let their holder run code in the kernel |
 | `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`, `~/.gnupg`, `~/.config/gh`, `~/.config/rclone`, `.git-credentials`, `.pgpass`, `.my.cnf` | Credentials for other services |
-| Python `site-packages/*.pth`, `sitecustomize.py`, `usercustomize.py` under `~/.local/lib` | Run by every Python process the user starts |
+| `.npmrc`, `.pypirc`, `.vault-token`, the Hugging Face token (`~/.cache/huggingface/token`, `stored_tokens`, `~/.huggingface/token`), `~/.config/pip`, `~/.pip`, `~/.config/uv`, `.condarc` | Package index, Vault and model hub credentials; the package configs also name where later installs download code from |
+| `~/.ipython/profile_*/security`, `~/.local/share/jupyter/notebook_secret` | ipyparallel's connection keys, and the key that marks notebooks as trusted |
+| `remote.yaml` and `docker-config.json` in `~/.apptainer` and `~/.singularity`, their signing keys (`~/.apptainer/keys`, `~/.singularity/sypgp`), `~/.config/containers/auth.json` | Container registry and remote logins. The image caches beside them are not denied |
 | The inside of any `.git` directory or bare repository, anywhere | Hooks and config are code git runs later |
 
-Symlinks and hardlinks into these paths are refused too, and a recursive delete
-of a parent directory is refused if one of the home paths above lies beneath
-it. A git repository inside a deleted tree is removed with it. A symlink that
+Those in the second table run as code when a program starts. They can be listed
+and read, so an assistant can answer why a package will not import or a kernel
+will not start, but not written, created or deleted:
+
+| Path | Why |
+|---|---|
+| `~/.local/lib/python*/site-packages`, `~/.local/lib/pypy*/site-packages` | Comes ahead of the system's packages, so a module there replaces the real one, and its `.pth`, `usercustomize` and `sitecustomize` files run in every Python process |
+| `~/R/*-library` | R's user library, ahead of the site library in the same way |
+| `~/.ipython` | Every profile's config and startup files run when IPython or a kernel starts |
+| `~/.local/share/jupyter` | Kernel specs, whose command starts a kernel |
+| `~/.julia/config` | Run at every Julia start |
+
+Symlinks into any of these paths are refused too, and so are hardlinks to the
+paths in the first table and to the IPython, Jupyter kernel and Julia startup
+files in the second. A recursive delete of a parent directory is refused
+if one of the home paths above lies beneath it, so `~/.cache` cannot be
+removed whole while a Hugging Face token is in it, nor `~/.local` while it
+holds site-packages; their other subdirectories can be. A git repository inside a deleted tree is removed with it. A symlink that
 belongs to another user is not followed when it is the last part of the path. The user can
 still edit these files by other means; the restriction exists so that an agent
 acting on untrusted input cannot establish access that outlives the session.
@@ -1204,6 +1222,12 @@ from each fragment. A file larger than `OOD_API_MAX_CONTEXT_BYTES` (256 KB by
 default) is replaced with a short note rather than served, and a file that
 cannot be read — wrong permissions, a broken symlink — is skipped rather than
 failing the whole request.
+
+Every user's assistant reads these files as the site's policy, so in
+production the directory and each file must be owned by root and writable by
+neither its group nor everyone. A file that is not is replaced with a short
+note saying it was omitted, and a directory that is not is served as that
+note alone; each case is also logged with `op=read_context status=skipped`.
 
 ```
 GET /api/v1/context

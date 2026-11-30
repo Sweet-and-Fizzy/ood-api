@@ -185,7 +185,10 @@ log with the calling user, the parameters, and the outcome.
 a client fetches, as opposed to a *tool* it calls to act. It is **advisory**: a
 well-behaved client reads it before acting, but nothing enforces it. Use it to
 state site policy ("submit test jobs to the `debug` partition"), not as a
-security control.
+security control. Every user's assistant reads these files, so the directory
+and each file must be owned by root and writable by neither the group nor
+everyone; anything else is replaced with a note saying it was omitted, and
+logged.
 
 
 ## Security posture

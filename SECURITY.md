@@ -73,17 +73,32 @@ Within `$HOME`, a deny-list refuses:
 - anything inside a `.git` directory, and any file named `.git`, in every
   allowed location and not only under `$HOME`. Hooks and config there run
   with every git command;
-- startup files for Python (`usercustomize.py`), R (`.Rprofile`), Jupyter and
-  VNC, plus `~/.config/autostart` and `~/.config/systemd/user`;
+- Jupyter's config directories (`~/.jupyter`, `~/.config/jupyter`,
+  `~/.local/etc/jupyter`), running kernels' connection keys
+  (`~/.local/share/jupyter/runtime`), R's `.Rprofile` and `.Renviron`, and
+  VNC's startup files, plus `~/.config/autostart` and `~/.config/systemd/user`;
 - credential stores (`.netrc`, `.git-credentials`, `.pgpass`, `.my.cnf`,
   `.aws`, `.azure`, `.config/gcloud`, `.kube`, `.docker`, `.gnupg`,
-  `.config/gh`, `.config/rclone`);
+  `.config/gh`, `.config/rclone`, `.npmrc`, `.pypirc`, `.vault-token`, the
+  Hugging Face token, pip's, uv's and conda's config, ipyparallel's connection
+  keys, Jupyter's notebook-trust key, and the registry logins and keys of
+  Apptainer, Singularity and Podman);
 - the app's own token store.
+
+Code that runs when a program starts is refused to writes but can be read,
+since reading it is how an assistant answers why a package will not import or
+a kernel will not start: the user's own Python packages
+(`~/.local/lib/python*/site-packages` and PyPy's, which come ahead of the
+system's), R's user library (`~/R/*-library`), IPython profiles
+(`~/.ipython`), Jupyter's kernel specs (`~/.local/share/jupyter`), and
+Julia's `~/.julia/config`. These are matched at their real location too when
+`~/.local` or `~/R` is a symlink, as it often is to get around home quotas.
 
 The list covers the common persistence and credential paths and is not
 exhaustive. Other files can run code or hold secrets (editor and application
-config, `~/ondemand/dev`, shell history), and a list of names cannot keep up
-with them. It is a backstop, not a boundary.
+config, `~/ondemand/dev`, shell history, packages in conda environments and
+virtualenvs), and a list of names cannot keep up with them. It is a backstop,
+not a boundary.
 
 If a denied name is itself a symlink, as when dotfiles are kept in a
 repository and linked into place, the file or directory it points at is
@@ -94,7 +109,9 @@ destination a symlink chain actually reaches — following the chain to its end
 rather than one hop. Names are compared case-folded, because on macOS and
 Windows filesystems `~/.SSH` and `~/.ssh` are the same directory. Hardlinks are
 caught by device and inode, since a second name for a denied file resolves to
-itself. A recursive delete is refused outright if a denied home path lies
+itself; this covers the paths refused to reads and writes and the startup
+files among those refused to writes, but not whole package trees, which would
+be slow to walk on every request. A recursive delete is refused outright if a denied home path lies
 anywhere in the tree. The rule for git is by name and shape, which cannot be complete: it covers
 `.git` anywhere, a directory git would accept as a repository, and the entry
 that would turn a directory into one, including the `commondir` form. A git

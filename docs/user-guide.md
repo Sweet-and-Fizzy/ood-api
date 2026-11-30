@@ -325,11 +325,13 @@ that could let an assistant change how you log in or run commands later:
 `~/.ssh`, your shell startup files (`.bashrc`, `.zshrc`, `.profile`,
 `.bash_aliases`, …), `~/.local/bin`, `~/.config/ondemand`,
 `~/.config/systemd/user`, `~/.config/autostart`, `~/.config/git`,
-`.gitconfig`, `.netrc`, `.forward`, `.pam_environment`, cloud and cluster
-credentials (`~/.aws`, `~/.kube`, `~/.docker`, `~/.gnupg` and similar), and
-the inside of any `.git` directory. The [API guide](api.md#files) has the
-full list. Reads and writes
-both return "not accessible through this API". You can still edit them
+`.gitconfig`, `.netrc`, `.forward`, `.pam_environment`, cloud, cluster,
+package and container credentials (`~/.aws`, `~/.kube`, `~/.docker`,
+`~/.gnupg`, `.npmrc`, `.pypirc` and similar), and the inside of any `.git`
+directory. Reads and writes both return "not accessible through this API".
+Code that runs when a program starts, such as your own Python packages in
+`~/.local/lib`, IPython profiles and Jupyter kernel specs, can be read but
+not changed. The [API guide](api.md#files) has the full list. You can still edit them
 normally in a shell or the Files app — the restriction only stops an assistant
 from establishing access that outlasts the conversation.
 

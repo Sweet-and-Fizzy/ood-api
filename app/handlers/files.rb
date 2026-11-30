@@ -95,6 +95,10 @@ module Handlers
 
     # @return [Array<Entry>, Entry] the directory's entries, or the file itself
     def self.list(path:)
+      reading { list_entries(path) }
+    end
+
+    def self.list_entries(path)
       translating_errors do
         p = checked_path(path)
         raise Errno::ENOENT unless p.exist?
@@ -215,8 +219,10 @@ module Handlers
       raise ValidationError, 'max_size must be greater than zero' if max_size && !positive_size?(max_size)
 
       limit = max_size ? [Integer(max_size), MAX_FILE_READ].min : MAX_FILE_READ
-      translating_errors('File not found') do
-        backend.read(inside_root(checked_path(path)), limit: limit, refuse_larger: !max_size, from_end: from_end)
+      reading do
+        translating_errors('File not found') do
+          backend.read(inside_root(checked_path(path)), limit: limit, refuse_larger: !max_size, from_end: from_end)
+        end
       end
     end
 
@@ -480,6 +486,7 @@ module Handlers
       map = {}
 
       DENIED_EXACT.each { |rel| record_inode(map, home + rel, rel) }
+      record_startup_inodes(map, home) unless reading?
       DENIED_DIRS.each do |dir|
         base = home + dir
         next unless base.directory?
@@ -487,6 +494,12 @@ module Handlers
         base.find { |child| record_inode(map, child, "#{dir}/#{child.basename}") unless child.directory? }
       end
       map
+    end
+
+    def self.record_startup_inodes(map, home)
+      pattern_matches(home, WRITE_INODE_GLOBS).reject(&:directory?).each do |path|
+        record_inode(map, path, path.relative_path_from(home).to_s)
+      end
     end
 
     def self.safe_lstat(pathname)
@@ -523,8 +536,8 @@ module Handlers
     # @return [Array<Array(String, Pathname)>] each denied path that exists
     #   in the home directory, as written on the deny-list and as resolved
     def self.denied_in_home(home)
-      named = (DENIED_DIRS + DENIED_EXACT).map { |rel| home + rel }
-      matched = DENIED_GLOBS.flat_map { |glob| Pathname.glob(home.join(glob).to_s) }
+      named = denied_names.map { |rel| home + rel }
+      matched = pattern_matches(home, DENIED_GLOBS) + write_denied_matches(home)
       (named + matched).select(&:exist?).map { |path| [path.relative_path_from(home).to_s, path.realpath] }
     end
 
@@ -563,7 +576,21 @@ module Handlers
       # Read by R before .Rprofile, and can name another file to run in its place.
       '.Renviron',
       # Credentials in plaintext.
-      '.git-credentials', '.pgpass', '.my.cnf'
+      '.git-credentials', '.pgpass', '.my.cnf',
+      # Package index and registry tokens for npm and PyPI uploads, a Vault
+      # token, and the Hugging Face token in its current and older places.
+      '.npmrc', '.pypirc', '.vault-token',
+      '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.huggingface/token',
+      # Apptainer, Singularity and Podman remote endpoints and registry
+      # logins. The files only, so their image caches can still be cleared.
+      '.apptainer/remote.yaml', '.apptainer/docker-config.json',
+      '.singularity/remote.yaml', '.singularity/docker-config.json',
+      '.config/containers/auth.json',
+      # The key that marks notebooks as trusted, so their output runs.
+      '.local/share/jupyter/notebook_secret',
+      # Name where later installs download code from, and can hold proxy
+      # passwords or tokens in channel and index URLs.
+      '.condarc'
     ].freeze
 
     DENIED_DIRS = [
@@ -582,32 +609,106 @@ module Handlers
       # Sourced by the stock RHEL 9 and Fedora .bashrc, and by systemd and fish
       # at session start.
       '.bashrc.d', '.config/environment.d', '.config/fish',
-      # Run when a VNC or Jupyter session starts.
-      '.vnc', '.jupyter', '.ipython/profile_default/startup',
-      # Credential stores for cloud, cluster and registry clients.
+      # Run when a VNC or Jupyter session starts. Jupyter's config can also
+      # hold the server's password hash, in any of its config directories.
+      '.vnc', '.jupyter', '.config/jupyter', '.local/etc/jupyter',
+      # Connection files of running kernels: their key lets anyone who has
+      # it run code in the kernel.
+      '.local/share/jupyter/runtime',
+      # Credential stores for cloud, cluster and registry clients, and the
+      # Apptainer and Singularity signing keys.
       '.aws', '.azure', '.config/gcloud', '.kube', '.docker', '.gnupg',
-      '.config/gh', '.config/rclone'
+      '.config/gh', '.config/rclone', '.apptainer/keys', '.singularity/sypgp',
+      # pip's and uv's config can hold an index URL with credentials.
+      '.config/pip', '.pip', '.config/uv'
     ].freeze
 
-    # Denied wherever they appear under $HOME, not at one fixed location.
+    # Patterns of the full deny-list, matched against the lower-cased path
+    # relative to home. `m` so that `.` also matches a newline, which a file
+    # name may contain.
     DENIED_PATTERNS = [
-      # Imported by every Python process the user starts: as a module, a
-      # compiled module, or a package directory of that name.
-      %r{\A\.local/lib/python[^/]+/site-packages/(user|site)customize(\.[^/]*)?(/.*)?\z},
-      # A .pth file there is executed line by line at interpreter start.
-      %r{\A\.local/lib/python[^/]+/site-packages/[^/]+\.pth\z}
+      # ipyparallel's connection files, whose key lets the holder run code
+      # on the engines.
+      %r{\A\.ipython/profile_[^/]+/security(/.*)?\z}m
     ].freeze
 
-    # The same files as DENIED_PATTERNS, in the form a directory search takes.
-    DENIED_GLOBS = [
-      '.local/lib/python*/site-packages/{user,site}customize{,.*}',
-      '.local/lib/python*/site-packages/*.pth'
+    # The directories DENIED_PATTERNS match, in the form a directory search takes.
+    DENIED_GLOBS = ['.ipython/profile_*/security'].freeze
+
+    # Code that runs when a program starts, refused to writes only. Reading
+    # it is how the assistant answers "why won't my package import" or "why
+    # won't my kernel start"; the secrets kept beside it are on the full list.
+    WRITE_DENIED_EXACT = [].freeze
+
+    WRITE_DENIED_DIRS = [
+      # Every IPython profile's config and startup files run as Python when
+      # IPython or a kernel starts.
+      '.ipython',
+      # Kernel specs, whose argv is the command that starts a kernel.
+      '.local/share/jupyter',
+      # Run at every Julia start, like .Rprofile.
+      '.julia/config'
     ].freeze
+
+    # Matched against the lower-cased path relative to home. `m` so that `.`
+    # also matches a newline, which a file name may contain.
+    WRITE_DENIED_PATTERNS = [
+      # The user's own site-packages comes ahead of the system's on sys.path,
+      # so a module written there replaces the real one in every Python
+      # process the user starts, and its .pth, usercustomize and
+      # sitecustomize files run at interpreter start.
+      # PyPy keeps its own beside CPython's.
+      %r{\A\.local/lib/(python|pypy)[^/]+/site-packages(/.*)?\z}m,
+      # R's user library comes ahead of the site library in the same way.
+      %r{\Ar/[^/]+-library(/.*)?\z}m
+    ].freeze
+
+    # The directories WRITE_DENIED_PATTERNS match, in the form a directory
+    # search takes.
+    WRITE_DENIED_GLOBS = [
+      '.local/lib/{python,pypy}*/site-packages',
+      'R/*-library'
+    ].freeze
+
+    # The directories under which WRITE_DENIED_PATTERNS look. When one is a
+    # symlink, or under one, the paths beneath its real location are matched
+    # as if under home, including those that do not exist yet.
+    WRITE_PATTERN_ROOTS = ['.local/lib', 'R'].freeze
+    WRITE_PATTERN_CHILDREN = ['.local/lib/{python,pypy}*', 'R/*-library'].freeze
+
+    # Files whose hardlinks are refused to writes, as the files on the full
+    # list are to everything: the startup files that run as code, small
+    # enough to look up on every write, unlike whole package trees.
+    WRITE_INODE_GLOBS = [
+      '.ipython/profile_*/startup/**/*', '.ipython/profile_*/*.py',
+      '.local/share/jupyter/kernels/**/*', '.julia/config/**/*'
+    ].freeze
+
+    # Read and list run inside this, and the write-only part of the
+    # deny-list does not apply there. Everything else, including job paths
+    # and anything new, is held to the whole list.
+    def self.reading
+      previous = Thread.current[:ood_api_files_reading]
+      Thread.current[:ood_api_files_reading] = true
+      yield
+    ensure
+      Thread.current[:ood_api_files_reading] = previous
+    end
+
+    def self.reading?
+      Thread.current[:ood_api_files_reading] == true
+    end
+
+    # The names and directories that apply to the operation under way.
+    def self.denied_names
+      reading? ? DENIED_EXACT + DENIED_DIRS : DENIED_EXACT + DENIED_DIRS + WRITE_DENIED_EXACT + WRITE_DENIED_DIRS
+    end
 
     # A denied name can itself be a symlink: `~/.bashrc -> ~/dots/bashrc` is a
     # common way to keep dotfiles in a repository. The name is refused, but the
     # file it points at is the one the shell reads, so that is refused too.
     def self.deny_aliases!(resolved)
+      deny_pattern_roots!(resolved)
       denied_alias_targets.each do |rel, target|
         next unless resolved == target || path_under?(resolved, target)
 
@@ -625,10 +726,54 @@ module Handlers
     def self.denied_alias_targets
       home = Pathname.new(Dir.home)
       real_home = home.exist? ? home.realpath : home
-      (DENIED_EXACT + DENIED_DIRS).each_with_object({}) do |rel, found|
+      # A pattern names no single path, so the directories it matches stand in
+      # for it: with `~/.local -> /scratch/me/local`, site-packages is under
+      # /scratch, where the pattern keyed to $HOME never sees it.
+      matched = (pattern_matches(home, DENIED_GLOBS) + write_denied_matches(home))
+                .map { |match| match.relative_path_from(home).to_s }
+      (denied_names + matched).each_with_object({}) do |rel, found|
         denied = home + rel
         target = denied.symlink? ? link_destination(denied) : resolved_destination(denied)
         found[rel] = target unless target == real_home + rel
+      rescue SystemCallError
+        next
+      end
+    end
+
+    # The existing directories WRITE_DENIED_GLOBS name, for a write.
+    def self.write_denied_matches(home)
+      return [] if reading?
+
+      pattern_matches(home, WRITE_DENIED_GLOBS)
+    end
+
+    # WRITE_PATTERN_ROOTS and the directories just below them that a pattern
+    # names, since any of them can be a symlink: `~/.local/lib/python3.12 ->
+    # /scratch/me/py312`, with no site-packages there yet.
+    def self.pattern_roots(home)
+      below = pattern_matches(home, WRITE_PATTERN_CHILDREN).map { |match| match.relative_path_from(home).to_s }
+      WRITE_PATTERN_ROOTS + below
+    end
+
+    def self.pattern_matches(home, globs)
+      globs.flat_map { |glob| Pathname.glob(home.join(glob).to_s) }
+    end
+
+    # A write-denied pattern applied at the real location of its root, for a
+    # path that may not exist yet: with `~/.local -> /scratch/me/local`, a new
+    # python3.12/site-packages under /scratch is matched as if under home.
+    def self.deny_pattern_roots!(resolved)
+      return if reading?
+
+      home = Pathname.new(Dir.home)
+      pattern_roots(home).each do |base|
+        real = resolved_destination(home + base)
+        next unless path_under?(resolved, real)
+
+        rel = "#{base}/#{resolved.relative_path_from(real)}"
+        next unless WRITE_DENIED_PATTERNS.any? { |pattern| pattern.match?(rel.downcase) }
+
+        raise ForbiddenError, "Access denied: #{rel} is not accessible through this API"
       rescue SystemCallError
         next
       end
@@ -712,10 +857,16 @@ module Handlers
 
     # @param folded [String] a path relative to home, lower-cased
     def self.denied_relative?(folded)
-      DENIED_DIRS.any? { |dir| folded == dir.downcase || folded.start_with?("#{dir.downcase}/") } ||
-        DENIED_EXACT.any? { |name| folded == name.downcase } ||
-        DENIED_PATTERNS.any? { |pattern| pattern.match?(folded) }
+      dirs, exact, patterns = reading? ? READ_RULES : WRITE_RULES
+      dirs.any? { |dir| folded == dir.downcase || folded.start_with?("#{dir.downcase}/") } ||
+        exact.any? { |name| folded == name.downcase } ||
+        patterns.any? { |pattern| pattern.match?(folded) }
     end
+
+    # [directories, exact names, patterns] for each kind of operation.
+    READ_RULES = [DENIED_DIRS, DENIED_EXACT, DENIED_PATTERNS].freeze
+    WRITE_RULES = [DENIED_DIRS + WRITE_DENIED_DIRS, DENIED_EXACT + WRITE_DENIED_EXACT,
+                   DENIED_PATTERNS + WRITE_DENIED_PATTERNS].freeze
 
     # The same question answered by what the directories are rather than by
     # how they are spelled. A home that is also mounted at a second path is
@@ -816,6 +967,7 @@ module Handlers
       path
     end
 
+    private_class_method :list_entries
     private_class_method :path_under?, :find_real_parent,
                          :deny_sensitive!, :relative_to_home,
                          :deny_by_inode!, :denied_inodes, :record_inode, :safe_lstat

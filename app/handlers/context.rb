@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'pathname'
+require 'set'
 require_relative 'errors'
 require_relative '../../lib/site_config'
 
@@ -25,6 +26,7 @@ module Handlers
     def self.read
       dir = Pathname.new(CONTEXT_PATH)
       return '' unless dir.directory?
+      return untrusted(dir, safe_stat(dir)) unless trusted?(dir)
 
       files = dir.glob('*.md').sort
       return '' if files.empty?
@@ -87,20 +89,81 @@ module Handlers
       # Handlers::Files.readable_file! already applies for the same reason.
       return nil unless path.file?
 
-      size = path.size
-      return "(omitted: #{safe_name(path)} is #{size} bytes, over the #{MAX_FILE_BYTES}-byte limit)" if
-        size > MAX_FILE_BYTES
+      # Opened once, and judged by the open file's own stat, so the file
+      # checked is the file read even if a symlink is re-pointed meanwhile.
+      # NONBLOCK so that a FIFO swapped in after the check cannot wedge open.
+      File.open(path.to_s, File::RDONLY | File::NONBLOCK, encoding: 'UTF-8') do |file|
+        stat = file.stat
+        next nil unless stat.file?
+        next untrusted(path, stat) unless trusted_stat?(stat)
 
-      # Read as UTF-8 explicitly. Without an encoding, Ruby uses the locale's,
-      # and the PUN's environment is whatever nginx_stage sets — with LANG
-      # unset that is US-ASCII, and an em-dash in an operator's policy note
-      # then raises Encoding::CompatibilityError from the join below. Site
-      # policy is prose; it will contain punctuation.
-      #
-      # scrub because these files are operator-authored and a stray byte
-      # should degrade one fragment, not the whole endpoint.
-      path.read(encoding: 'UTF-8').scrub('?').strip
+        if stat.size > MAX_FILE_BYTES
+          next "(omitted: #{safe_name(path)} is #{stat.size} bytes, over the #{MAX_FILE_BYTES}-byte limit)"
+        end
+
+        # Read as UTF-8 explicitly. Without an encoding, Ruby uses the
+        # locale's, and the PUN's environment is whatever nginx_stage sets —
+        # with LANG unset that is US-ASCII, and an em-dash in an operator's
+        # policy note then raises Encoding::CompatibilityError from the join
+        # below. Site policy is prose; it will contain punctuation.
+        #
+        # scrub because these files are operator-authored and a stray byte
+        # should degrade one fragment, not the whole endpoint.
+        # read with a length returns binary whatever the open encoding, so
+        # the text is labelled UTF-8 before it is scrubbed.
+        file.read(MAX_FILE_BYTES).to_s.force_encoding(Encoding::UTF_8).scrub('?').strip
+      end
     rescue SystemCallError, IOError
+      nil
+    end
+
+    # Every user's assistant reads these as the site's policy, so a fragment
+    # someone other than root could have written, or could change, would let
+    # one user instruct everyone's assistant. In production the directory and
+    # each file must be owned by root and writable by neither its group nor
+    # everyone. Outside production, files belong to whoever is developing.
+    def self.trusted?(path)
+      trusted_stat?(path.stat)
+    rescue SystemCallError
+      false
+    end
+
+    def self.trusted_stat?(stat)
+      return true unless production?
+
+      owned_by_root?(stat) && stat.mode.nobits?(0o022)
+    end
+
+    def self.owned_by_root?(stat)
+      stat.uid.zero?
+    end
+
+    # As OodApi::SiteConfig.trusted? decides it for the app's own settings.
+    def self.production?
+      (ENV['RAILS_ENV'] || ENV.fetch('RACK_ENV', nil)) == 'production'
+    end
+
+    # What is skipped is said in the text, so an assistant knows there was
+    # policy it could not see, and in the log for the site, once for each
+    # state of the file in a process: the resource is read on every turn.
+    def self.untrusted(path, stat)
+      what = path.directory? ? 'the site policy directory' : safe_name(path)
+      # safe_name, because a directory others can write to lets them pick the
+      # file's name, and a newline in it would forge a log line.
+      name = safe_name(path)
+      key = [path.to_s, stat&.ino, stat&.mode, stat&.uid, stat&.mtime]
+      if LOGGED_LOCK.synchronize { LOGGED.add?(key) }
+        OodApi::Log.line "op=read_context status=skipped file=#{name} " \
+                         'error="not owned by root, or writable by others"'
+      end
+      "(omitted: #{what} is not owned by root, or others can write to it)"
+    end
+    LOGGED = Set.new
+    LOGGED_LOCK = Mutex.new
+
+    def self.safe_stat(path)
+      path.stat
+    rescue SystemCallError
       nil
     end
 

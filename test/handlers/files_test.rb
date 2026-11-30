@@ -632,6 +632,25 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # Startup code is refused to writes through a hardlink too, and stays
+  # readable through one.
+  def test_denies_writes_through_a_hardlink_to_an_ipython_startup_file
+    with_fake_home do |home|
+      startup = File.join(home, '.ipython', 'profile_default', 'startup')
+      FileUtils.mkdir_p(startup)
+      original = File.join(startup, '00-boot.py')
+      File.write(original, 'print(1)')
+      alias_path = File.join(home, 'notes', 'boot.py')
+      FileUtils.mkdir_p(File.dirname(alias_path))
+      File.link(original, alias_path)
+      path = Handlers::Files.normalize_path(alias_path)
+
+      error = assert_raises(Handlers::ForbiddenError) { Handlers::Files.validate_path!(path) }
+      assert_match(/00-boot\.py/, error.message)
+      Handlers::Files.reading { Handlers::Files.validate_path!(path) }
+    end
+  end
+
   def test_denies_hardlink_to_a_denied_shell_init_file
     with_fake_home do |home|
       original = File.join(home, '.bashrc')
@@ -996,8 +1015,114 @@ class HandlersFilesTest < Minitest::Test
 
   def test_ordinary_paths_near_the_denied_ones_are_still_allowed
     ['binaries/tool', 'code/repo/.gitignore', 'code/repo/.github/workflows/ci.yml',
-     '.local/lib/python3.11/site-packages/mypkg/__init__.py', '.config/app/settings.json',
-     'notes/.aws-notes.txt'].each { |rel| assert_allowed(rel) }
+     '.config/app/settings.json', 'notes/.aws-notes.txt', '.local/share/x', '.local/lib/other/x.py',
+     'venvs/lab/lib/python3.11/site-packages/mypkg/__init__.py', 'notebooks/.ipynb_checkpoints/a.ipynb',
+     '.cache/huggingface/hub/models--x/config.json', 'jupyter/kernel.json'].each { |rel| assert_allowed(rel) }
+  end
+
+  # Each of these runs as code the next time the user starts IPython, a
+  # Jupyter kernel or server, or any Python process.
+  def test_python_and_jupyter_startup_paths_are_denied
+    ['.ipython/profile_default/ipython_config.py', '.ipython/profile_default/ipython_kernel_config.py',
+     '.ipython/profile_lab/startup/00-x.py', '.local/share/jupyter/kernels/python3/kernel.json',
+     '.local/share/jupyter/runtime/kernel-1.json', '.local/etc/jupyter/jupyter_server_config.py',
+     '.local/lib/python3.11/site-packages/numpy/__init__.py',
+     '.local/lib/python3.9/site-packages/mypkg.py', '.local/lib/python3.11/site-packages'].each do |rel|
+      assert_denied(rel)
+    end
+  end
+
+  def test_package_and_container_registry_credentials_are_denied
+    ['.npmrc', '.pypirc', '.vault-token', '.cache/huggingface/token', '.cache/huggingface/stored_tokens',
+     '.huggingface/token', '.apptainer/remote.yaml', '.apptainer/docker-config.json', '.apptainer/keys/pgp-secret',
+     '.singularity/remote.yaml', '.singularity/sypgp/pgp-secret', '.config/containers/auth.json',
+     '.config/pip/pip.conf', '.pip/pip.conf', '.local/share/jupyter/runtime/kernel-1.json',
+     '.config/jupyter/jupyter_server_config.json'].each { |rel| assert_denied(rel) }
+  end
+
+  # Secrets are refused to reads as well as writes.
+  def test_credentials_are_denied_to_reads_too
+    ['.npmrc', '.cache/huggingface/token', '.apptainer/remote.yaml', '.condarc', '.config/uv/uv.toml',
+     '.local/share/jupyter/runtime/kernel-1.json', '.local/share/jupyter/notebook_secret',
+     '.ipython/profile_default/security/ipcontroller-client.json',
+     '.ipython/profile_lab/security/ipcontroller-engine.json'].each do |rel|
+      with_fake_home do |home|
+        path = Handlers::Files.normalize_path(File.join(home, rel))
+        assert_raises(Handlers::ForbiddenError, "~/#{rel} must not be readable") do
+          Handlers::Files.reading { Handlers::Files.validate_path!(path) }
+        end
+      end
+    end
+  end
+
+  # Startup code is refused to writes only: reading it is how a question like
+  # "why won't my package import" gets answered.
+  def test_startup_code_can_be_read_but_not_written
+    ['.ipython/profile_default/ipython_config.py', '.local/share/jupyter/kernels/python3/kernel.json',
+     '.local/lib/python3.11/site-packages/numpy/__init__.py', '.local/lib/python3.11/site-packages/x.pth',
+     '.local/lib/pypy3.10/site-packages/x.pth', 'R/x86_64-pc-linux-gnu-library/4.3/pkg/R/pkg',
+     '.julia/config/startup.jl'].each do |rel|
+      assert_denied(rel)
+      with_fake_home do |home|
+        path = Handlers::Files.normalize_path(File.join(home, rel))
+        Handlers::Files.reading { Handlers::Files.validate_path!(path) } # should not raise
+      end
+    end
+  end
+
+  # Ruby's `.` stops at a newline, and a file name may hold one; Python runs
+  # a .pth file whatever else its name contains.
+  def test_a_pth_file_with_a_newline_in_its_name_is_denied
+    assert_denied(".local/lib/python3.11/site-packages/a\n.pth")
+  end
+
+  # Caches next to the credential files stay usable, so quota cleanup works.
+  def test_container_image_caches_are_not_denied
+    ['.apptainer/cache/blob/x', '.singularity/cache/library/x.sif', '.cache/huggingface/hub/x'].each do |rel|
+      assert_allowed(rel)
+    end
+  end
+
+  # With ~/.local a symlink to scratch, as HPC sites do for home quotas,
+  # site-packages is reached at its real path, where no rule keyed to $HOME
+  # applies.
+  def test_site_packages_behind_a_symlinked_local_is_denied_to_writes
+    with_fake_home do |home|
+      real = File.join(@test_dir, 'scratch-local')
+      packages = File.join(real, 'lib', 'python3.11', 'site-packages')
+      FileUtils.mkdir_p(packages)
+      File.symlink(real, File.join(home, '.local'))
+      target = Handlers::Files.normalize_path(File.join(packages, 'numpy.py'))
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.validate_path!(target) }
+      Handlers::Files.reading { Handlers::Files.validate_path!(target) }
+    end
+  end
+
+  # A symlinked version directory below ~/.local/lib, with no site-packages
+  # behind it yet.
+  def test_a_new_site_packages_behind_a_symlinked_version_directory_is_denied_to_writes
+    with_fake_home do |home|
+      real = File.join(@test_dir, 'scratch-py312')
+      FileUtils.mkdir_p(real)
+      FileUtils.mkdir_p(File.join(home, '.local', 'lib'))
+      File.symlink(real, File.join(home, '.local', 'lib', 'python3.12'))
+      target = Handlers::Files.normalize_path(File.join(real, 'site-packages', 'evil.pth'))
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.validate_path!(target) }
+    end
+  end
+
+  # The same, for a Python version whose site-packages does not exist yet.
+  def test_a_new_site_packages_behind_a_symlinked_local_is_denied_to_writes
+    with_fake_home do |home|
+      real = File.join(@test_dir, 'scratch-local')
+      FileUtils.mkdir_p(File.join(real, 'lib', 'python3.11', 'site-packages'))
+      File.symlink(real, File.join(home, '.local'))
+      target = Handlers::Files.normalize_path(File.join(real, 'lib', 'python3.12', 'site-packages', 'evil.pth'))
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.validate_path!(target) }
+    end
   end
 
   # Dotfiles kept in a repository and linked into place: the name is denied,
@@ -1190,7 +1315,7 @@ class HandlersFilesTest < Minitest::Test
     assert_raises(Handlers::ValidationError) { Handlers::Files.delete(path: file) }
   end
 
-  # The pattern-denied files count for a recursive delete as the named ones do.
+  # The pattern-denied paths count for a recursive delete as the named ones do.
   def test_recursive_delete_refuses_a_tree_holding_a_pattern_denied_file
     with_fake_home do |home|
       packages = File.join(home, '.local', 'lib', 'python3.11', 'site-packages')
@@ -1200,7 +1325,7 @@ class HandlersFilesTest < Minitest::Test
       err = assert_raises(Handlers::ForbiddenError) do
         Handlers::Files.delete(path: File.join(home, '.local'), recursive: true)
       end
-      assert_match(/evil\.pth/, err.message)
+      assert_match(/site-packages/, err.message)
       assert File.exist?(File.join(packages, 'evil.pth'))
     end
   end
