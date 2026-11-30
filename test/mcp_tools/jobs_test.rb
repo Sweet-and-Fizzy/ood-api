@@ -831,7 +831,7 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     assert_match(/^GPUs: 1, utilization 0% \(from Jobstats\)$/, text)
     assert_match(/^- It held 1 GPU and didn't use it\./, text)
-    assert_includes text, 'Rule: GPU use at or under 25% counts'
+    assert_includes text, 'Rule: any GPU at 0%, or GPU use at or under 15%, ranks higher'
     refute_match(/\b(strong|plain)\b/i, text)
   end
 
@@ -1021,6 +1021,13 @@ class JobEfficiencyToolsTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
     Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
     ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
+  end
+
+  # A rule without words would show as "finding: see get_job".
+  def test_every_rule_has_words_for_the_job_list
+    source = File.read(File.expand_path('../../app/handlers/findings.rb', __dir__))
+    rules = source.scan(/finding\('([a-z_]+)'/).flatten.uniq.sort
+    assert_equal rules, OodApi::Tools::Efficiency::LIST_WORDS.keys.sort
   end
 
   def test_list_historic_jobs_marks_jobs_with_findings

@@ -181,7 +181,7 @@ module OodApi
         'gpu_unused'    => "held a GPU it didn't use",
         'memory_unused' => 'used much less memory than it asked for',
         'time_unused'   => 'used much less time than its limit',
-        'idle_session'  => 'an interactive session left idle'
+        'idle_session'  => 'sat mostly idle as an interactive session'
       }.freeze
 
       # What list_historic_jobs adds to a job's line: its first finding.

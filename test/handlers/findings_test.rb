@@ -567,6 +567,14 @@ class HandlersFindingsTest < Minitest::Test
     found.each { |f| refute_match(/\b(strong|plain)\b/i, f.rule_text, f.rule) }
   end
 
+  # One idle GPU is flagged whatever the average, so the rule says so first.
+  def test_gpu_rule_text_puts_an_idle_gpu_before_the_average_bar
+    f = only(usage(state: 'COMPLETED', gpus: 4, gpu_percent: 50, gpu_idle_count: 1, run: 3600, limit: 4000))
+    assert_equal 'gpu_unused', f.rule
+    assert f.rule_text.start_with?('GPU unused: any GPU at 0%, or GPU use at or under 15%, ranks higher; ' \
+                                   'GPU use at or under 25% also counts'), f.rule_text
+  end
+
   def test_wording_says_unused_never_wasted
     all = findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 5, run: 3600, requested: gib(32),
                          peak: gib(1), trusted: true, limit: 48 * 3600))

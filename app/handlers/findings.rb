@@ -527,8 +527,8 @@ module Handlers
                           "#{Findings.plural(usage.gpus, 'GPU')}#{idle_gpu_words}, from #{usage.source}.",
                 next_step: 'For next time, check the code uses the GPU, for example that it finds the GPU when it ' \
                            "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_OFFER}",
-                rule_text: "GPU unused: GPU use at or under #{Findings.number(rules.gpu_plain)}% counts, and any " \
-                           "GPU at 0% or GPU use at or under #{Findings.number(rules.gpu_strong)}% ranks higher " \
+                rule_text: "GPU unused: any GPU at 0%, or GPU use at or under #{Findings.number(rules.gpu_strong)}%, " \
+                           "ranks higher; GPU use at or under #{Findings.number(rules.gpu_plain)}% also counts " \
                            "#{credit(:gpu_strong, :gpu_plain)}.")
       end
 
