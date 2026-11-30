@@ -318,7 +318,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 ```
 
 **Errors:**
-- 400 - Missing `cluster` parameter
+- 400 - Missing `cluster` parameter, or an `id` that is not a job id (it must
+  start with a letter or digit and hold only letters, digits and `_.[]%,+-`,
+  up to 128 characters)
 - 404 - Cluster not found, or no such job (see note above)
 - 501 - Not supported by this cluster's scheduler adapter
 - 503 - Scheduler communication error
@@ -362,13 +364,13 @@ Content-Type: application/json
 |-------|------|----------|-------------|
 | `cluster` | string | Yes | Target cluster ID |
 | `script.content` | string | Yes | Job script content |
-| `script.workdir` | string | No | Working directory for the job |
-| `options.job_name` | string | No | Name for the job |
-| `options.queue_name` | string | No | Queue/partition to submit to |
-| `options.accounting_id` | string | No | Account/project to charge |
+| `script.workdir` | string | No | Working directory for the job (default: your home directory) |
+| `options.job_name` | string | No | Name for the job: letters, digits and `._+@:=-`, up to 128 characters, not starting with `-` |
+| `options.queue_name` | string | No | Queue/partition to submit to: letters, digits and `._+@:-`, up to 128 characters, not starting with `-` |
+| `options.accounting_id` | string | No | Account/project to charge, with the same characters as `queue_name` |
 | `options.wall_time` | integer | No | Wall time limit in seconds |
-| `options.output_path` | string | No | Path for stdout |
-| `options.error_path` | string | No | Path for stderr |
+| `options.output_path` | string | No | Path for stdout. Of the scheduler's filename patterns, only `%j %J %A %a %s %t %n %b %I` and `%%` may be used |
+| `options.error_path` | string | No | Path for stderr, with the same patterns as `output_path` |
 | `options.native` | array | No | Passed to the scheduler as command-line arguments, verbatim — see the note below |
 | `options.after` | array | No | Job IDs that must start before this job is eligible |
 | `options.afterok` | array | No | Job IDs that must complete successfully |
@@ -383,8 +385,8 @@ carrying `native` is refused with 400.
 When enabled: it must be a flat array of strings or numbers — any other shape
 is refused with 400. Each element becomes a separate
 command-line argument to the submit command — `["-N", "2"]` becomes `sbatch -N 2`.
-Values are not interpreted by a shell, so a value containing `;` or `$(…)` is
-passed through as one literal argument rather than executed. But any flag the
+Each element may hold only letters, digits and `._-/%+=:@~,[]`, so a value
+containing a space, `;`, `$(…)`, `&` or other punctuation is refused with 400. But any flag the
 scheduler accepts is available through it, including ones that override the
 other options in this request: a `native` of `["--partition=other"]` wins over
 `options.queue_name`. It grants no privilege the user does not have — they could
@@ -432,11 +434,17 @@ curl -X POST \
 
 **Errors:**
 - 400 - Missing `cluster`, `script.content` absent or not a string, `script`
-  or `options` not an object, a non-integer `options.wall_time`, or
-  `options.native` that is not a flat array of strings or numbers
+  or `options` not an object, a non-integer `options.wall_time`,
+  `options.native` that is not a flat array of strings or numbers, a
+  `job_name`, `queue_name`, `accounting_id` or dependency job id outside the
+  characters above, or an output or error path with a filename pattern other
+  than those listed
 - 403 - `script.workdir`, `options.output_path`, or `options.error_path` is
-  outside the allowed roots or on the sensitive-path deny-list. The scheduler
-  writes those paths as you, so they are validated like any other write
+  outside the allowed roots or on the sensitive-path deny-list, or is in a
+  directory everyone can write to without the sticky bit, directly in a
+  shared directory such as `/tmp`, or in another user's directory in a temp
+  root. The scheduler writes those paths as you, so they are validated like
+  any other write
 - 404 - Cluster not found
 - 413 - The request body exceeds `OOD_API_MAX_FILE_WRITE`; a large job script
   hits the same limit as a file write
@@ -476,7 +484,8 @@ curl -X DELETE \
 ```
 
 **Errors:**
-- 400 - Missing `cluster` parameter
+- 400 - Missing `cluster` parameter, or an `id` that is not a job id
+- 403 - The job belongs to another user
 - 404 - Cluster or job not found
 - 422 - The scheduler refused the cancellation
 - 503 - Scheduler unreachable
@@ -518,7 +527,8 @@ curl -X POST \
 ```
 
 **Errors:**
-- 400 - Missing `cluster` parameter
+- 400 - Missing `cluster` parameter, or an `id` that is not a job id
+- 403 - The job belongs to another user
 - 404 - Cluster or job not found
 - 422 - The scheduler refused the hold (a running job cannot be held)
 - 503 - Scheduler unreachable
@@ -555,7 +565,8 @@ curl -X POST \
 ```
 
 **Errors:**
-- 400 - Missing `cluster` parameter
+- 400 - Missing `cluster` parameter, or an `id` that is not a job id
+- 403 - The job belongs to another user
 - 404 - Cluster or job not found
 - 422 - The scheduler refused the release
 - 503 - Scheduler unreachable
@@ -583,7 +594,10 @@ GET /api/v1/jobs/historic?cluster=:cluster_id[&days=:days]
 
 **Parameters:**
 - `cluster` (query, required) - Cluster identifier
-- `days` (query, optional) - How many days back to look, from 1 to 366 (default 7)
+- `days` (query, optional) - How many days back to look, from 1 to 90 (default 7)
+
+At most the 5000 most recent jobs are listed. When there were more, the
+response carries `left_out`, the number of earlier jobs not listed.
 
 **Response:**
 ```json
@@ -730,6 +744,11 @@ The Files API provides access to files on the cluster. Access is restricted to t
 | `.npmrc`, `.pypirc`, `.vault-token`, the Hugging Face token (`~/.cache/huggingface/token`, `stored_tokens`, `~/.huggingface/token`), `~/.config/pip`, `~/.pip`, `~/.config/uv`, `.condarc` | Package index, Vault and model hub credentials; the package configs also name where later installs download code from |
 | `~/.ipython/profile_*/security`, `~/.local/share/jupyter/notebook_secret` | ipyparallel's connection keys, and the key that marks notebooks as trusted |
 | `remote.yaml` and `docker-config.json` in `~/.apptainer` and `~/.singularity`, their signing keys (`~/.apptainer/keys`, `~/.singularity/sypgp`), `~/.config/containers/auth.json` | Container registry and remote logins. The image caches beside them are not denied |
+| `~/.mozilla`, `~/.config/google-chrome`, `~/.config/chromium`, `~/.config/BraveSoftware` | Browser profiles, with saved passwords and session cookies |
+| `.bash_history`, `.zsh_history`, `.python_history`, `.psql_history`, `.mysql_history`, `.lesshst`, `.node_repl_history` | Histories, which hold passwords and tokens typed on a command line |
+| `~/.irods`, `~/.globus`, `.globus-native-apps.cfg`, `.s3cfg`, `.boto`, `~/.config/hub`, `~/.kaggle`, `~/.cargo/credentials*`, `~/.gem/credentials`, `~/.m2/settings.xml`, `~/.terraform.d/credentials.tfrc.json`, `~/.mc`, `~/.oci`, `~/.claude`, `~/.codex`, `~/.local/share/keyrings`, `~/.password-store` | Credentials for data transfer, object stores, package registries, coding assistants and the desktop keyring |
+| `connection.yml` and `*.passwd` in a Batch Connect session's output directory under the Dashboard's data root | The password to the running desktop or notebook |
+| `krb5cc_*`, `tkt<uid>`, `x509up_u*`, in every allowed location | Kerberos ticket caches and grid proxies, which sit in `/tmp` by default |
 | The inside of any `.git` directory or bare repository, anywhere | Hooks and config are code git runs later |
 
 Those in the second table run as code when a program starts. They can be listed
@@ -743,6 +762,18 @@ will not start, but not written, created or deleted:
 | `~/.ipython` | Every profile's config and startup files run when IPython or a kernel starts |
 | `~/.local/share/jupyter` | Kernel specs, whose command starts a kernel |
 | `~/.julia/config` | Run at every Julia start |
+| `bin`, `condabin` and `etc/profile.d` in `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `~/micromamba` | Put on `PATH` or sourced at login by conda's init |
+| `.pth` files in any `site-packages` in home, and `sitecustomize` or `usercustomize` anywhere in home | Run by Python at start in any environment |
+| `~/.cargo/env`, `~/.nvm`, `.vimrc`, `~/.vim`, `~/.config/nvim`, `.emacs`, `~/.emacs.d`, `.tmux.conf`, `.screenrc`, `.hgrc`, `.curlrc`, `.wgetrc` | Read when the shell, an editor or a common tool starts, and can run commands |
+| `.modulerc`, `.modulerc.lua`, `~/.lmod.d`, `~/.config/lmod`, `~/.spack`, `.mambarc`, `~/.config/matplotlib`, `~/.config/code-server`, `~/.local/share/code-server` | Read by module systems, Spack, mamba, matplotlib and code-server at start |
+| Any `.vscode/tasks.json`, and any Project Manager launcher's `.ondemand/launchers/*/form.yml` | A task is a command the editor runs; a launcher's form says what a launch submits |
+| `~/ondemand/dev`, and everything in a Batch Connect session's output directory | Sandbox apps run as the user; a session's staged scripts run when it starts |
+
+A write, a new file or a new directory is also refused in a directory everyone
+can write to without the sticky bit. In a shared directory with the sticky
+bit, such as `/tmp`, a new directory may be made but files go in a directory of
+your own, and in a temp directory another user's directory is refused. Files
+and directories the API creates in a temp directory are private to you.
 
 Symlinks into any of these paths are refused too, and so are hardlinks to the
 denied files. A recursive delete of a parent directory is refused
@@ -1707,8 +1738,8 @@ cannot be read — wrong permissions, a broken symlink — is skipped rather tha
 failing the whole request.
 
 Every user's assistant reads these files as the site's policy, so in
-production the directory and each file must be owned by root and writable by
-neither its group nor everyone. A file that is not is replaced with a short
+production, and whenever the app is behind a portal, the directory and each
+file must be owned by root and writable by neither its group nor everyone. A file that is not is replaced with a short
 note saying it was omitted, and a directory that is not is served as that
 note alone; each case is also logged with `op=read_context status=skipped`.
 
