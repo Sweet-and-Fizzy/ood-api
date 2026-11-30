@@ -348,6 +348,22 @@ class McpStdioTest < Minitest::Test
     assert reply['result']
   end
 
+  # A link to the script itself, or to its bin directory, is a helper put
+  # somewhere else; the settings are still this app's.
+  def test_a_link_to_the_script_reads_the_settings_of_the_app_it_points_into
+    Dir.mktmpdir('helper') do |helper|
+      FileUtils.mkdir_p(File.join(helper, 'tools', 'bin'))
+      link = File.join(helper, 'tools', 'bin', 'mcp-stdio')
+      File.symlink(File.join(ROOT, 'bin', 'mcp-stdio'), link)
+      File.symlink(File.join(ROOT, 'bin'), File.join(helper, 'bin'))
+      [link, File.join(helper, 'bin', 'mcp-stdio')].each do |script|
+        _reply, err = run_script({ 'RACK_ENV' => 'development' }, script: script)
+
+        assert_match(%r{settings="/etc/ood/config/apps/#{File.basename(ROOT)}/config.yml}, err, script)
+      end
+    end
+  end
+
   # Passenger names an app by the directory it is served from, link or not,
   # and the settings directory has that name.
   def test_an_install_through_a_link_reads_the_settings_named_after_the_link
