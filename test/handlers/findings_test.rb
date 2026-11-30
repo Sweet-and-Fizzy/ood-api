@@ -234,6 +234,7 @@ class HandlersFindingsTest < Minitest::Test
       [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(6) }],
       [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(4) }],
       [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(3) }],
+      [oom.merge(big, directive: 'mem-per-cpu', interactive: true), { max_mem_per_cpu: gib(6) }],
       [oom.merge(big, directive: 'mem-per-cpu', interactive: true), { max_mem_per_cpu: gib(4) }],
       [oom.merge(big, directive: 'mem-per-cpu', interactive: true), { max_mem_per_cpu: gib(3) }],
       [done.merge(big, directive: 'mem-per-cpu', run: 60), { max_mem_per_cpu: gib(4) }],
@@ -262,6 +263,22 @@ class HandlersFindingsTest < Minitest::Test
 
     assert_operator steps.map(&:itself).uniq.size, :>=, 20
     steps.each { |step| refute_match(IMPERATIVE, step) }
+  end
+
+  def test_an_interactive_per_cpu_oom_over_the_cap_reads_cleanly_and_names_no_partition_to_pick
+    f = per_cpu_oom(max_mem_per_cpu: gib(6), interactive: true)
+    assert_equal "The true memory need is unknown because the session didn't finish. Next time, 6G per CPU on the " \
+                 'session form if it has a memory field. The partition allows at most 6G per CPU (this needs 8G), ' \
+                 'so more CPUs on the form, or an option with more memory per node, would fit.', f.next_step
+  end
+
+  def test_needs_agree_in_number
+    steps = every_next_step.join("\n")
+    refute_includes steps, 'is needed, or'
+    refute_match(/more CPUs, or a partition with more memory per CPU, is needed/, steps)
+    assert_includes steps, 'more CPUs, or a partition with more memory per CPU, are needed'
+    assert_includes steps, 'A partition with a longer limit, or checkpoints saved by the program so a rerun picks up ' \
+                           'where it stopped, is the way forward.'
   end
 
   def test_next_steps_cover_each_rule

@@ -305,7 +305,7 @@ module Handlers
 
         with = 'with --mem-per-cpu ' if directive_unknown?
         ", but #{with}the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), " \
-          'so more CPUs, or a partition with more memory per CPU, is needed'
+          'so more CPUs, or a partition with more memory per CPU, are needed'
       end
 
       # A job that completed despite a step running out of memory is told
@@ -332,8 +332,21 @@ module Handlers
       end
 
       def interactive_step(size)
-        "#{oom_lead}Next time, #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
-          "form if it has a memory field#{cpu_cap_note}, or an option with more memory per node, would fit."
+        ask = "#{oom_lead}Next time, #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
+              'form if it has a memory field'
+        cap = session_cap_note
+        return "#{ask}. #{cap}, or an option with more memory per node, would fit." if cap
+
+        "#{ask}, or an option with more memory per node, would fit."
+      end
+
+      # The cap sentence for a session, in what its form offers: CPUs and options.
+      def session_cap_note
+        note = cpu_cap_note
+        return if note.empty?
+
+        need = per_cpu? ? oom_need : oom_cpu_need
+        "The partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so more CPUs on the form"
       end
 
       def cap_fact(cap)
@@ -405,7 +418,8 @@ module Handlers
         longest = Findings.clock(@max_time)
         if usage.limit_seconds && usage.limit_seconds >= @max_time
           "It already had the partition's longest limit (#{longest}), so more time isn't available here. " \
-            'A partition with a longer limit, or checkpoints the program saves, would let it finish.'
+            'A partition with a longer limit, or checkpoints saved by the program so a rerun picks up where it ' \
+            'stopped, is the way forward.'
         else
           "It needs more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
             "A resubmit with a longer limit, no longer than #{longest}, is the next step."

@@ -211,6 +211,17 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_match(/The runs at 1G completed\./, step)
   end
 
+  def test_the_latest_run_sentences_are_statements
+    [[usage('102', name: 'sim', request: GIB, peak: 700 * MIB), nil],
+     [usage('102', name: 'sim', request: GIB, peak: 700 * MIB, interactive: true), true]].each do |latest, sessions|
+      history(usage('103', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB,
+                           interactive: sessions || false), latest)
+      step = check(include_sessions: sessions || false).items.first[:findings].first.next_step
+
+      refute_match(/(?:\A|[.;:,]\s+)(?:ask\sfor|keep\sthe|make\ssure|check\sthe|use\sa)\b/i, step)
+    end
+  end
+
   def test_a_clean_run_goes_before_a_resubmit_there
     history(usage('103', name: 'sim', state: 'OUT_OF_MEMORY', request: 2 * GIB, peak: 2 * GIB),
             usage('102', name: 'sim', request: GIB, peak: 700 * MIB))
