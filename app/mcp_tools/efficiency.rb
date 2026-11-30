@@ -293,7 +293,8 @@ module OodApi
       description "Look over the user's finished jobs from the last few days and report the few things most " \
                   'worth changing: jobs that failed for memory or time, and resources asked for but unused, with ' \
                   'the suggested change. Read-only. Use it when the user asks how their jobs are doing or ' \
-                  "doesn't know what to ask."
+                  "doesn't know what to ask. When a finding says resubmitting the job or editing its script is " \
+                  'the fix, offer to do it with submit_job or the file tools, behind their approval cards.'
       input_schema({
         type:       'object',
         properties: {

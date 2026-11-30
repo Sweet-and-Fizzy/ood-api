@@ -75,7 +75,9 @@ module OodApi
                   'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
                   'its output and errors were written to, with their last lines for a job that is running ' \
                   'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
-                  'they used against what they asked for, with suggested changes'
+                  'they used against what they asked for, with suggested changes. When a finding says resubmitting ' \
+                  'the job or editing its script is the fix, offer to do it with submit_job or the file tools, ' \
+                  'behind their approval cards'
       input_schema({
         type:       'object',
         properties: {

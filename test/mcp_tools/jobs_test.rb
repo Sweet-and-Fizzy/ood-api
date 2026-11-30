@@ -854,9 +854,10 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     assert_match(/^Memory: most used 489M of 256M requested \(191%\), from Slurm accounting$/, text)
     assert_match(/^Findings:\n- It ran out of memory/, text)
-    assert_includes text, 'Ask for --mem=1G (or --mem-per-cpu=1G if the script asks per CPU) next'
-    assert_includes text, "Replace the script's existing memory line rather than adding another. Offer to resubmit"
-    assert_includes text, 'resubmit'
+    assert_includes text, 'The next request should be --mem=1G (or --mem-per-cpu=1G if the script asks per CPU)'
+    assert_includes text, "The script's existing memory line should be replaced, not added to. Resubmitting it"
+    assert_includes text, 'is the fix.'
+    refute_match(/Offer to|(\A|[.!?] )Ask for |Replace the/, text)
     assert_includes text, 'Numbers from Slurm accounting.'
     # The job's own output still follows.
     assert_includes text, "Loading plate data\nKilled\n--- end of output file text"

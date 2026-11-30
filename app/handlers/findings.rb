@@ -44,8 +44,8 @@ module Handlers
     # The failure rules and the session cores note have no threshold a site
     # sets; they are ood-api's own.
     OWN_CREDIT = "(ood-api's rule)"
-    EDIT_OFFER = 'Offer to edit the script.'
-    REPLACE_LINE = "Replace the script's existing memory line rather than adding another."
+    EDIT_NOTE = 'The script can be edited for that.'
+    REPLACE_LINE = "The script's existing memory line should be replaced, not added to."
 
     module_function
 
@@ -363,7 +363,7 @@ module Handlers
       end
 
       def ask_next(what)
-        usage.completed ? "For next time, ask for #{what}" : "#{oom_lead}Ask for #{what} next"
+        usage.completed ? "For next time, ask for #{what}" : "#{oom_lead}The next request should be #{what}"
       end
 
       def oom_lead
@@ -374,8 +374,8 @@ module Handlers
 
       def oom_offer(where = '')
         if usage.interactive then '.'
-        elsif usage.completed then ". #{EDIT_OFFER}"
-        else ". Offer to resubmit it#{where} with that change."
+        elsif usage.completed then ". #{EDIT_NOTE}"
+        else ". Resubmitting it#{where} with that change is the fix."
         end
       end
 
@@ -396,15 +396,15 @@ module Handlers
       # a longer one; any other is offered no more than that limit.
       def time_next_step
         checkpoints = 'have the program save checkpoints so a rerun picks up where it stopped'
-        return "Ask for more time, or #{checkpoints}. Offer to resubmit it with a longer limit." unless @max_time
+        return "It needs more time, or #{checkpoints}. Resubmitting it with a longer limit is the fix." unless @max_time
 
         longest = Findings.clock(@max_time)
         if usage.limit_seconds && usage.limit_seconds >= @max_time
           "It already had the partition's longest limit (#{longest}), so more time isn't available here. " \
             "#{checkpoints.capitalize}, or use a partition with a longer limit."
         else
-          "Ask for more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
-            "Offer to resubmit it with a longer limit, no longer than #{longest}."
+          "It needs more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
+            "Resubmitting it with a longer limit, no longer than #{longest}, is the fix."
         end
       end
 
@@ -440,7 +440,7 @@ module Handlers
                 summary: no_work_words(idle_nodes),
                 evidence: cpu_evidence, unused: cpu_unused,
                 next_step: "For next time, check the script and the program's settings, such as its input paths " \
-                           "and that it starts work on every node. #{EDIT_OFFER}",
+                           "and that it starts work on every node. #{EDIT_NOTE}",
                 rule_text: "Didn't run: CPU under #{NO_WORK_PERCENT}%, or a node with no CPU time #{DEFAULTS_CREDIT}.")
       end
 
@@ -473,10 +473,10 @@ module Handlers
 
       def cores_next_step(serial)
         if serial
-          "For next time, it looks like a serial program, so asking for 1 core should be enough. #{EDIT_OFFER}"
+          "For next time, it looks like a serial program, so asking for 1 core should be enough. #{EDIT_NOTE}"
         else
           "For next time, check the program is told to use all #{usage.cores_asked} cores, such as its thread " \
-            "count or MPI ranks. #{EDIT_OFFER}"
+            "count or MPI ranks. #{EDIT_NOTE}"
         end
       end
 
@@ -526,7 +526,7 @@ module Handlers
                 evidence: "GPU utilization #{Findings.percent(usage.gpu_percent)} across " \
                           "#{Findings.plural(usage.gpus, 'GPU')}#{idle_gpu_words}, from #{usage.source}.",
                 next_step: 'For next time, check the code uses the GPU, for example that it finds the GPU when it ' \
-                           "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_OFFER}",
+                           "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_NOTE}",
                 rule_text: "GPU unused: any GPU at 0%, or GPU use at or under #{Findings.number(rules.gpu_strong)}%, " \
                            "ranks higher; GPU use at or under #{Findings.number(rules.gpu_plain)}% also counts " \
                            "#{credit(:gpu_strong, :gpu_plain)}.")
@@ -576,7 +576,7 @@ module Handlers
 
       def unused_next_step(size)
         replace = " #{REPLACE_LINE}" if directive_unknown?
-        "For next time, #{memory_ask(size, unused_cpu_size)} still leaves room above the peak.#{replace} #{EDIT_OFFER}"
+        "For next time, #{memory_ask(size, unused_cpu_size)} still leaves room above the peak.#{replace} #{EDIT_NOTE}"
       end
 
       def memory_unused_words(used)
@@ -622,7 +622,7 @@ module Handlers
                       "#{Findings.limit_words(usage.limit_seconds)} limit. A shorter limit can help it start sooner.",
           evidence:   "Ran #{run_clock} of a #{limit} limit (#{Findings.percent(used)}), from #{usage.source}.",
           suggestion: { time: time },
-          next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
+          next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_NOTE}",
           rule_text:  "Time unused: at or under #{Findings.number(rules.time_plain)}% of the limit counts, and at " \
                       "or under #{Findings.number(rules.time_strong)}% ranks higher " \
                       "#{credit(:time_strong, :time_plain)}; the suggestion is the run time × " \

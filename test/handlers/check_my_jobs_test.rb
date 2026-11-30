@@ -79,14 +79,26 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_equal([['fit-curves', 'out_of_memory'], ['train-model', 'gpu_unused'], ['align-reads', 'memory_unused']],
                  result.items.map { |i| [i[:job_name], i[:findings].first.rule] })
     assert_equal ['4300019', '4300021', '4300058', '4300060', '4300109', '4300111'], result.items.first[:job_ids].sort
-    assert_equal 'The latest run, at 1G, completed; make sure the script asks for at least that. ' \
-                 'Offer to edit the script.', result.items.first[:findings].first.next_step
+    assert_equal 'The latest run, at 1G, completed; the script should ask for at least that. ' \
+                 'The script can be edited for that.', result.items.first[:findings].first.next_step
     assert_equal ['4300073', '4300074', '4300075', '4300076'], result.items.last[:job_ids].sort
     assert_equal 11, result.looked_at
     assert_equal ['hpc'], result.clusters
     assert_empty result.capped
     assert_empty result.skipped
     assert_equal 0, result.left_out
+  end
+
+  def test_finding_text_states_facts_without_instructions_to_the_assistant
+    demo_history
+
+    steps = Handlers::CheckMyJobs.run(clusters: @clusters, cluster_id: 'hpc', user: 'jesse', days: 7)
+                                 .items.flat_map { |i| i[:findings].map(&:next_step) }
+
+    refute_empty steps
+    steps.each do |step|
+      refute_match(/Offer to|(\A|[.!?] )Ask for |Replace the/, step)
+    end
   end
 
   def test_a_failure_group_names_its_failed_runs
@@ -109,8 +121,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check.items.first[:findings].first.next_step
 
-    assert_equal 'The latest run, at 1G, completed; make sure the script asks for at least that. ' \
-                 'Offer to edit the script.', step
+    assert_equal 'The latest run, at 1G, completed; the script should ask for at least that. ' \
+                 'The script can be edited for that.', step
     refute_match(/resubmit/i, step)
   end
 
@@ -120,8 +132,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check.items.first[:findings].first.next_step
 
-    assert_equal 'The latest run, with a 4-hour limit, completed; make sure the script asks for at least that. ' \
-                 'Offer to edit the script.', step
+    assert_equal 'The latest run, with a 4-hour limit, completed; the script should ask for at least that. ' \
+                 'The script can be edited for that.', step
     assert_equal({ time: '4:00:00' }, check.items.first[:findings].first.suggestion)
     refute_match(/resubmit/i, step)
   end
@@ -156,7 +168,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => 'UNLIMITED' } })
     history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
 
-    assert_includes check.items.first[:findings].first.next_step, 'Offer to resubmit it with a longer limit.'
+    assert_includes check.items.first[:findings].first.next_step, 'Resubmitting it with a longer limit is the fix.'
   end
 
   def test_the_partitions_longest_limit_is_read_in_each_slurm_format
@@ -186,7 +198,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({})
     history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
 
-    assert_includes check.items.first[:findings].first.next_step, 'Offer to resubmit it with a longer limit.'
+    assert_includes check.items.first[:findings].first.next_step, 'Resubmitting it with a longer limit is the fix.'
   end
 
   def test_a_failure_whose_latest_run_failed_is_still_offered_a_resubmit
@@ -195,7 +207,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check.items.first[:findings].first.next_step
 
-    assert_match(/Offer to resubmit it with that change\.\z/, step)
+    assert_match(/Resubmitting it with that change is the fix\.\z/, step)
     assert_match(/The runs at 1G completed\./, step)
   end
 
@@ -205,7 +217,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check(include_sessions: true).items.first[:findings].first.next_step
 
-    refute_match(/resubmit|Offer to edit/i, step)
+    refute_match(/resubmit|can be edited/i, step)
     assert_match(/The latest session, at 1G, completed/, step)
   end
 
@@ -256,7 +268,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     finding = check.items.first[:findings].first
 
-    assert_equal 'The latest run completed; keep the setting it used. Offer to edit the script.', finding.next_step
+    assert_equal 'The latest run completed; keep the setting it used. The script can be edited for that.',
+                 finding.next_step
     assert_empty finding.suggestion
   end
 

@@ -218,7 +218,7 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ mem: '6G' }, f.suggestion)
     assert_match(/step ran out of memory/i, f.summary)
     assert_match(/\AFor next time, ask for --mem=6G/, f.next_step)
-    assert_match(/Offer to edit the script\.\z/, f.next_step)
+    assert_match(/The script can be edited for that\.\z/, f.next_step)
     refute_match(/resubmit|didn't finish/i, f.next_step)
   end
 
@@ -264,7 +264,7 @@ class HandlersFindingsTest < Minitest::Test
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 4, directive: nil))
     assert_equal({ mem: '16G', mem_per_cpu: '4G' }, f.suggestion) # max(8G x 1.5, 8G x 2); per CPU max(3G, 4G)
     assert_match(/--mem=16G \(or --mem-per-cpu=4G if the script asks per CPU\)/, f.next_step)
-    assert_match(/Replace the script's existing memory line rather than adding another\./, f.next_step)
+    assert_match(/The script's existing memory line should be replaced, not added to\./, f.next_step)
     refute_match(/mem-per-gpu/, f.next_step)
   end
 
@@ -272,7 +272,7 @@ class HandlersFindingsTest < Minitest::Test
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 0, directive: nil))
     assert_equal ['mem'], f.suggestion.keys.map(&:to_s)
     refute_match(/--mem-per-cpu/, f.next_step)
-    assert_match(/Replace the script's existing memory line/, f.next_step)
+    assert_match(/The script's existing memory line should be replaced/, f.next_step)
   end
 
   def test_memory_unused_with_an_unknown_directive_gives_both_forms
@@ -280,7 +280,7 @@ class HandlersFindingsTest < Minitest::Test
                        directive: nil)).find { |found| found.rule == 'memory_unused' }
     assert_equal({ mem: '10G', mem_per_cpu: '3G' }, f.suggestion) # 8G x 1.2; 2G per CPU x 1.2
     assert_match(/--mem=10G \(or --mem-per-cpu=3G if the script asks per CPU\) still leaves room/, f.next_step)
-    assert_match(/Replace the script's existing memory line rather than adding another\. Offer to edit/, f.next_step)
+    assert_match(/not added to\. The script can be edited/, f.next_step)
     refute_match(/mem-per-gpu/, f.next_step)
   end
 
@@ -288,7 +288,8 @@ class HandlersFindingsTest < Minitest::Test
     f = findings(usage(state: 'COMPLETED', requested: gib(48), peak: gib(8), trusted: true, cores_asked: 4,
                        directive: 'mem')).find { |found| found.rule == 'memory_unused' }
     assert_equal({ mem: '10G' }, f.suggestion)
-    assert_equal 'For next time, --mem=10G still leaves room above the peak. Offer to edit the script.', f.next_step
+    assert_equal 'For next time, --mem=10G still leaves room above the peak. The script can be edited for that.',
+                 f.next_step
   end
 
   def test_mem_per_gpu_without_a_gpu_count_gets_no_memory_suggestion
@@ -413,19 +414,19 @@ class HandlersFindingsTest < Minitest::Test
     assert_match(/already had the partition's longest limit \(48:00:00\)/, f.next_step)
     assert_match(/checkpoints/, f.next_step)
     assert_match(/partition with a longer limit/, f.next_step)
-    refute_match(/resubmit|longer limit,|Ask for more time/i, f.next_step)
+    refute_match(/resubmit|longer limit,|needs more time/i, f.next_step)
   end
 
   def test_a_timeout_below_the_longest_limit_is_offered_no_more_than_it
     f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600), max_time: 2 * 86_400)
     assert_match(/up to the partition's longest limit of 48:00:00/, f.next_step)
-    assert_match(/Offer to resubmit it with a longer limit, no longer than 48:00:00\.\z/, f.next_step)
+    assert_match(/Resubmitting it with a longer limit, no longer than 48:00:00, is the fix\.\z/, f.next_step)
   end
 
   def test_a_timeout_with_no_known_longest_limit_is_as_before
     f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600))
-    assert_equal 'Ask for more time, or have the program save checkpoints so a rerun picks up where it stopped. ' \
-                 'Offer to resubmit it with a longer limit.', f.next_step
+    assert_equal 'It needs more time, or have the program save checkpoints so a rerun picks up where it stopped. ' \
+                 'Resubmitting it with a longer limit is the fix.', f.next_step
   end
 
   def per_cpu_oom(max_mem_per_cpu:, **given)
@@ -436,7 +437,7 @@ class HandlersFindingsTest < Minitest::Test
   def test_per_cpu_oom_with_a_cap_above_the_request_is_capped
     f = per_cpu_oom(max_mem_per_cpu: gib(6))
     assert_equal({ mem_per_cpu: '6G' }, f.suggestion)
-    assert_match(/Ask for --mem-per-cpu=6G next/, f.next_step)
+    assert_match(/The next request should be --mem-per-cpu=6G/, f.next_step)
     assert_match(/the partition allows at most 6G per CPU \(this needs 8G\)/, f.next_step)
     assert_match(/more CPUs/, f.next_step)
   end
@@ -444,11 +445,11 @@ class HandlersFindingsTest < Minitest::Test
   def test_per_cpu_oom_already_at_the_cap_asks_for_more_cpus
     f = per_cpu_oom(max_mem_per_cpu: gib(4))
     assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
-    refute_match(/Ask for --mem-per-cpu=4G next/, f.next_step)
+    refute_match(/The next request should be --mem-per-cpu=4G/, f.next_step)
     assert_match(/already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
     assert_match(%r{--mem-per-cpu=4G with --ntasks/--cpus-per-task giving at least 4 CPUs, or use a partition},
                  f.next_step)
-    assert_match(/Offer to resubmit it with that change\.\z/, f.next_step)
+    assert_match(/Resubmitting it with that change is the fix\.\z/, f.next_step)
   end
 
   def test_per_cpu_oom_with_a_cap_below_the_request_sizes_the_cpus_at_the_cap
@@ -472,7 +473,7 @@ class HandlersFindingsTest < Minitest::Test
     assert_match(/session already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
     assert_match(/at least 4 CPUs on the session form/, f.next_step)
     refute_match(/resubmit/i, f.next_step)
-    refute_includes f.next_step, Handlers::Findings::EDIT_OFFER
+    refute_includes f.next_step, Handlers::Findings::EDIT_NOTE
   end
 
   def test_an_interactive_per_cpu_oom_below_the_cap_names_the_real_cap
@@ -485,7 +486,7 @@ class HandlersFindingsTest < Minitest::Test
     f = per_cpu_oom(max_mem_per_cpu: gib(4), state: 'COMPLETED', step_states: ['COMPLETED', 'OUT_OF_MEMORY'])
     assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
     assert_match(/\AFor next time, /, f.next_step)
-    assert_includes f.next_step, Handlers::Findings::EDIT_OFFER
+    assert_includes f.next_step, Handlers::Findings::EDIT_NOTE
   end
 
   def test_per_cpu_oom_under_the_cap_is_unchanged
@@ -501,7 +502,7 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ mem: '16G', mem_per_cpu: '6G' }, f.suggestion)
     assert_match(/--mem=16G \(or --mem-per-cpu=6G/, f.next_step)
     assert_match(/allows at most 6G per CPU \(this needs 8G\)/, f.next_step)
-    assert_operator f.next_step.index('allows at most'), :<, f.next_step.index('Replace the script')
+    assert_operator f.next_step.index('allows at most'), :<, f.next_step.index("The script's existing memory")
   end
 
   def test_unknown_directive_oom_at_the_cap_offers_no_per_cpu_size_that_died

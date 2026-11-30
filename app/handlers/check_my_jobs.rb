@@ -25,6 +25,8 @@ module Handlers
     # Failures come first, but unused resources always get some room.
     MAX_FAILURE_ITEMS = 3
     SKIPPED = "job history isn't available"
+    # Where the finding's closing sentence about the fix begins.
+    FIX_SENTENCE = /\s(?:The script can be edited|Resubmitting it)/
 
     module_function
 
@@ -217,12 +219,14 @@ module Handlers
         run = used.interactive ? 'session' : 'run'
         step = "The latest #{run}#{time ? limit_setting(used) : memory_setting(used)}"
         step += setting?(used, time) ? " completed; #{ask_at_least(used)}" : ' completed; keep the setting it used.'
-        step += " #{Findings::EDIT_OFFER}" unless used.interactive
+        step += " #{Findings::EDIT_NOTE}" unless used.interactive
         Findings::Finding.new(**finding.to_h, next_step: step, suggestion: latest_suggestion(used, time))
       end
 
       def ask_at_least(used)
-        used.interactive ? 'ask for at least that on the session form.' : 'make sure the script asks for at least that.'
+        return 'at least that should be asked for on the session form.' if used.interactive
+
+        'the script should ask for at least that.'
       end
 
       def setting?(used, time)
@@ -271,9 +275,9 @@ module Handlers
                                                                       "The runs at #{listed} completed."))
       end
 
-      # What the assistant is told it may offer stays last.
+      # The sentence about the fix stays last.
       def before_offer(next_step, sentence)
-        at = next_step.index(' Offer to')
+        at = next_step.index(FIX_SENTENCE)
         at ? "#{next_step[0...at]} #{sentence}#{next_step[at..]}" : "#{next_step} #{sentence}"
       end
 
