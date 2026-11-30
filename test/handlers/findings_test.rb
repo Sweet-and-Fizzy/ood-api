@@ -134,7 +134,7 @@ class HandlersFindingsTest < Minitest::Test
   def test_the_demo_oom_job_is_found_from_its_step
     f = only(demo_usage('4300019'))
     assert_equal ['out_of_memory', :strong, true], [f.rule, f.strength, f.failure]
-    assert_equal({ mem: '1G' }, f.suggestion)
+    assert_equal({ mem: '1G', mem_per_cpu: '1G' }, f.suggestion) # the dashboard's script isn't visible
     assert_match(/resubmit/i, f.next_step)
   end
 
@@ -204,6 +204,37 @@ class HandlersFindingsTest < Minitest::Test
                        directive: 'mem-per-gpu')).find { |found| found.rule == 'memory_unused' }
     assert_equal({ mem_per_gpu: '3G' }, f.suggestion) # 2G per GPU × 1.2
     assert_match(/--mem-per-gpu=3G/, f.next_step)
+  end
+
+  def test_oom_with_an_unknown_directive_gives_both_forms_and_says_to_replace
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 4, directive: nil))
+    assert_equal({ mem: '16G', mem_per_cpu: '4G' }, f.suggestion) # max(8G x 1.5, 8G x 2); per CPU max(3G, 4G)
+    assert_match(/--mem=16G \(or --mem-per-cpu=4G if the script asks per CPU\)/, f.next_step)
+    assert_match(/Replace the script's existing memory line rather than adding another\./, f.next_step)
+    refute_match(/mem-per-gpu/, f.next_step)
+  end
+
+  def test_unknown_directive_without_a_per_cpu_figure_gives_mem_only_with_the_replace_line
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 0, directive: nil))
+    assert_equal ['mem'], f.suggestion.keys.map(&:to_s)
+    refute_match(/--mem-per-cpu/, f.next_step)
+    assert_match(/Replace the script's existing memory line/, f.next_step)
+  end
+
+  def test_memory_unused_with_an_unknown_directive_gives_both_forms
+    f = findings(usage(state: 'COMPLETED', requested: gib(48), peak: gib(8), trusted: true, cores_asked: 4,
+                       directive: nil)).find { |found| found.rule == 'memory_unused' }
+    assert_equal({ mem: '10G', mem_per_cpu: '3G' }, f.suggestion) # 8G x 1.2; 2G per CPU x 1.2
+    assert_match(/--mem=10G \(or --mem-per-cpu=3G if the script asks per CPU\) still leaves room/, f.next_step)
+    assert_match(/Replace the script's existing memory line rather than adding another\. Offer to edit/, f.next_step)
+    refute_match(/mem-per-gpu/, f.next_step)
+  end
+
+  def test_a_known_mem_directive_keeps_the_plain_wording
+    f = findings(usage(state: 'COMPLETED', requested: gib(48), peak: gib(8), trusted: true, cores_asked: 4,
+                       directive: 'mem')).find { |found| found.rule == 'memory_unused' }
+    assert_equal({ mem: '10G' }, f.suggestion)
+    assert_equal 'For next time, --mem=10G still leaves room above the peak. Offer to edit the script.', f.next_step
   end
 
   def test_mem_per_gpu_without_a_gpu_count_gets_no_memory_suggestion

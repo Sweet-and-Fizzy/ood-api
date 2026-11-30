@@ -81,7 +81,8 @@ module Handlers
           limit_seconds: duration(row['Timelimit'])&.round, limit_unlimited: upper(row['Timelimit']) == 'UNLIMITED',
           cores_asked: count(row['ReqCPUS']),
           cores_allocated: count(row['AllocCPUS']), nodes: count(row['NNodes']),
-          memory_directive: memory_directive(row['SubmitLine'], script_text), partition: row['Partition'],
+          memory_directive: memory_directive(row['SubmitLine'], script_text, row['ReqMem']),
+          partition: row['Partition'],
           interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX) || no_batch_step?(steps)
         }.merge(tres(row), step_figures(steps))
       end
@@ -220,14 +221,25 @@ module Handlers
       # Command-line options override the script's, as in sbatch. What
       # --wrap runs is the job's command, not sbatch's options. A script is
       # the user's own text, so nothing in it stops the rest being read.
-      def memory_directive(submit_line, script_text)
+      # When neither names a memory option (a script sbatch read from stdin
+      # is gone) the answer is nil, not --mem, except that a ReqMem from
+      # before 21.08 says per CPU or per node by its c or n suffix.
+      def memory_directive(submit_line, script_text, req_mem = nil)
         given = JobDetails.command_line(submit_line.to_s.strip.empty? ? nil : submit_line)[:options].map(&:first)
         script = script_text ? JobDetails.sbatch_lines(script_text).flatten : []
         flag = given.grep(MEMORY_FLAG).last || script.grep(MEMORY_FLAG).last
-        per = flag && MEMORY_FLAG.match(flag)[:per]
-        per ? "mem-per-#{per}" : 'mem'
+        flag ? named_directive(flag) : suffix_directive(req_mem)
       rescue StandardError
-        'mem'
+        nil
+      end
+
+      def named_directive(flag)
+        per = MEMORY_FLAG.match(flag)[:per]
+        per ? "mem-per-#{per}" : 'mem'
+      end
+
+      def suffix_directive(req_mem)
+        { 'c' => 'mem-per-cpu', 'n' => 'mem' }[REQUESTED.match(req_mem.to_s.strip)&.[](:per)&.downcase]
       end
 
       def per_node(total, nodes)

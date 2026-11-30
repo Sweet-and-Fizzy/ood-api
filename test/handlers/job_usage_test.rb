@@ -195,7 +195,7 @@ class HandlersJobUsageTest < Minitest::Test
                'jesse', 'run', '', '/home/jesse')
     stub_sacct(jobs: '', jobs_without_submit_line: old, steps: line('9.batch', 'COMPLETED', '1', '1000', '00:01:00'))
     usage = Handlers::Jobs.usage_for(@cluster, ['9']).fetch('9')
-    assert_equal 'mem', usage.memory_directive
+    assert_nil usage.memory_directive
     assert_equal 1000, usage.memory_peak
   end
 
@@ -293,7 +293,22 @@ class HandlersJobUsageTest < Minitest::Test
 
   def test_wrapped_command_is_not_read_for_directives
     usage = Handlers::JobUsage.of(job_row(SubmitLine: 'sbatch --wrap "srun --mem-per-cpu=1G x"'), [])
-    assert_equal 'mem', usage.memory_directive
+    assert_nil usage.memory_directive
+  end
+
+  def test_directive_is_nil_when_nothing_names_one
+    dashboard = '/usr/bin/sbatch -D /x -J fit -p cpu -t 00:30:00 --export NONE --parsable'
+    assert_nil Handlers::JobUsage.of(job_row(SubmitLine: dashboard), []).memory_directive
+    assert_nil Handlers::JobUsage.of(job_row(SubmitLine: dashboard), [], script_text: "#!/bin/bash\necho hi\n")
+                                 .memory_directive
+    assert_nil Handlers::JobUsage.of(job_row(SubmitLine: nil), []).memory_directive
+  end
+
+  def test_pre_2108_req_mem_suffix_names_the_directive
+    assert_equal 'mem-per-cpu', Handlers::JobUsage.of(job_row(ReqMem: '12Gc', SubmitLine: nil), []).memory_directive
+    assert_equal 'mem', Handlers::JobUsage.of(job_row(ReqMem: '12Gn', SubmitLine: nil), []).memory_directive
+    assert_equal 'mem', Handlers::JobUsage.of(job_row(ReqMem: '12Gc', SubmitLine: 'sbatch --mem=12G x'), [])
+                                          .memory_directive
   end
 
   def test_a_summary_without_nodes_falls_back_to_sacct
@@ -364,7 +379,7 @@ used_memory: 16 * gib }
   def test_a_script_moved_by_chdir_is_not_read
     stub_sacct(jobs: job_line('6', submit_line: 'sbatch -D /elsewhere run.sh', work_dir: '/elsewhere'), steps: '')
     Handlers::Files.expects(:read).never
-    assert_equal 'mem', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+    assert_nil Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
   end
 
   def test_recorded_zero_cpu_time_is_zero_percent
@@ -377,7 +392,7 @@ used_memory: 16 * gib }
   def test_usage_for_survives_an_unreadable_script
     stub_sacct(jobs: job_line('6', submit_line: 'sbatch /home/jesse/run.sh'), steps: '')
     Handlers::Files.stubs(:read).raises(Handlers::NotFoundError, 'File not found')
-    assert_equal 'mem', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
+    assert_nil Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
   end
 
   def test_node_memory_is_the_smallest_node

@@ -68,8 +68,14 @@ is set to use them all, and is given no smaller number of cores.
 
 Suggestions are written the way the job asked: `--mem` (per node),
 `--mem-per-cpu` or `--mem-per-gpu`, read from the job's submit line and then the
-`#SBATCH` lines in its script, defaulting to `--mem`. Never more than one, since
-sbatch takes only one. For `--mem-per-gpu` the size is the per-node figure
+`#SBATCH` lines in its script. Never more than one, since sbatch takes only
+one. When neither names a memory option (a script sbatch read from stdin, as
+the Dashboard submits, can't be seen), the directive is unknown: the finding
+gives both forms, such as `--mem=10G (or --mem-per-cpu=3G if the script asks per
+CPU)`, with the per-CPU form only when the cores are known, says to replace the
+script's existing memory line rather than add one, and never suggests
+`--mem-per-gpu`. A Slurm before 21.08 that records ReqMem with a `c` or `n`
+suffix names the directive that way. For `--mem-per-gpu` the size is the per-node figure
 divided by the GPUs on each node. When the GPU count wasn't recorded there is no
 size per GPU to give, so the finding gives no memory suggestion, and its
 evidence still names `--mem-per-gpu`. For `--mem-per-cpu` with Jobstats data, the peak is the largest memory used per

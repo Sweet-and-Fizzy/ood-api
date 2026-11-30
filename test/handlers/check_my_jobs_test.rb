@@ -97,7 +97,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     assert_equal ['4300109', '4300058', '4300019'], item[:failed_ids]
     assert_equal 6, item[:runs]
-    assert_equal({ mem: '1G' }, item[:findings].first.suggestion)
+    # The dashboard's script isn't visible, so both forms.
+    assert_equal({ mem: '1G', mem_per_cpu: '1G' }, item[:findings].first.suggestion)
   end
 
   def test_recent_job_ids_are_plain_ids_most_recent_first

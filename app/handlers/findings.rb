@@ -45,6 +45,7 @@ module Handlers
     # sets; they are ood-api's own.
     OWN_CREDIT = "(ood-api's rule)"
     EDIT_OFFER = 'Offer to edit the script.'
+    REPLACE_LINE = "Replace the script's existing memory line rather than adding another."
 
     module_function
 
@@ -195,7 +196,7 @@ module Handlers
         size = oom_size
         finding('out_of_memory', :strong,
                 failure: true, summary: oom_summary, evidence: "#{reason}. #{memory_evidence}",
-                next_step: oom_next_step(size), suggestion: size ? { memory_key => size } : {},
+                next_step: oom_next_step(size), suggestion: size ? memory_suggestion(size, oom_cpu_size) : {},
                 rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, a step was stopped by Slurm ' \
                            "at or above its memory request, or slurmstepd reported a memory kill #{OWN_CREDIT}; " \
                            'the next request is the larger of the request × 1.5 and the peak × 2, rounded up ' \
@@ -256,10 +257,15 @@ module Handlers
           "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
             'form if it has a memory field, or choose an option with more memory per node.'
         elsif size
-          "#{ask_next("#{memory_flag}=#{size}")}, the larger of the request × 1.5 and the peak × 2#{oom_offer}"
+          "#{oom_ask(size)}#{oom_offer}"
         else
           "#{ask_next('more memory')}#{oom_offer}"
         end
+      end
+
+      def oom_ask(size)
+        replace = ". #{REPLACE_LINE.chomp('.')}" if directive_unknown?
+        "#{ask_next(memory_ask(size, oom_cpu_size))}, the larger of the request × 1.5 and the peak × 2#{replace}"
       end
 
       def ask_next(what)
@@ -449,9 +455,18 @@ module Handlers
 
         finding('memory_unused', :plain,
                 summary: memory_unused_words(used),
-                evidence: memory_evidence, suggestion: { memory_key => size }, unused: memory_unused_hours,
-                next_step: "For next time, #{memory_flag}=#{size} still leaves room above the peak. #{EDIT_OFFER}",
+                evidence: memory_evidence, suggestion: unused_suggestion(size), unused: memory_unused_hours,
+                next_step: unused_next_step(size),
                 rule_text: memory_rule_text)
+      end
+
+      def unused_suggestion(size)
+        memory_suggestion(size, unused_cpu_size)
+      end
+
+      def unused_next_step(size)
+        replace = " #{REPLACE_LINE}" if directive_unknown?
+        "For next time, #{memory_ask(size, unused_cpu_size)} still leaves room above the peak.#{replace} #{EDIT_OFFER}"
       end
 
       def memory_unused_words(used)
@@ -553,6 +568,45 @@ module Handlers
       end
 
       # ---- memory in the job's own unit ----
+
+      # Neither the submit line nor a readable script named a memory option
+      # (a script sbatch read from stdin is gone), so the job may have asked
+      # per node or per CPU; both are given, and never --mem-per-gpu.
+      def directive_unknown?
+        usage.memory_directive.nil?
+      end
+
+      def memory_ask(size, cpu_size)
+        return "#{memory_flag}=#{size}" unless directive_unknown?
+
+        cpu_size ? "--mem=#{size} (or --mem-per-cpu=#{cpu_size} if the script asks per CPU)" : "--mem=#{size}"
+      end
+
+      def memory_suggestion(size, cpu_size)
+        return { memory_key => size } unless directive_unknown? && cpu_size
+
+        { mem: size, mem_per_cpu: cpu_size }
+      end
+
+      # The per-CPU figures for an unknown directive, from the request and
+      # peak per CPU; nil when the cores or the peak per CPU aren't known.
+      def request_cpu
+        cores_per_node && usage.memory_per_node && (usage.memory_per_node / cores_per_node)
+      end
+
+      def unused_cpu_size
+        return unless directive_unknown? && request_cpu && usage.memory_peak_cpu
+
+        size = Findings.memory_request(usage.memory_peak_cpu * rules.memory_headroom)
+        size if Jobs.memory_bytes(size) < request_cpu
+      end
+
+      def oom_cpu_size
+        return unless directive_unknown? && request_cpu
+
+        figures = [request_cpu * 1.5, usage.memory_peak_cpu&.*(2)].compact
+        Findings.memory_request(figures.max)
+      end
 
       def per_cpu?
         usage.memory_directive == 'mem-per-cpu' && cores_per_node
