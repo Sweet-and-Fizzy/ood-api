@@ -1100,6 +1100,25 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # Browser profiles, shell histories and the credential stores of data
+  # transfer, cloud, package and assistant tools hold passwords and tokens.
+  def test_more_credential_stores_are_denied_to_reads
+    ['.mozilla/firefox/x.default/logins.json', '.config/google-chrome/Default/Cookies',
+     '.config/chromium/Default/Login Data', '.config/BraveSoftware/Brave-Browser/Default/Cookies',
+     '.bash_history', '.zsh_history', '.python_history', '.psql_history', '.mysql_history', '.lesshst',
+     '.node_repl_history', '.irods/irods_environment.json', '.irods/.irodsA', '.globus/usercred.pem',
+     '.globus-native-apps.cfg', '.s3cfg', '.boto', '.config/hub', '.kaggle/kaggle.json', '.cargo/credentials',
+     '.cargo/credentials.toml', '.gem/credentials', '.m2/settings.xml', '.terraform.d/credentials.tfrc.json',
+     '.mc/config.json', '.oci/config', '.claude/.credentials.json', '.codex/auth.json',
+     '.local/share/keyrings/login.keyring', '.password-store/email.gpg'].each do |rel|
+      with_fake_home { |home| assert_read_denied(File.join(home, rel)) }
+    end
+    ['.cargo/config.toml', '.gem/specs/x', '.m2/repository/x.jar', '.config/hubble.yml', 'history.txt',
+     '.terraform.d/plugins/x'].each do |rel|
+      with_fake_home { |home| assert_read_allowed(File.join(home, rel)) }
+    end
+  end
+
   # Startup code is refused to writes only: reading it is how a question like
   # "why won't my package import" gets answered.
   def test_startup_code_can_be_read_but_not_written

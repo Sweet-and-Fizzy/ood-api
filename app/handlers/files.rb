@@ -686,7 +686,15 @@ module Handlers
       '.local/share/jupyter/notebook_secret',
       # Name where later installs download code from, and can hold proxy
       # passwords or tokens in channel and index URLs.
-      '.condarc'
+      '.condarc',
+      # Shell and interpreter histories, which hold passwords and tokens
+      # typed or pasted on a command line.
+      '.bash_history', '.zsh_history', '.python_history', '.psql_history', '.mysql_history', '.lesshst',
+      '.node_repl_history',
+      # Globus, S3, Google Cloud Storage (boto) and hub (GitHub) credentials.
+      '.globus-native-apps.cfg', '.s3cfg', '.boto', '.config/hub',
+      # Package registry tokens for RubyGems and Maven, and Terraform's.
+      '.gem/credentials', '.m2/settings.xml', '.terraform.d/credentials.tfrc.json'
     ].freeze
 
     DENIED_DIRS = [
@@ -716,7 +724,14 @@ module Handlers
       '.aws', '.azure', '.config/gcloud', '.kube', '.docker', '.gnupg',
       '.config/gh', '.config/rclone', '.apptainer/keys', '.singularity/sypgp',
       # pip's and uv's config can hold an index URL with credentials.
-      '.config/pip', '.pip', '.config/uv'
+      '.config/pip', '.pip', '.config/uv',
+      # Browser profiles, with saved passwords and session cookies.
+      '.mozilla', '.config/google-chrome', '.config/chromium', '.config/BraveSoftware',
+      # Data transfer and object store credentials: iRODS, Globus, Kaggle,
+      # MinIO's mc and Oracle Cloud.
+      '.irods', '.globus', '.kaggle', '.mc', '.oci',
+      # Coding assistants' logins and the desktop keyring and pass stores.
+      '.claude', '.codex', '.local/share/keyrings', '.password-store'
     ].freeze
 
     # Patterns of the full deny-list, matched against the lower-cased path
@@ -725,11 +740,13 @@ module Handlers
     DENIED_PATTERNS = [
       # ipyparallel's connection files, whose key lets the holder run code
       # on the engines.
-      %r{\A\.ipython/profile_[^/]+/security(/.*)?\z}m
+      %r{\A\.ipython/profile_[^/]+/security(/.*)?\z}m,
+      # Cargo's registry token, as credentials or credentials.toml.
+      %r{\A\.cargo/credentials[^/]*\z}m
     ].freeze
 
-    # The directories DENIED_PATTERNS match, in the form a directory search takes.
-    DENIED_GLOBS = ['.ipython/profile_*/security'].freeze
+    # The paths DENIED_PATTERNS match, in the form a directory search takes.
+    DENIED_GLOBS = ['.ipython/profile_*/security', '.cargo/credentials*'].freeze
 
     # Code that runs when a program starts, refused to writes only. Reading
     # it is how the assistant answers "why won't my package import" or "why
