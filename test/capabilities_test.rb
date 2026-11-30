@@ -693,6 +693,11 @@ class CapabilitiesTest < Minitest::Test
     end
   end
 
+  # The two surfaces offer the same operations: every tool has a route.
+  def test_every_tool_has_a_rest_route
+    assert_equal OodApi::Capabilities::ALL_TOOLS.sort, OodApi::App.rest_tools.to_a.sort
+  end
+
   def test_routes_without_a_tool_are_not_gated
     get '/api/v1/context'
 

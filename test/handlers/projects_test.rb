@@ -320,6 +320,27 @@ class HandlersProjectsTest < Minitest::Test
     assert_raises(Handlers::NotFoundError) { Projects.launcher('abc12345', '../../x') }
   end
 
+  def test_launcher_in_a_project_the_site_does_not_allow_is_forbidden
+    outside = File.realpath(Dir.mktmpdir('ood-projects-outside'))
+    launcher(project('abc12345', 'Elsewhere', dir: outside), 'aaaa0001', 'Fit plates')
+    lookup('abc12345' => outside)
+
+    error = assert_raises(Handlers::ForbiddenError) { Projects.launcher('abc12345', 'aaaa0001') }
+    assert_equal 'project abc12345 is unavailable: its directory is outside the places this site lets the ' \
+                 'assistant read', error.message
+  ensure
+    FileUtils.rm_rf(outside)
+  end
+
+  def test_launcher_in_a_project_that_cannot_be_read_says_which_project
+    dir = File.join(@home, 'projects', 'abc12345')
+    FileUtils.mkdir_p(File.join(dir, '.ondemand'))
+    lookup('abc12345' => dir)
+
+    error = assert_raises(Projects::ProjectUnavailable) { Projects.launcher('abc12345', 'aaaa0001') }
+    assert_match(/\Aproject abc12345 is unavailable: .*manifest/, error.message)
+  end
+
   def test_the_data_root_follows_the_dashboards_env_file
     assert_equal Pathname.new(File.join(@data, 'projects')), Projects.data_root
   end

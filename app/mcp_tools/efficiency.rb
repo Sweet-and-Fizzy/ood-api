@@ -312,12 +312,11 @@ module OodApi
       def self.run(cluster_id: nil, days: nil, include_sessions: false, **_params)
         # The handler builds on Efficiency, so it is loaded once this file is.
         require_relative '../handlers/check_my_jobs'
-        days = Handlers::Jobs::HISTORY_DAYS if days.nil?
         result = audited('check_my_jobs', cluster: cluster_id) do
           Handlers::CheckMyJobs.run(clusters: SiteClusters.all, cluster_id: cluster_id, user: scheduler_user,
                                     days: days, include_sessions: include_sessions == true)
         end
-        text_response(answer(result, days.to_i))
+        text_response(answer(result, result.days))
       end
 
       def self.answer(result, days)

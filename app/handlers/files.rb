@@ -158,11 +158,15 @@ module Handlers
         @matches.size >= FIND_MAX_RESULTS || @searched >= FIND_MAX_DIRECTORIES
       end
 
-      # A refused starting directory is the caller's error; a refused one
-      # below it is skipped and counted.
+      # A refused starting directory is the caller's error, as is a start
+      # that is not a directory; a refused one below it is skipped and counted.
       def entries_of(dir, depth)
         entries = Files.list(path: dir)
-        return nil unless entries.is_a?(Array)
+        unless entries.is_a?(Array)
+          raise ValidationError, 'path is not a directory' if depth.zero?
+
+          return nil
+        end
 
         @searched += 1
         entries

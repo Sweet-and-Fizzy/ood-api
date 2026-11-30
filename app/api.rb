@@ -10,6 +10,7 @@ require 'rack/multipart'
 require 'json'
 require 'etc'
 require 'fileutils'
+require 'set'
 require 'ood_core'
 require_relative '../lib/api_token'
 require_relative '../lib/app_auth'
@@ -24,6 +25,11 @@ require_relative 'handlers/job_details'
 require_relative 'handlers/files'
 require_relative 'handlers/env'
 require_relative 'handlers/context'
+require_relative 'handlers/check_my_jobs'
+require_relative 'handlers/sessions'
+require_relative 'handlers/software'
+require_relative 'handlers/usage'
+require_relative 'handlers/projects'
 
 module OodApi
   # Refuses multipart bodies before Sinatra sees them. Rack parses a multipart
@@ -117,7 +123,21 @@ module OodApi
     #
     #   get '/api/v1/jobs', tool: 'list_jobs' do ... end
     set(:tool) do |name|
+      rest_tools << name
       condition { require_tool!(name) }
+    end
+
+    # A route that serves more than one tool names them all, and picks the
+    # one a request is for in its own body, with require_tool!.
+    #
+    #   post '/api/v1/files', tools: ['create_directory', 'write_file'] do ... end
+    set(:tools) do |*names|
+      rest_tools.merge(names)
+    end
+
+    # The names of the tools the routes below serve.
+    def self.rest_tools
+      @rest_tools ||= Set.new
     end
 
     # See OodApi::OriginCheck. Applied to state-changing requests; a
@@ -256,21 +276,30 @@ module OodApi
     # ValidationError. Enumerating them centrally is what keeps that from
     # silently recurring as routes are added.
     {
-      Handlers::NotFoundError             => [404, 'not_found'],
-      Handlers::ValidationError           => [400, 'bad_request'],
-      Handlers::ForbiddenError            => [403, 'forbidden'],
-      Handlers::PayloadTooLargeError      => [413, 'payload_too_large'],
-      Handlers::StorageError              => [507, 'insufficient_storage'],
-      Handlers::FilesystemError           => [503, 'service_unavailable'],
-      Handlers::ConfigurationError        => [503, 'service_unavailable'],
-      Handlers::AdapterError              => [503, 'service_unavailable'],
+      Handlers::NotFoundError                 => [404, 'not_found'],
+      Handlers::ValidationError               => [400, 'bad_request'],
+      Handlers::ForbiddenError                => [403, 'forbidden'],
+      Handlers::PayloadTooLargeError          => [413, 'payload_too_large'],
+      Handlers::StorageError                  => [507, 'insufficient_storage'],
+      Handlers::FilesystemError               => [503, 'service_unavailable'],
+      Handlers::ConfigurationError            => [503, 'service_unavailable'],
+      Handlers::AdapterError                  => [503, 'service_unavailable'],
       # Same status as its parent, listed so the mapping survives any future
       # change to AdapterError's default.
-      Handlers::SchedulerUnavailableError => [503, 'service_unavailable']
+      Handlers::SchedulerUnavailableError     => [503, 'service_unavailable'],
+      Handlers::Projects::LauncherUnavailable => [503, 'service_unavailable'],
+      Handlers::Projects::ProjectUnavailable  => [503, 'service_unavailable']
     }.each do |klass, (code, type)|
       error klass do
         halt_error(code, type, env['sinatra.error'].message)
       end
+    end
+
+    # The Project Manager's list of projects, or a project's own files, could
+    # not be read. That says nothing about whether the user has projects.
+    error Handlers::Projects::Unavailable do
+      halt_error(503, 'service_unavailable',
+                 "The Project Manager's projects could not be read: #{env['sinatra.error'].message}")
     end
 
     error Sinatra::NotFound do
@@ -396,6 +425,19 @@ module OodApi
         )
       end
       { data: jobs.map { |j| job_json(j, cluster) } }.to_json
+    end
+
+    # Declared before /jobs/:id, which would otherwise take "check" as a job id.
+    get '/api/v1/jobs/check', tool: 'check_my_jobs' do
+      cluster = scalar_param!(:cluster)
+      cluster = nil if cluster.to_s.empty?
+      days = text_param!(:days)
+
+      result = Handlers::Audit.log(op: 'check_my_jobs', user: current_user, source: 'rest', cluster: cluster) do
+        Handlers::CheckMyJobs.run(clusters: self.class.clusters, cluster_id: cluster, user: OodApi::ProcessUser.name,
+                                  days: days, include_sessions: truthy_param?(:include_sessions))
+      end
+      { data: check_json(result) }.to_json
     end
 
     get '/api/v1/jobs/:id', tool: 'get_job' do
@@ -547,9 +589,22 @@ module OodApi
       halt_bad_request(e.message)
     end
 
+    # Find files by name under a directory
+    get '/api/v1/files/find', tool: 'find_files' do
+      path = path_param!
+      name = text_param!(:name)
+      halt_bad_request('Missing name parameter') if name.nil? || name.empty?
+
+      result = Handlers::Audit.log(op: 'find_files', user: current_user, source: 'rest', path: path) do
+        Handlers::Files.find(path: path, name: name)
+      end
+      { data: { matches:   result[:matches].map { |entry| file_json(entry) },
+                truncated: result[:truncated], skipped: result[:skipped] } }.to_json
+    end
+
     # Create file or directory
     # Makes a directory or an empty file, which are different tools over MCP.
-    post '/api/v1/files' do
+    post '/api/v1/files', tools: ['create_directory', 'write_file'] do
       require_tool!(params[:type] == 'directory' ? 'create_directory' : 'write_file')
       path = path_param!
 
@@ -612,6 +667,70 @@ module OodApi
         Handlers::Env.get(name: params[:name])
       end
       { data: result }.to_json
+    end
+
+    # ============ Interactive Sessions ============
+
+    get '/api/v1/sessions', tool: 'list_interactive_sessions' do
+      sessions = Handlers::Audit.log(op: 'list_interactive_sessions', user: current_user, source: 'rest') do
+        Handlers::Sessions.list(clusters: self.class.clusters)
+      end
+      { data: sessions.map { |s| session_json(s) } }.to_json
+    end
+
+    get '/api/v1/interactive_apps', tool: 'list_interactive_apps' do
+      apps = Handlers::Audit.log(op: 'list_interactive_apps', user: current_user, source: 'rest') do
+        Handlers::Sessions.apps
+      end
+      { data: apps.map { |a| interactive_app_json(a) } }.to_json
+    end
+
+    # ============ Software ============
+
+    get '/api/v1/software', tool: 'list_software' do
+      name = text_param!(:name)
+      cluster = scalar_param!(:cluster)
+
+      result = Handlers::Audit.log(op: 'list_software', user: current_user, source: 'rest', cluster: cluster) do
+        Handlers::Software.find(clusters: self.class.clusters, name: name, cluster_id: cluster)
+      end
+      { data: software_json(result) }.to_json
+    end
+
+    # ============ Quotas and Balances ============
+
+    get '/api/v1/usage', tool: 'get_quota_and_balance' do
+      usage = Handlers::Audit.log(op: 'get_quota_and_balance', user: current_user, source: 'rest') do
+        Handlers::Usage.for(current_user)
+      end
+      { data: usage_json(usage) }.to_json
+    end
+
+    # ============ Projects ============
+
+    get '/api/v1/projects', tool: 'list_projects' do
+      result = Handlers::Audit.log(op: 'list_projects', user: current_user, source: 'rest') do
+        Handlers::Projects.list
+      end
+      { data: { projects: result[:projects].map { |p| project_json(p) }, more: result[:more] } }.to_json
+    end
+
+    get '/api/v1/projects/:id', tool: 'get_project' do
+      details = Handlers::Audit.log(op: 'get_project', user: current_user, source: 'rest', project_id: params[:id]) do
+        Handlers::Projects.get(params[:id], clusters: self.class.clusters)
+      end
+      { data: project_details_json(details) }.to_json
+    end
+
+    # The Dashboard page where the user checks the launcher's form and
+    # submits it. Nothing is submitted here.
+    get '/api/v1/projects/:id/launchers/:launcher_id', tool: 'open_launcher' do
+      project, launcher = Handlers::Audit.log(op: 'open_launcher', user: current_user, source: 'rest',
+                                              project_id: params[:id], launcher_id: params[:launcher_id]) do
+        Handlers::Projects.launcher(params[:id], params[:launcher_id])
+      end
+      { data: launcher_json(launcher).merge(project_id: project.id, project_name: json_safe(project.name),
+                                            submitted: false) }.to_json
     end
 
     # ============ Context ============
@@ -715,6 +834,86 @@ module OodApi
       }
     end
 
+    # @param result [Handlers::CheckMyJobs::Result]
+    def check_json(result)
+      capped = result.capped.map do |cluster, total|
+        { cluster: cluster, total: total, looked_at: OodApi::EfficiencySettings.for(cluster).check_max_jobs }
+      end
+      { days: result.days, looked_at: result.looked_at, clusters: result.clusters, capped: capped,
+        skipped: result.skipped, sessions_left_out: result.sessions_left_out, left_out: result.left_out,
+        items: result.items.map { |item| check_item_json(item) } }
+    end
+
+    def check_item_json(item)
+      { cluster: item[:cluster_id], job_name: json_safe(item[:job_name]), job_ids: item[:job_ids], runs: item[:runs],
+        failed_ids: item[:failed_ids], findings: item[:findings].map { |finding| finding_json(finding) } }
+    end
+
+    # @param finding [Handlers::Findings::Finding]
+    def finding_json(finding)
+      finding.to_h.merge(strength: finding.strength.to_s).transform_values { |value| json_safe(value) }
+    end
+
+    # @param session [Handlers::Sessions::Session]
+    def session_json(session)
+      { id: json_safe(session.id), app: json_safe(session.app), title: json_safe(session.title),
+        cluster: json_safe(session.cluster_id), job_id: json_safe(session.job_id), status: session.status,
+        created_at: session.created_at, page: Handlers::Sessions::SESSIONS_PAGE }
+    end
+
+    # @param app [Handlers::Sessions::App]
+    def interactive_app_json(app)
+      { token: json_safe(app.token), title: json_safe(app.title), description: json_safe(app.description),
+        fields: app.fields.map { |field| json_safe(field) }, page: json_safe(app.launch_page) }
+    end
+
+    def software_json(result)
+      modules = result[:modules].map do |found|
+        versions = found.versions.map do |v|
+          { cluster: v.cluster_id, version: json_safe(v.version), prerequisites: v.prerequisites }
+        end
+        { name: json_safe(found.name), versions: versions }
+      end
+      { modules: modules, more: result[:more], unlisted: result[:unlisted] }
+    end
+
+    def usage_json(usage)
+      { configured: usage[:configured],
+        quotas:     usage[:quotas].map { |q| q.to_h.transform_values { |value| json_safe(value) } },
+        balances:   usage[:balances].map { |b| b.to_h.transform_values { |value| json_safe(value) } },
+        unreadable: usage[:unreadable] }
+    end
+
+    # A project the site does not let this app read is named, with why, but
+    # its directory is left out: it may be anywhere on the host.
+    #
+    # @param project [Handlers::Projects::Project]
+    def project_json(project)
+      { id: json_safe(project.id), name: json_safe(project.name), description: json_safe(project.description),
+        directory: project.problem ? nil : json_safe(project.directory), page: json_safe(project.page),
+        problem: json_safe(project.problem) }
+    end
+
+    # @param details [Handlers::Projects::Details]
+    def project_details_json(details)
+      jobs = details.jobs.map do |job|
+        { job_id: json_safe(job.id), cluster: json_safe(job.cluster_id), job_name: json_safe(job.name),
+          last_known_status: json_safe(job.last_known_status), status: json_safe(job.status),
+          submitted_at: job.submitted_at }
+      end
+      project_json(details.project).merge(
+        launchers: details.launchers.map { |l| launcher_json(l) },
+        launchers_problem: json_safe(details.launchers_problem),
+        jobs: jobs, jobs_problem: json_safe(details.jobs_problem), more_jobs: details.more_jobs
+      )
+    end
+
+    # @param launcher [Handlers::Projects::Launcher]
+    def launcher_json(launcher)
+      { id: json_safe(launcher.id), title: json_safe(launcher.title),
+        fields: launcher.fields.map { |field| json_safe(field) }, page: json_safe(launcher.page) }
+    end
+
     # Strings from a scheduler are not guaranteed to be valid UTF-8. A job name
     # comes from the user's own `-J` flag or a filename, and a locale-mangled
     # byte in one makes `to_json` raise JSON::GeneratorError — after the
@@ -791,6 +990,16 @@ module OodApi
       return nil if value.nil?
 
       halt_bad_request("#{name} must be a single value") unless value.is_a?(String)
+
+      value
+    end
+
+    # A param the handlers read as text. Rack tags query values UTF-8 without
+    # checking them, and a string that is not well-formed raises from the
+    # String methods the handlers call on it, so it is refused here.
+    def text_param!(name)
+      value = scalar_param!(name)
+      halt_bad_request("#{name} must be valid UTF-8 text") unless value.nil? || value.valid_encoding?
 
       value
     end

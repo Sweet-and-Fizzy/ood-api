@@ -17,7 +17,7 @@ module Handlers
   # only when it is clear waste, adds up over the runs, or keeps happening,
   # so one slightly generous request isn't volunteered.
   module CheckMyJobs
-    Result = Struct.new(:looked_at, :capped, :clusters, :skipped, :items, :left_out, :sessions_left_out,
+    Result = Struct.new(:days, :looked_at, :capped, :clusters, :skipped, :items, :left_out, :sessions_left_out,
                         keyword_init: true)
 
     MAX_DAYS = 30
@@ -32,11 +32,12 @@ module Handlers
 
     # @param clusters [Array<OodCore::Cluster>] the site's clusters
     # @param cluster_id [String, nil] one cluster, or nil for every Slurm cluster the user can see
+    # @param days [Integer, String, nil] how many days back to look; nil or blank for the default
     # @return [Result]
     def run(clusters:, user:, cluster_id: nil, days: Jobs::HISTORY_DAYS, include_sessions: false)
       Jobs.require_user!(user)
       days = check_days(days)
-      result = Result.new(looked_at: 0, capped: {}, clusters: [], skipped: [], items: [], left_out: 0,
+      result = Result.new(days: days, looked_at: 0, capped: {}, clusters: [], skipped: [], items: [], left_out: 0,
                           sessions_left_out: 0)
       groups = targets(clusters, cluster_id).flat_map do |cluster|
         look_at(cluster, user, days, include_sessions, result)
@@ -49,12 +50,16 @@ module Handlers
       choose(groups.select(&:eligible?), result)
     end
 
+    # The days a caller asked for, as a whole number within the limits;
+    # the default for nothing given.
     def check_days(days)
+      return Jobs::HISTORY_DAYS if days.nil? || days.to_s.strip.empty?
+
       days = Integer(days.to_s, 10)
       raise ValidationError, "days must be between 1 and #{MAX_DAYS}" unless days.between?(1, MAX_DAYS)
 
       days
-    rescue ArgumentError, TypeError
+    rescue ArgumentError, TypeError, EncodingError
       raise ValidationError, 'days must be a whole number'
     end
 

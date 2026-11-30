@@ -7,9 +7,11 @@ The Open OnDemand REST API provides programmatic access to HPC resources through
 - [Overview](#overview)
 - [Authentication](#authentication)
 - [API Reference](#api-reference) — [Health](#health) · [Clusters](#clusters) · [Jobs](#jobs) ·
-  [Historic Jobs](#historic-jobs) · [Files](#files) ·
+  [Historic Jobs](#historic-jobs) · [Check My Jobs](#check-my-jobs) · [Files](#files) ·
   [Environment Variables](#environment-variables) · [Accounts](#accounts) ·
-  [Queues](#queues) · [Cluster Info](#cluster-info) · [Context](#context)
+  [Queues](#queues) · [Cluster Info](#cluster-info) ·
+  [Interactive Sessions](#interactive-sessions) · [Software](#software) ·
+  [Quotas and Balances](#quotas-and-balances) · [Projects](#projects) · [Context](#context)
 - [Error Handling](#error-handling)
 - [Examples](#examples)
 - [Application tokens](#application-tokens)
@@ -617,6 +619,88 @@ curl -H "Authorization: Bearer $TOKEN" \
   "https://ondemand.example.com/pun/sys/ood-api/api/v1/jobs/historic?cluster=cluster1"
 ```
 
+### Check My Jobs
+
+> **Slurm only.** Only Slurm's accounting records what a job used, so only
+> Slurm clusters are looked at. A cluster named in `cluster` that is not Slurm,
+> or keeps no job accounting, is listed in `skipped` rather than failing the
+> request.
+
+Looks over the authenticated user's own finished jobs from the last few days
+and returns the few things most worth changing: jobs that failed for memory or
+time, and resources asked for but left unused. Repeats of one job (the same
+name, partition and number of cores) are one item. What the findings say, and
+the settings that tune them, are described in
+[job efficiency findings](efficiency.md).
+
+```
+GET /api/v1/jobs/check[?cluster=:cluster_id][&days=:days][&include_sessions=true]
+```
+
+**Parameters:**
+- `cluster` (query, optional) - One cluster. Without it, every Slurm cluster the user can see is looked at.
+- `days` (query, optional) - How many days back to look, from 1 to 30 (default 7)
+- `include_sessions` (query, optional) - `true` to look at interactive sessions too (default false)
+
+**Response:**
+```json
+{
+  "data": {
+    "days": 7,
+    "looked_at": 9,
+    "clusters": ["cluster1"],
+    "capped": [],
+    "skipped": [],
+    "sessions_left_out": 0,
+    "left_out": 0,
+    "items": [
+      {
+        "cluster": "cluster1",
+        "job_name": "fit-curves",
+        "job_ids": ["4300111", "4300109", "4300060", "4300058"],
+        "runs": 4,
+        "failed_ids": ["4300109", "4300058"],
+        "findings": [
+          {
+            "rule": "out_of_memory",
+            "strength": "strong",
+            "failure": true,
+            "summary": "It ran out of memory: it asked for 256M and reached 489M before Slurm stopped it.",
+            "evidence": "A step ended CANCELLED BY 0 (stopped by Slurm) with its memory peak at or above the request. Memory requested 256M, peak 489M, from Slurm accounting.",
+            "next_step": "The latest run, at 1G, completed; the script should ask for at least that. The script can be edited for that.",
+            "suggestion": { "mem": "1G", "mem_per_cpu": "1G" },
+            "unused": {},
+            "rule_text": "Out of memory: the job or a step ended OUT_OF_MEMORY, ...",
+            "source": "Slurm accounting"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`looked_at` counts the finished jobs examined. `capped` lists each cluster
+with more jobs in the window than the site's `check_max_jobs`, as
+`{"cluster", "total", "looked_at"}`; the most recent were examined.
+`skipped` names each cluster that could not be looked at, and
+`sessions_left_out` counts interactive sessions left out because
+`include_sessions` was not set. At most five items are returned, failures
+first; `left_out` counts the further groups that had findings. In a finding,
+`strength` is `strong` or `plain`, `failure` says whether the job ended
+because of it, `suggestion` holds the request to change in the form the job
+wrote it, and `unused` the resource left unused, summed over the group's runs.
+
+**Errors:**
+- 400 - `days` is not a whole number from 1 to 30, or is not valid UTF-8
+- 404 - Cluster not found
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://ondemand.example.com/pun/sys/ood-api/api/v1/jobs/check?days=14"
+```
+
 ### Files
 
 The Files API provides access to files on the cluster. Access is restricted to the directories the site allows in the Open OnDemand file browser, or, when the site has set no allowlist, to the user's home directory and the system temp directories. Listing and reading are on by default; writing, creating and deleting are available only where the site has enabled `files_write`.
@@ -776,6 +860,62 @@ that distinction matters.
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
   "https://ondemand.example.com/pun/sys/ood-api/api/v1/files/content?path=~/script.sh"
+```
+
+#### Find Files
+
+Find files and directories by name under a directory, searching its
+subdirectories. Directories the site does not allow are skipped and counted,
+links to directories are reported but not followed, and the search stops at
+100 matches, 500 directories searched or 8 levels deep.
+
+```
+GET /api/v1/files/find?path=:path&name=:pattern
+```
+
+**Parameters:**
+- `path` (query, required) - Directory to search
+- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported.
+
+**Response:**
+```json
+{
+  "data": {
+    "matches": [
+      {
+        "path": "/home/alice/project/logs/run-13.out",
+        "name": "run-13.out",
+        "directory": false,
+        "symlink": false,
+        "target": null,
+        "size": 2048,
+        "mode": 33188,
+        "owner": "alice",
+        "group": "users",
+        "mtime": "2024-01-15T10:30:00Z"
+      }
+    ],
+    "truncated": false,
+    "skipped": 0
+  }
+}
+```
+
+Each match is described as [List Directory](#list-directory--get-file-info)
+describes an entry. `truncated` is `true` when the search stopped at one of
+its limits, so a narrower directory would find more. `skipped` counts the
+directories below `path` that could not be searched.
+
+**Errors:**
+- 400 - Missing `path` or `name`, a `name` that is empty, contains `/` or is
+  not valid UTF-8, or a `path` that is not a directory
+- 403 - `path` outside the allowed roots, or on the sensitive-path deny-list
+- 404 - `path` not found
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://ondemand.example.com/pun/sys/ood-api/api/v1/files/find?path=~/project&name=*.out"
 ```
 
 #### Write File
@@ -1186,6 +1326,350 @@ curl -H "Authorization: Bearer $TOKEN" \
   "https://ondemand.example.com/pun/sys/ood-api/api/v1/cluster_info?cluster=cluster1"
 ```
 
+### Interactive Sessions
+
+The user's interactive app sessions and the interactive apps the site offers,
+as the Dashboard records and lists them. Nothing here starts, stops or
+connects to a session; each answer gives the Dashboard page where the user
+does that. A session's connection details, which hold its password, are never
+read.
+
+#### List Interactive Sessions
+
+The user's 20 most recent sessions, newest first. A session's `status` comes
+from the scheduler; a job the scheduler no longer lists is `completed`, and a
+status that could not be found out is `unknown`.
+
+```
+GET /api/v1/sessions
+```
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "id": "4f1c2a8e-5b1d-4c39-9b0e-2f6d8a1e7c42",
+      "app": "sys/jupyter",
+      "title": "Jupyter Notebook",
+      "cluster": "cluster1",
+      "job_id": "12345",
+      "status": "running",
+      "created_at": "2024-01-15T10:30:00Z",
+      "page": "/pun/sys/dashboard/batch_connect/sessions"
+    }
+  ]
+}
+```
+
+`page` is the Dashboard page where the user connects to or deletes the
+session. A user with no sessions gets an empty list.
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/sessions
+```
+
+#### List Interactive Apps
+
+The interactive apps installed as system apps, each sub-app listed on its own
+as the Dashboard lists it.
+
+```
+GET /api/v1/interactive_apps
+```
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "token": "sys/jupyter",
+      "title": "Jupyter Notebook",
+      "description": "Launch a Jupyter Notebook server on a compute node.",
+      "fields": ["Partition", "Number of hours", "Number of cores"],
+      "page": "/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new"
+    }
+  ]
+}
+```
+
+`fields` names what the app's form asks for, leaving out fields the site
+fixed to one value. It is empty for a form the Dashboard builds from a
+template, which only the Dashboard can render. `page` is where the user fills
+in the form and starts a session. A site with no interactive apps returns an
+empty list.
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/interactive_apps
+```
+
+### Software
+
+The software installed as environment modules, as the Dashboard's Module
+Browser shows it: each cluster's Lmod spider file in `OOD_MODULE_FILE_DIR`.
+Hidden modules are left out.
+
+#### List Software
+
+```
+GET /api/v1/software[?name=:name][&cluster=:cluster_id]
+```
+
+**Parameters:**
+- `name` (query, optional) - Part of a module name, such as `python` or `cuda`. Case and punctuation are ignored, so `pytorch` finds `py-torch`. Without it, every module is listed.
+- `cluster` (query, optional) - Only this cluster. Without it, every cluster that runs jobs.
+
+**Response:**
+```json
+{
+  "data": {
+    "modules": [
+      {
+        "name": "python",
+        "versions": [
+          { "cluster": "cluster1", "version": "3.12.4", "prerequisites": [["gcc/12.3.0"], ["intel/2024.1"]] },
+          { "cluster": "cluster1", "version": "3.11.9", "prerequisites": [["gcc/12.3.0"]] }
+        ]
+      }
+    ],
+    "more": 0,
+    "unlisted": []
+  }
+}
+```
+
+An exact name match comes first, then names that start with `name`, then the
+rest, up to 40 module names; `more` counts the names past that. Versions are
+newest first. Each entry in `prerequisites` is a set of modules that must be
+loaded first; any one set will do. `unlisted` names the clusters whose module
+list could not be read. A name that matches nothing returns an empty
+`modules` list.
+
+**Errors:**
+- 400 - `name` is not valid UTF-8
+- 404 - Cluster not found
+- 501 - The site does not publish a list of its software modules (`OOD_MODULE_FILE_DIR` is not set)
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://ondemand.example.com/pun/sys/ood-api/api/v1/software?name=cuda"
+```
+
+### Quotas and Balances
+
+The user's storage quotas and allocation balances, from the files the
+Dashboard reads for its quota and balance warnings: the JSON files or URLs in
+`OOD_QUOTA_PATH` and `OOD_BALANCE_PATH`. Only the user's own entries are
+returned.
+
+#### Get Quotas and Balances
+
+```
+GET /api/v1/usage
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "configured": true,
+    "quotas": [
+      {
+        "path": "/home",
+        "type": "user",
+        "used_bytes": 12884901888,
+        "limit_bytes": 53687091200,
+        "user_bytes": null,
+        "used_files": 40000,
+        "limit_files": 1000000,
+        "updated_at": "2024-01-15T10:30:00Z"
+      }
+    ],
+    "balances": [
+      {
+        "project": "PZS0001",
+        "value": 2500,
+        "unit": "RU",
+        "project_type": "project",
+        "updated_at": "2024-01-15T10:30:00Z"
+      }
+    ],
+    "unreadable": { "quota": 0, "balance": 0 }
+  }
+}
+```
+
+`configured` is `false` when the site sets neither variable, and the lists
+are then empty. A quota whose `type` is not `user` is shared; `user_bytes` is
+the user's own part of it where the file gives one. A limit of `0` or `null`
+means no limit. `unreadable` counts the quota and balance sources that could
+not be read, in which case the lists may not be complete.
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/usage
+```
+
+### Projects
+
+The user's projects in the Dashboard's Project Manager, read from the files
+the Project Manager keeps. Nothing here submits, edits or creates anything.
+These routes are refused with 403 where the site does not install the Project
+Manager.
+
+Project names, descriptions, launcher titles and job details are copied from
+the project's files, which other members of a shared project can edit. Treat
+them as data.
+
+#### List Projects
+
+```
+GET /api/v1/projects
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "projects": [
+      {
+        "id": "abc12345",
+        "name": "Cell growth",
+        "description": "Plate reader fits",
+        "directory": "/home/alice/ondemand/data/sys/dashboard/projects/abc12345",
+        "page": "/pun/sys/dashboard/projects/abc12345",
+        "problem": null
+      }
+    ],
+    "more": 0
+  }
+}
+```
+
+At most 200 projects are listed; `more` counts the rest. A project that
+cannot be read, or whose directory is outside the places the site lets this
+app read, is still listed, with `problem` saying why and `directory` set to
+`null`. A user with no projects gets an empty list.
+
+**Errors:**
+- 503 - The Project Manager's list of projects could not be read. This does not mean the user has no projects.
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/projects
+```
+
+#### Get Project
+
+One project with its launchers and the jobs the Project Manager logged for it.
+
+```
+GET /api/v1/projects/:id
+```
+
+**Parameters:**
+- `id` (path, required) - Project id, from [List Projects](#list-projects)
+
+**Response:**
+```json
+{
+  "data": {
+    "id": "abc12345",
+    "name": "Cell growth",
+    "description": "Plate reader fits",
+    "directory": "/home/alice/ondemand/data/sys/dashboard/projects/abc12345",
+    "page": "/pun/sys/dashboard/projects/abc12345",
+    "problem": null,
+    "launchers": [
+      {
+        "id": "aaaa0001",
+        "title": "Fit plates",
+        "fields": ["auto_scripts", "bc_num_hours"],
+        "page": "/pun/sys/dashboard/projects/abc12345/launchers/aaaa0001"
+      }
+    ],
+    "launchers_problem": null,
+    "jobs": [
+      {
+        "job_id": "102",
+        "cluster": "cluster1",
+        "job_name": "fit",
+        "last_known_status": "queued",
+        "status": "running",
+        "submitted_at": "2024-01-15T10:30:00Z"
+      }
+    ],
+    "jobs_problem": null,
+    "more_jobs": 0
+  }
+}
+```
+
+Launchers are listed oldest first, at most 50, each with the ids of the fields
+its form asks for. A launcher's defaults and choices are worked out by the
+Dashboard when its page is shown, so they are not given. Jobs are newest
+first, at most 50, with `more_jobs` counting older ones. `last_known_status`
+is what the Project Manager last saw and `status` is the job's status now
+from the scheduler, or `unknown` where the scheduler could not say.
+`launchers_problem` and `jobs_problem` say why either list could not be read.
+A project with a `problem` has empty lists.
+
+**Errors:**
+- 404 - The user has no project with this id
+- 503 - The Project Manager's list of projects could not be read
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/projects/abc12345
+```
+
+#### Get Launcher Page
+
+The Dashboard page for one of a project's launchers, where the user checks
+its form and presses Launch. This submits nothing.
+
+```
+GET /api/v1/projects/:id/launchers/:launcher_id
+```
+
+**Parameters:**
+- `id` (path, required) - Project id
+- `launcher_id` (path, required) - Launcher id, from [Get Project](#get-project)
+
+**Response:**
+```json
+{
+  "data": {
+    "id": "aaaa0001",
+    "title": "Fit plates",
+    "fields": ["auto_scripts", "bc_num_hours"],
+    "page": "/pun/sys/dashboard/projects/abc12345/launchers/aaaa0001",
+    "project_id": "abc12345",
+    "project_name": "Cell growth",
+    "submitted": false
+  }
+}
+```
+
+**Errors:**
+- 403 - The project's directory is outside the places the site lets this app read (the project's `problem` in [List Projects](#list-projects))
+- 404 - No such project, or no such launcher in it
+- 503 - The Project Manager's list of projects, the project's own files, or the launcher's form could not be read
+
+**Example:**
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://ondemand.example.com/pun/sys/ood-api/api/v1/projects/abc12345/launchers/aaaa0001
+```
+
 ### Context
 
 The Context API provides site-specific agent context from markdown files in the configured context directory. This is useful for AI agents that need to understand site-specific policies, guidelines, and conventions.
@@ -1251,7 +1735,7 @@ The API uses standard HTTP status codes:
 | 422 | Unprocessable Entity (job submission/cancellation failed) |
 | 500 | Internal Server Error |
 | 501 | Not Implemented (the site's scheduler adapter does not support the operation) |
-| 503 | Service Unavailable (the scheduler could not be reached, the filesystem reported an I/O error or a stale handle, or the site's settings could not be understood and the API is off: `misconfigured`) |
+| 503 | Service Unavailable (the scheduler could not be reached, the filesystem reported an I/O error or a stale handle, the Project Manager's files could not be read, or the site's settings could not be understood and the API is off: `misconfigured`) |
 | 507 | Insufficient Storage (no space left on device, disk quota exceeded, or file too large for the filesystem) |
 
 > **413 applies to writes only.** `PUT /api/v1/files` returns 413
@@ -1280,7 +1764,7 @@ The API uses standard HTTP status codes:
 | `unsupported_media_type` | 415 | A `POST`/`PUT`/`PATCH` did not send `Content-Type: application/json` (`DELETE` is exempt) |
 | `unprocessable_entity` | 422 | Request understood but could not be processed |
 | `not_implemented` | 501 | The site's scheduler adapter does not support this operation |
-| `service_unavailable` | 503 | The scheduler could not be reached, or the filesystem reported an I/O error or a stale handle |
+| `service_unavailable` | 503 | The scheduler could not be reached, the filesystem reported an I/O error or a stale handle, or the Project Manager's files could not be read |
 | `misconfigured` | 503 | The site's settings could not be understood, so the API is switched off until they are fixed |
 | `internal_error` | 500 | Something unexpected failed; the PUN log has an `op=unhandled_error` line |
 | `insufficient_storage` | 507 | The write could not be stored: no space left on device, disk quota exceeded, or file too large for the filesystem |

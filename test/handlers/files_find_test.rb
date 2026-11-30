@@ -58,6 +58,13 @@ class HandlersFilesFindTest < Minitest::Test
     assert_raises(Handlers::Error) { Handlers::Files.find(path: '/etc/ood-find-does-not-exist', name: '*') }
   end
 
+  def test_a_start_that_is_not_a_directory_is_refused
+    error = assert_raises(Handlers::ValidationError) do
+      Handlers::Files.find(path: File.join(@dir, 'top.out'), name: '*')
+    end
+    assert_equal 'path is not a directory', error.message
+  end
+
   def test_a_pattern_with_a_slash_is_refused
     assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: 'logs/*.out') }
     assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: ' ') }

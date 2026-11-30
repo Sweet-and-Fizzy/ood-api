@@ -43,7 +43,14 @@ module Handlers
     # One launcher's form could not be read; the rest of the project can.
     class LauncherUnavailable < Error; end
 
-    Project = Struct.new(:id, :name, :description, :directory, :page, :problem, keyword_init: true)
+    # One project's own files could not be read; the list of projects can.
+    class ProjectUnavailable < Error; end
+
+    # A project's directory is somewhere the site does not let this app read.
+    class OutsideAllowedRoots < Unavailable; end
+
+    # `outside` marks a project whose directory the site does not allow.
+    Project = Struct.new(:id, :name, :description, :directory, :page, :problem, :outside, keyword_init: true)
     Launcher = Struct.new(:id, :title, :fields, :page, keyword_init: true)
     Job = Struct.new(:id, :cluster_id, :name, :last_known_status, :status, :submitted_at, keyword_init: true)
     Details = Struct.new(:project, :launchers, :launchers_problem, :jobs, :jobs_problem, :more_jobs,
@@ -87,9 +94,11 @@ module Handlers
     # and submits it.
     #
     # @return [Array(Project, Launcher)]
+    # @raise [ForbiddenError] when the project's directory is not one the site allows
+    # @raise [ProjectUnavailable] when the project's own files cannot be read
     def launcher(project_id, launcher_id)
       found = find(project_id)
-      raise Unavailable, found.problem if found.problem
+      refuse_problem!(found)
 
       missing = "no launcher #{launcher_id.to_s.inspect} in project #{found.id}"
       raise NotFoundError, missing unless launcher_id.to_s.match?(LAUNCHER_ID)
@@ -100,9 +109,18 @@ module Handlers
 
       [found, read_launcher(form, dir, found.id).first]
     rescue Unavailable => e
-      raise if found.nil? || found.problem
+      raise if found.nil?
 
       raise LauncherUnavailable, "launcher #{launcher_id} in project #{found.id} could not be read: #{e.message}"
+    end
+
+    def refuse_problem!(project)
+      return unless project.problem
+
+      message = "project #{project.id} is #{project.problem}"
+      raise ForbiddenError, message if project.outside
+
+      raise ProjectUnavailable, message
     end
 
     def find(id)
@@ -146,7 +164,7 @@ module Handlers
                   directory: real.to_s, page: page(id))
     rescue Unavailable, SystemCallError, ArgumentError => e
       Project.new(id: id, name: id, description: '', directory: dir.to_s.scrub.delete("\0"), page: page(id),
-                  problem: "unavailable: #{problem_text(e)}")
+                  problem: "unavailable: #{problem_text(e)}", outside: e.is_a?(OutsideAllowedRoots))
     end
 
     # The project's directory, with its links resolved, when it is in one of
@@ -157,7 +175,7 @@ module Handlers
       raise Unavailable, 'its directory is not a directory' unless real.directory?
       return real if allowed_roots.any? { |root| under?(real, root) }
 
-      raise Unavailable, 'its directory is outside the places this site lets the assistant read'
+      raise OutsideAllowedRoots, 'its directory is outside the places this site lets the assistant read'
     rescue Errno::ENOENT
       raise Unavailable, 'its directory no longer exists'
     end

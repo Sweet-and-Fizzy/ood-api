@@ -563,6 +563,12 @@ class HandlersCheckMyJobsTest < Minitest::Test
   def test_days_are_checked
     assert_raises(Handlers::ValidationError) { check(days: 31) }
     assert_raises(Handlers::ValidationError) { check(days: 0) }
+    assert_raises(Handlers::ValidationError) { check(days: (+"7\xFF ").force_encoding(Encoding::UTF_8)) }
+  end
+
+  def test_no_days_means_the_default
+    assert_equal Handlers::Jobs::HISTORY_DAYS, Handlers::CheckMyJobs.check_days(nil)
+    assert_equal Handlers::Jobs::HISTORY_DAYS, Handlers::CheckMyJobs.check_days(' ')
   end
 end
 
