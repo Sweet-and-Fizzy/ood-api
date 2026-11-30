@@ -608,7 +608,7 @@ module Handlers
       workdir = job_path!(workdir)
       shared_directory_check!(workdir)
       options = with_checked_paths(cluster, workdir, options)
-      [:output_path, :error_path].each { |key| Files.deny_unsafe_parent!(Pathname.new(options[key])) if options[key] }
+      [:output_path, :error_path].each { |key| output_directory_check!(options[key]) if options[key] }
 
       script = build_script(script_content, workdir, options)
       job_id = Handlers.with_adapter(cluster, 'submit job') do
@@ -623,9 +623,28 @@ module Handlers
     # is checked itself, and otherwise the one it would be made in.
     def self.shared_directory_check!(workdir)
       path = Pathname.new(workdir)
+      refuse_node_local!(path, 'working directory')
       return Files.deny_unsafe_directory!(path) if path.directory?
 
       Files.deny_unsafe_parent!(path, creating_directory: true)
+    end
+
+    def self.output_directory_check!(output)
+      path = Pathname.new(output)
+      refuse_node_local!(path, 'output and error files')
+      Files.deny_unsafe_parent!(path)
+    end
+
+    # A job runs on a compute node, whose /tmp is its own, so a path in a
+    # temp directory here is not the one the job would use, and the checks
+    # on it would be made on the wrong machine. A home that happens to sit
+    # in one, as in a test, is still the user's home.
+    def self.refuse_node_local!(path, what)
+      return unless Files.temp_root?(path) && !Files.path_under_home?(path)
+
+      raise ForbiddenError, "Access denied: a job's #{what} can't be in /tmp or another temp directory, since " \
+                            'the job runs on a compute node with a /tmp of its own. Use your home, scratch or ' \
+                            'project space.'
     end
 
     SUBMIT_DIRECTORY = Mutex.new

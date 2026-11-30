@@ -1056,7 +1056,9 @@ class HandlersJobsTest < Minitest::Test
   # Slurm records the directory sbatch ran in as SLURM_SUBMIT_DIR, and scripts
   # commonly start with `cd $SLURM_SUBMIT_DIR`.
   def test_submit_runs_the_scheduler_from_the_jobs_working_directory
-    Dir.mktmpdir('ood-submit-dir') do |dir|
+    with_fake_home do |home|
+      dir = File.join(home, 'ood-submit-dir')
+      FileUtils.mkdir_p(dir)
       seen = nil
       @adapter.expects(:submit).with { seen = Dir.pwd }.returns('301')
       @adapter.stubs(:info).returns(mock_job_info(id: '301'))
@@ -1072,20 +1074,25 @@ class HandlersJobsTest < Minitest::Test
   # The working directory is a path on the cluster, which this host may
   # not have; the scheduler is still given it.
   def test_a_workdir_this_host_does_not_have_is_submitted_from_where_the_app_runs
-    before = Dir.pwd
-    missing = File.join(Dir.tmpdir, "ood-no-such-dir-#{SecureRandom.hex(4)}")
-    seen = nil
-    @adapter.expects(:submit).with { |script| seen = [Dir.pwd, script.workdir.to_s] }.returns('302')
-    @adapter.stubs(:info).returns(mock_job_info(id: '302'))
+    with_fake_home do |home|
+      before = Dir.pwd
+      missing = File.join(home, "ood-no-such-dir-#{SecureRandom.hex(4)}")
+      seen = nil
+      @adapter.expects(:submit).with { |script| seen = [Dir.pwd, script.workdir.to_s] }.returns('302')
+      @adapter.stubs(:info).returns(mock_job_info(id: '302'))
 
-    Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', workdir: missing)
+      Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                            workdir: missing)
 
-    assert_equal [before, missing], seen
+      assert_equal [before, missing], seen
+    end
   end
 
   # An error from the scheduler is the scheduler's, not a missing directory.
   def test_a_scheduler_error_inside_the_working_directory_is_reported_as_one
-    Dir.mktmpdir('ood-submit-dir') do |dir|
+    with_fake_home do |home|
+      dir = File.join(home, 'ood-submit-dir')
+      FileUtils.mkdir_p(dir)
       @adapter.expects(:submit).raises(Errno::ENOENT, 'sbatch')
 
       err = assert_raises(StandardError) do
@@ -1114,6 +1121,23 @@ class HandlersJobsTest < Minitest::Test
 
       assert_equal [home, File.join(home, 'slurm-%j.out')], seen
     end
+  end
+
+  # A job runs on a compute node, whose /tmp is not this host's, so a
+  # working directory or output file there would be judged on the wrong
+  # machine.
+  def test_job_paths_in_a_temp_directory_are_refused
+    tmp = File.realpath(Dir.mktmpdir('job-tmp', '/tmp'))
+    @adapter.expects(:submit).never
+    [{ workdir: tmp }, { workdir: File.join(tmp, 'missing') },
+     { output_path: File.join(tmp, 'o.txt') }, { error_path: File.join(tmp, 'e.txt') }].each do |opts|
+      error = assert_raises(Handlers::ForbiddenError, opts.inspect) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', **opts)
+      end
+      assert_match(/compute node/, error.message)
+    end
+  ensure
+    FileUtils.rm_rf(tmp) if tmp
   end
 
   # Anyone can replace what is in a directory that is writable by everyone
