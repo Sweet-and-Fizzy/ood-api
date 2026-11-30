@@ -1104,22 +1104,23 @@ module Handlers
       deny_write_anywhere!(requested, resolved)
     end
 
-    # Kerberos ticket caches (krb5cc_*, and the older tkt<uid>) and grid
-    # proxy certificates (x509up_u*), which sit in /tmp by default and act
-    # as the user's login to other hosts. Refused by name anywhere, in any
-    # component of the path. `tkt` counts only alone or followed by a digit
-    # or `_`, so a file such as tktools.py is not caught. Only the part of
-    # the path below its allowed root is looked at, so an account or home
-    # directory whose name happens to match doesn't shut everything off.
-    CREDENTIAL_CACHE = /\A(?:krb5cc_|x509up_u|tkt(?:[0-9_]|\z))/i
+    # Kerberos ticket caches (krb5cc_*) and grid proxy certificates
+    # (x509up_u*), which sit in /tmp by default and act as the user's login
+    # to other hosts, are refused by name in every allowed location. The
+    # older tkt<uid> caches, and the tkt files inside a krb5cc DIR cache, are
+    # refused only in a temp directory, since elsewhere a name such as
+    # tkt2024 is an ordinary one. Only the last part of the path is looked
+    # at, so a directory whose name happens to match doesn't shut off
+    # everything below it.
+    CREDENTIAL_CACHE = /\A(?:krb5cc_|x509up_u)/i
+    TEMP_TICKET_CACHE = /\Atkt(?:[0-9_]|\z)/i
 
     def self.deny_credential_caches!(*paths)
-      roots = allowed_path_roots
       paths.uniq.each do |path|
-        root = roots.select { |candidate| path_under?(path, candidate) }.max_by { |candidate| candidate.to_s.length }
-        parts = root ? path.relative_path_from(root).each_filename.to_a : [path.basename.to_s]
-        name = parts.find { |part| CREDENTIAL_CACHE.match?(part) }
-        raise ForbiddenError, "Access denied: #{name} is a credential cache and not accessible through this API" if name
+        name = path.basename.to_s
+        next unless CREDENTIAL_CACHE.match?(name) || (TEMP_TICKET_CACHE.match?(name) && temp_root?(path))
+
+        raise ForbiddenError, "Access denied: #{name} is a credential cache and not accessible through this API"
       end
     end
 

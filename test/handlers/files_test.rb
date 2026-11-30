@@ -1096,9 +1096,19 @@ class HandlersFilesTest < Minitest::Test
         Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
       end
     end
-    ['tktools.py', 'notes-krb5cc.txt', 'x509.pem', 'run/tickets.csv'].each do |name|
+    ['tktools.py', 'notes-krb5cc.txt', 'x509.pem', 'run/tickets.csv', 'proj/tkt2024/data.csv',
+     'krb5cc_1000.d/notes.txt'].each do |name|
       assert_read_allowed(File.join(@test_dir, name))
     end
+  end
+
+  # tkt<n> is a ticket cache only in a temp directory; elsewhere it is an
+  # ordinary name. krb5cc_ and x509up_u are refused anywhere.
+  def test_tkt_names_are_refused_only_in_a_temp_directory
+    Handlers::Files.stubs(:temp_root?).returns(false)
+    assert_read_allowed(File.join(@test_dir, 'proj/tkt2024'))
+    assert_read_denied(File.join(@test_dir, 'proj/krb5cc_1000'))
+    assert_read_denied(File.join(@test_dir, 'proj/x509up_u1000'))
   end
 
   # Browser profiles, shell histories and the credential stores of data
