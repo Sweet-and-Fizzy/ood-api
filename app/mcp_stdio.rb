@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'mcp_server'
+require_relative '../lib/privilege_check'
 
 module OodApi
   # The MCP server over a pair of streams, one JSON-RPC message per line, for
@@ -15,20 +16,9 @@ module OodApi
     class LineTooLong < StandardError; end
 
     class << self
-      # Ends the process when it runs as root, or with a real and an
-      # effective user that differ. The tools act as whoever runs them, and
-      # nothing here says who the caller is, so serving then would hand the
-      # caller another account's files and jobs.
+      # See OodApi::PrivilegeCheck, which bin/mcp-stdio runs first.
       def refuse_privileged!
-        problem = if Process.uid.zero? || Process.euid.zero?
-                    'it is running as root'
-                  elsif Process.uid != Process.euid
-                    'its real and effective user ids differ'
-                  end
-        return unless problem
-
-        OodApi::Log.line "op=capabilities status=error error=\"bin/mcp-stdio will not serve because #{problem}\""
-        exit 1
+        PrivilegeCheck.refuse!
       end
 
       # Answers requests from input until it closes.

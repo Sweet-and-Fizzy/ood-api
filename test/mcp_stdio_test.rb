@@ -264,7 +264,22 @@ class McpStdioTest < Minitest::Test
     end
     Process.stubs(:uid).returns(1000)
     Process.stubs(:euid).returns(1000)
+    Process.stubs(:gid).returns(1000)
+    Process.stubs(:egid).returns(1000)
     assert_silent { OodApi::Stdio.refuse_privileged! }
+
+    # A borrowed group is refused the same way.
+    Process.stubs(:egid).returns(1001)
+    _out, err = capture_io { assert_raises(SystemExit) { OodApi::Stdio.refuse_privileged! } }
+    assert_match(/group ids differ/, err)
+  end
+
+  # The script checks before it does anything else: before it starts itself
+  # again, loads gems or reads the site's settings.
+  def test_the_script_checks_who_it_runs_as_before_anything_else
+    lines = File.readlines(File.join(ROOT, 'bin', 'mcp-stdio')).reject { |l| l.strip.empty? || l.start_with?('#') }
+    assert_match(/privilege_check/, lines[0])
+    assert_match(/PrivilegeCheck\.refuse!/, lines[1])
   end
 
   LIST = %({"jsonrpc":"2.0","id":1,"method":"tools/list"}\n)

@@ -6,6 +6,11 @@
 #
 # Usage: bin/mcp-stdio
 
+# Before anything else, including starting again with this app's gems:
+# never serve as root or with a borrowed user or group.
+require_relative '../lib/privilege_check'
+OodApi::PrivilegeCheck.refuse!
+
 # The path this file was started by, and the app's real directory.
 script = File.expand_path(__FILE__)
 root = File.expand_path('..', __dir__)
@@ -48,7 +53,6 @@ OodApi::SiteConfig.load_app_env!
 
 require_relative '../app/mcp_stdio'
 
-OodApi::Stdio.refuse_privileged!
 OodApi::Capabilities.announce
 
 $stdin.binmode
