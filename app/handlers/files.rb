@@ -829,7 +829,9 @@ module Handlers
     ].freeze
 
     # Where the common conda installers put themselves in home. Their init
-    # sources etc/profile.d at every login and puts bin or condabin on PATH.
+    # sources etc/profile.d at every login, puts bin or condabin on PATH and
+    # runs conda's own code from lib, so the whole install is refused to
+    # writes apart from its environments and package cache.
     CONDA_ROOTS = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge', 'micromamba'].freeze
 
     WRITE_DENIED_DIRS = [
@@ -840,7 +842,6 @@ module Handlers
       '.local/share/jupyter',
       # Run at every Julia start, like .Rprofile.
       '.julia/config',
-      *CONDA_ROOTS.product(['etc/profile.d', 'bin', 'condabin']).map { |root, dir| "#{root}/#{dir}" },
       # nvm is sourced at login; vim, neovim and emacs run their plugin and
       # init directories at start.
       '.nvm', '.vim', '.config/nvim', '.emacs.d',
@@ -868,7 +869,10 @@ module Handlers
       # env: Python runs every .pth file in a site-packages it loads, and a
       # sitecustomize or usercustomize module wherever it finds one.
       %r{\A(.+/)?lib/(python|pypy)[^/]*/site-packages/[^/]+\.pth\z}m,
-      %r{(\A|/)(site|user)customize(\.[^/]*)?(/.*)?\z}m
+      %r{(\A|/)(site|user)customize(\.[^/]*)?(/.*)?\z}m,
+      %r{\A(#{CONDA_ROOTS.join('|')})(/(?!(envs|pkgs)(/|\z)).*)?\z}m,
+      # Run whenever a conda environment is activated or deactivated.
+      %r{(\A|/)etc/conda/(de)?activate\.d(/.*)?\z}m
     ].freeze
 
     # Refused to writes wherever they are, matched against the whole
@@ -886,13 +890,16 @@ module Handlers
     # search takes.
     WRITE_DENIED_GLOBS = [
       '.local/lib/{python,pypy}*/site-packages',
-      'R/*-library'
+      'R/*-library',
+      # The parts of a conda install that run, not its environments, so a
+      # recursive delete of the install is refused but one of an env is not.
+      "{#{CONDA_ROOTS.join(',')}}/{bin,condabin,etc,lib,shell}"
     ].freeze
 
     # The directories under which WRITE_DENIED_PATTERNS look. When one is a
     # symlink, or under one, the paths beneath its real location are matched
     # as if under home, including those that do not exist yet.
-    WRITE_PATTERN_ROOTS = ['.local/lib', 'R'].freeze
+    WRITE_PATTERN_ROOTS = ['.local/lib', 'R', *CONDA_ROOTS].freeze
     WRITE_PATTERN_CHILDREN = ['.local/lib/{python,pypy}*', 'R/*-library'].freeze
 
     # Files whose hardlinks are refused to writes, as the files on the full

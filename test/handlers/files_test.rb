@@ -1152,6 +1152,36 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # conda's own code runs at every login through its init hook, and an
+  # environment's activate.d scripts run whenever it is activated. Only the
+  # environments and the package cache of a conda install can be written.
+  def test_a_conda_install_is_denied_to_writes_apart_from_envs_and_pkgs
+    with_fake_home do |home|
+      ['miniconda3/lib/python3.11/site-packages/conda/cli/main.py', 'miniforge3/etc/fish/conf.d/conda.fish',
+       'anaconda3/shell/condabin/conda-hook.ps1', 'micromamba/condarc',
+       'miniconda3/envs/lab/etc/conda/activate.d/env.sh', '.conda/envs/x/etc/conda/deactivate.d/y.sh',
+       'proj/env/etc/conda/activate.d/z.sh'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['miniconda3/envs/lab/lib/python3.11/site-packages/mypkg/x.py', 'miniconda3/pkgs/x.tar.bz2',
+       '.conda/envs/x/data.csv', 'proj/etc/conda-notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # Conda is often moved off a small home quota and linked back.
+  def test_a_linked_conda_install_is_denied_where_it_really_is
+    with_fake_home do |home|
+      real = File.join(@test_dir, 'scratch-conda')
+      FileUtils.mkdir_p(File.join(real, 'lib'))
+      FileUtils.mkdir_p(File.join(real, 'envs/lab'))
+      File.symlink(real, File.join(home, 'miniconda3'))
+
+      assert_denied_path(File.join(real, 'lib/python3.11/site-packages/conda/x.py'))
+      assert_write_allowed(File.join(real, 'envs/lab/data.csv'))
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.delete(path: File.join(home, 'miniconda3/lib'), recursive: true) }
+    end
+  end
+
   # Python runs every .pth file in a site-packages it loads, in any
   # environment, and sitecustomize or usercustomize wherever it finds one.
   def test_python_startup_files_in_any_environment_are_denied_to_writes
