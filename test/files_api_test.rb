@@ -76,6 +76,82 @@ class FilesApiTest < Minitest::Test
     assert_equal 'forbidden', json_response['error']
   end
 
+  # Find files
+
+  def test_find_returns_matches_under_the_directory
+    FileUtils.mkdir_p(File.join(@test_dir, 'logs'))
+    FileUtils.touch(File.join(@test_dir, 'logs', 'run-1.out'))
+    FileUtils.touch(File.join(@test_dir, 'top.out'))
+    FileUtils.touch(File.join(@test_dir, 'script.sh'))
+
+    get '/api/v1/files/find', { path: @test_dir, name: '*.out' }, auth_header(create_test_token)
+
+    assert last_response.ok?, last_response.body
+    data = json_response['data']
+    assert_equal ['run-1.out', 'top.out'], data['matches'].map { |m| m['name'] }.sort
+    assert(data['matches'].all? { |m| m['path'].end_with?("/#{m['name']}") })
+    assert data['matches'].first.key?('mtime')
+    assert_equal [false, 0], data.values_at('truncated', 'skipped')
+  end
+
+  def test_find_with_no_match_is_an_empty_list
+    get '/api/v1/files/find', { path: @test_dir, name: '*.nothing' }, auth_header(create_test_token)
+
+    assert last_response.ok?
+    assert_equal [], json_response['data']['matches']
+  end
+
+  def test_find_requires_a_path_and_a_name
+    token = create_test_token
+
+    get '/api/v1/files/find', { name: '*.out' }, auth_header(token)
+    assert_equal 400, last_response.status
+    get '/api/v1/files/find', { path: @test_dir }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_equal 'Missing name parameter', json_response['message']
+  end
+
+  def test_find_refuses_a_name_with_a_slash
+    get '/api/v1/files/find', { path: @test_dir, name: 'logs/*.out' }, auth_header(create_test_token)
+
+    assert_equal 400, last_response.status
+    assert_match(/without a slash/, json_response['message'])
+  end
+
+  def test_find_refuses_a_name_that_is_not_utf8
+    get '/api/v1/files/find?path=~&name=%FF*', {}, auth_header(create_test_token)
+
+    assert_equal 400, last_response.status
+    assert_equal 'name must be valid UTF-8 text', json_response['message']
+  end
+
+  def test_find_from_a_file_is_400
+    file = File.join(@test_dir, 'top.out')
+    FileUtils.touch(file)
+
+    get '/api/v1/files/find', { path: file, name: '*' }, auth_header(create_test_token)
+
+    assert_equal 400, last_response.status
+    assert_equal 'path is not a directory', json_response['message']
+  end
+
+  def test_find_outside_the_allowed_roots_is_403
+    get '/api/v1/files/find', { path: '/etc', name: 'passwd' }, auth_header(create_test_token)
+
+    assert_equal 403, last_response.status
+  end
+
+  def test_find_follows_its_tool
+    ENV['OOD_API_DISABLE'] = 'find_files'
+
+    get '/api/v1/files/find', { path: @test_dir, name: '*.out' }, auth_header(create_test_token)
+
+    assert_equal 403, last_response.status
+    assert_match(/find_files is not enabled/, json_response['message'])
+  ensure
+    ENV.delete('OOD_API_DISABLE')
+  end
+
   # Read file content
 
   # The route set an octet-stream content type before the read, so every error

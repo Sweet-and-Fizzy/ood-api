@@ -71,6 +71,17 @@ class ProjectToolsTest < Minitest::Test
     assert text(result).start_with?("submitted: false\n")
   end
 
+  def test_open_launcher_in_a_project_the_site_does_not_allow_is_an_error
+    P.stubs(:launcher).raises(Handlers::ForbiddenError,
+                              'project abc12345 is unavailable: its directory is outside the places this site ' \
+                              'lets the assistant read')
+
+    result = OpenLauncherTool.call(server_context: nil, project_id: 'abc12345', launcher_id: 'aaaa0001')
+    assert result.to_h[:isError]
+    assert_equal "submitted: false\nproject abc12345 is unavailable: its directory is outside the places this " \
+                 'site lets the assistant read', text(result)
+  end
+
   def test_open_launcher_when_projects_are_unavailable_still_says_not_submitted
     P.stubs(:launcher).raises(P::Unavailable, 'its manifest could not be read')
 

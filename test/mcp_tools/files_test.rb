@@ -247,4 +247,16 @@ class FindFilesToolNoteTest < Minitest::Test
     assert_includes text, 'The search stopped at its limit. A narrower directory would show more.'
     refute_match(/search a narrower/, text)
   end
+
+  def test_a_start_that_is_not_a_directory_is_a_tool_error
+    file = File.join(Dir.tmpdir, "ood-find-file-#{SecureRandom.hex(4)}.out")
+    File.write(file, 'x')
+
+    result = FindFilesTool.call(server_context: nil, path: file, name: '*').to_h
+
+    assert result[:isError]
+    assert_equal 'path is not a directory', result[:content].first[:text]
+  ensure
+    FileUtils.rm_f(file)
+  end
 end

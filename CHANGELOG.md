@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searching its subdirectories, such as every `*.out` file in a project. It
   lists one directory at a time with the same checks as `list_files`, skips
   directories the site does not allow, does not follow links to directories,
-  and stops at 100 matches, 500 directories or 8 levels. It is a read tool.
+  and stops at 100 matches, 500 directories or 8 levels. A path that is not
+  a directory is refused. It is a read tool.
 - `get_job` reports what the scheduler knows beyond the portable status: its
   own state, which tells a failed, timed-out or out-of-memory job from one
   that succeeded where the status says only `completed`; the reason it ended
@@ -137,6 +138,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the environment or the Dashboard's env file. A URL gets 5 seconds to
   connect and 10 in all, and a file or response is read up to 64 MiB. A
   source that cannot be read is reported as such, not as having no quotas.
+- REST routes for `check_my_jobs` (`GET /api/v1/jobs/check`), `find_files`
+  (`GET /api/v1/files/find`), `list_interactive_sessions`
+  (`GET /api/v1/sessions`), `list_interactive_apps`
+  (`GET /api/v1/interactive_apps`), `list_software` (`GET /api/v1/software`),
+  `get_quota_and_balance` (`GET /api/v1/usage`), `list_projects`
+  (`GET /api/v1/projects`), `get_project` (`GET /api/v1/projects/:id`) and
+  `open_launcher` (`GET /api/v1/projects/:id/launchers/:launcher_id`). Each
+  runs the same handler as its MCP tool, answers with structured JSON, and is
+  switched on and off by the tool's name. Every tool has a REST route, and a
+  test holds the two surfaces to the same list. A Project Manager list or
+  project that cannot be read is a 503, not an empty list, and a launcher in
+  a project whose directory the site does not allow is a 403. See
+  [docs/api.md](docs/api.md).
 
 ### Changed
 
