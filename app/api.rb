@@ -702,7 +702,7 @@ module OodApi
 
     get '/api/v1/usage', tool: 'get_quota_and_balance' do
       usage = Handlers::Audit.log(op: 'get_quota_and_balance', user: current_user, source: 'rest') do
-        Handlers::Usage.for(current_user)
+        Handlers::Usage.for(OodApi::ProcessUser.name)
       end
       { data: usage_json(usage) }.to_json
     end

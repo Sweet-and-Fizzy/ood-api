@@ -85,6 +85,8 @@ module Handlers
     end
 
     def quotas(json, user)
+      return [] if user.to_s.empty?
+
       list = json['quotas'].is_a?(Array) ? json['quotas'] : []
       list.select { |q| q.is_a?(Hash) && q['user'].to_s == user.to_s }.map { |q| quota(q, json['timestamp']) }
     end
@@ -107,6 +109,8 @@ module Handlers
     end
 
     def balances(json, user)
+      return [] if user.to_s.empty?
+
       list = json['balances'].is_a?(Array) ? json['balances'] : []
       config = json['config'].is_a?(Hash) ? json['config'] : {}
       list.select { |b| b.is_a?(Hash) && b['user'].to_s == user.to_s }.map do |b|

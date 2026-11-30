@@ -29,7 +29,7 @@ module OodApi
 
       # The account name the Dashboard matches quota entries against.
       def self.account
-        current_user
+        scheduler_user
       end
 
       def self.unreadable(what, count)

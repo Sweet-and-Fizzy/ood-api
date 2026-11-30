@@ -36,6 +36,19 @@ class HandlersUsageTest < Minitest::Test
           ])
   end
 
+  def test_no_account_name_returns_no_rows
+    ENV['OOD_QUOTA_PATH'] = write('named.json', 'version' => 1, 'quotas' => [
+                                    { 'type' => 'user', 'user' => 'unknown', 'path' => '/home', 'block_limit' => 2 },
+                                    { 'type' => 'user', 'user' => '', 'path' => '/scratch', 'block_limit' => 2 }
+                                  ])
+
+    [nil, ''].each do |user|
+      result = Handlers::Usage.for(user)
+      assert_empty result[:quotas]
+      assert_empty result[:balances]
+    end
+  end
+
   def test_the_users_quotas_are_read_and_nobody_elses
     ENV['OOD_QUOTA_PATH'] = quota_file
 
