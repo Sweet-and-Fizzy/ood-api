@@ -308,7 +308,7 @@ module Handlers
     #
     # The permitted set is what a real scheduler output path needs and nothing
     # more: alphanumerics, `._-/+=:@~` for path structure and file names, `%`
-    # for the job-id token (`slurm-%j.out`), and any non-ASCII codepoint so an
+    # for the job-id token (`slurm-%j.out`; see job_path_patterns!), and any non-ASCII codepoint so an
     # accented or CJK username in a path is not refused. What is excluded is
     # the ASCII danger set — spaces, control characters, and punctuation — none
     # of which belongs in a job path. The list is intentionally tight; loosen
@@ -337,9 +337,28 @@ module Handlers
               '(no spaces or other punctuation)'
       end
 
+      job_path_patterns!(path)
       normalized = Files.normalize_path(path)
       Files.validate_path!(normalized)
       normalized.to_s
+    end
+
+    # The filename patterns a job path may hold, which name the job itself:
+    # Slurm's %j %J %A %a %s %t %n %b, LSF's %J %I, an optional width such
+    # as %10j, and %% for a literal %. Slurm fills %x with the job's name,
+    # %u with a user name and %N with a node's, so a path holding them names
+    # a file the checks above never saw; those, and any pattern not listed,
+    # are refused.
+    JOB_PATH_PATTERN = /%\d*([AabIjJnst])?/
+
+    def self.job_path_patterns!(path)
+      return unless path.include?('%')
+
+      bare = path.gsub('%%', '')
+      return if bare.scan(JOB_PATH_PATTERN).all? { |(letter)| letter }
+
+      raise ValidationError, 'job path may use only the patterns %j %J %A %a %s %t %n %b %I and %% ' \
+                             '(not %x, %u, %N or others, which fill in names this app does not check)'
     end
 
     # Flags that name a file or directory the scheduler will write to, across

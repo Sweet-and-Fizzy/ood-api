@@ -48,6 +48,29 @@ class HandlersJobsTest < Minitest::Test
     end
   end
 
+  # Slurm fills %x with the job's name, %u with a user name and %N with a
+  # node name, so a path holding them names a file the check never saw.
+  def test_job_path_patterns_that_expand_to_other_text_are_refused
+    with_fake_home do |home|
+      ['proj/%x.out', '%u/out.log', 'out-%N.log', 'out-%5x.log', 'a%%%x.out', 'trailing%', 'out-%d.log'].each do |p|
+        error = assert_raises(Handlers::ValidationError, "#{p.inspect} must be refused") do
+          Handlers::Jobs.job_path!(File.join(home, p))
+        end
+        assert_match(/%j/, error.message)
+      end
+      assert_raises(Handlers::ValidationError) { Handlers::Jobs.job_path!('~/proj/%x.out') }
+    end
+  end
+
+  def test_job_path_patterns_for_the_job_itself_pass
+    with_fake_home do |home|
+      ['slurm-%j.out', '%A_%a.out', '%J.log', 'step-%s-%t.out', 'n%n.out', 'b%b.out', 'lsf-%J-%I.out',
+       'pct-100%%.out', '%10j.out', '%%x.out'].each do |p|
+        Handlers::Jobs.job_path!(File.join(home, p))
+      end
+    end
+  end
+
   # A non-ASCII username or filename is legitimate and inert in the sink — the
   # danger is the ASCII shell metacharacters, which stay excluded. Rejecting
   # accented or CJK paths would wall off international users for no gain.
