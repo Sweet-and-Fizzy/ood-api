@@ -77,6 +77,11 @@ class SiteConfigTest < Minitest::Test
       assert_equal Pathname.new(File.expand_path("~/#{ENV.fetch('OOD_PORTAL', 'ondemand')}/data/sys/dashboard")),
                    OodApi::SiteConfig.dashboard_data_root
     end
+    assert OodApi::SiteConfig.dashboard_data_root_unresolved?
+
+    File.write(File.join(@dir, 'dashboard.env'), "OOD_DATAROOT=/scratch/dash\n")
+    OodApi::SiteConfig.reset!
+    refute OodApi::SiteConfig.dashboard_data_root_unresolved?
   end
 
   def test_no_allowlist_by_default

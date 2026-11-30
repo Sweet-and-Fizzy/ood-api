@@ -1178,6 +1178,19 @@ module Handlers
         rel = relative_to_home(path, root)
         deny_data_root_entry!(rel) if rel
       end
+      deny_batch_connect_anywhere!(paths) if OodApi::SiteConfig.dashboard_data_root_unresolved?
+    end
+
+    # When the env file names a data root this app can't work out, it could
+    # be anywhere, so every path with a batch_connect directory in it is
+    # held to the data-root rules from that directory down.
+    def self.deny_batch_connect_anywhere!(paths)
+      paths.uniq.each do |path|
+        parts = path.each_filename.to_a
+        parts.each_index.select { |i| parts[i] == 'batch_connect' }.each do |i|
+          deny_data_root_entry!(parts[i..].join('/'))
+        end
+      end
     end
 
     # @param rel [String] a path relative to the Dashboard's data root

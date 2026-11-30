@@ -254,11 +254,21 @@ module OodApi
     # using a command or a variable this process doesn't have, is not one
     # the Dashboard would agree on, so the default is used and logged once.
     def dashboard_data_root
-      given = ['OOD_DATAROOT', 'RAILS_DATAROOT'].map { |name| dashboard_env[name] }
-      root = given.map { |value| value.to_s.scrub.strip }.find { |value| !value.empty? }
+      root = given_data_root
       root = nil if root && unexpanded_root?(root)
       root ||= "~/#{ENV.fetch('OOD_PORTAL', 'ondemand')}/data/sys/dashboard"
       Pathname.new(File.expand_path(root))
+    end
+
+    # Whether the env file names a data root this app could not work out,
+    # so the Dashboard's data may be somewhere other than the default.
+    def dashboard_data_root_unresolved?
+      given_data_root.to_s.include?('$')
+    end
+
+    def given_data_root
+      given = ['OOD_DATAROOT', 'RAILS_DATAROOT'].map { |name| dashboard_env[name] }
+      given.map { |value| value.to_s.scrub.strip }.find { |value| !value.empty? }
     end
 
     def unexpanded_root?(root)

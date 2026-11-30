@@ -1085,6 +1085,27 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # A data root the env file names in a way this app can't work out could be
+  # anywhere, so the session and data-root rules then apply to any path
+  # with a batch_connect directory in it.
+  def test_with_an_unknown_data_root_any_batch_connect_directory_is_held_to_the_rules
+    root = File.join(@test_dir, 'somewhere')
+    session = File.join(root, 'batch_connect/sys/bc_desktop/output/abc')
+    FileUtils.mkdir_p(session)
+    secret = File.join(session, 'connection.yml')
+    record = File.join(root, 'batch_connect/db/abc')
+
+    assert_read_allowed(secret)
+    assert_write_allowed(record)
+
+    OodApi::SiteConfig.stubs(:dashboard_data_root_unresolved?).returns(true)
+    assert_read_denied(secret)
+    assert_denied_path(record)
+    assert_denied_path(File.join(session, 'script.sh'))
+    assert_read_allowed(File.join(session, 'output.log'))
+    assert_write_allowed(File.join(root, 'notes/batch_connect.txt'))
+  end
+
   # Kerberos and grid proxy credential caches live in /tmp by default, so
   # they are refused by name under every allowed root, not only home.
   def test_credential_caches_are_denied_under_every_allowed_root
