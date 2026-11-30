@@ -1055,6 +1055,35 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  def assert_read_denied(path)
+    normalized = Handlers::Files.normalize_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be readable") do
+      Handlers::Files.reading { Handlers::Files.validate_path!(normalized) }
+    end
+  end
+
+  def assert_read_allowed(path)
+    Handlers::Files.reading { Handlers::Files.validate_path!(Handlers::Files.normalize_path(path)) }
+  end
+
+  # A Batch Connect session's connection.yml and *.passwd hold the password
+  # that opens the running desktop or notebook; its output.log does not.
+  def test_batch_connect_session_secrets_are_denied_to_reads
+    with_fake_home do |home|
+      default = File.join(home, 'ondemand/data/sys/dashboard')
+      custom = File.join(home, 'custom-data')
+      OodApi::SiteConfig.stubs(:dashboard_data_root).returns(Pathname.new(custom))
+      [default, custom].each do |root|
+        session = File.join(root, 'batch_connect/sys/bc_desktop/output/4f0c-11ef')
+        FileUtils.mkdir_p(session)
+        ['connection.yml', 'vnc.passwd', 'Connection.YML'].each { |name| assert_read_denied(File.join(session, name)) }
+        assert_read_denied(File.join(root, 'batch_connect/usr/alice/jupyter/output/abc/connection.yml'))
+        assert_read_allowed(File.join(session, 'output.log'))
+        assert_read_allowed(File.join(root, 'batch_connect/sys/bc_desktop/connection.yml'))
+      end
+    end
+  end
+
   # Startup code is refused to writes only: reading it is how a question like
   # "why won't my package import" gets answered.
   def test_startup_code_can_be_read_but_not_written

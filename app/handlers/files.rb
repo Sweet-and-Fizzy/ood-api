@@ -949,6 +949,35 @@ module Handlers
 
         raise ForbiddenError, "Access denied: #{rel} is not accessible through this API"
       end
+      deny_session_files!(requested, resolved)
+    end
+
+    # A Batch Connect session's directory under the Dashboard's data root:
+    # batch_connect/<sys|dev|usr/owner>/<app>/output/<session id>/, and the
+    # path below it.
+    SESSION_PATH = %r{\Abatch_connect/(?:.+/)?output/[^/]+(?:/(?<inside>.*))?\z}m
+
+    # Files a session stages that hold the password to its desktop or
+    # notebook server.
+    SESSION_SECRETS = /\A(?:connection\.yml|.*\.passwd)\z/m
+
+    # The Dashboard's data root, as it is configured and in its default place
+    # under home, spelled as given and as resolved.
+    def self.dashboard_data_roots
+      roots = [OodApi::SiteConfig.dashboard_data_root, Pathname.new(Dir.home).join('ondemand/data/sys/dashboard')]
+      roots.flat_map { |root| root.exist? ? [root, root.realpath] : [root] }.uniq
+    end
+
+    # A session's password files are refused to every operation.
+    def self.deny_session_files!(*paths)
+      roots = dashboard_data_roots
+      paths.uniq.product(roots).each do |path, root|
+        rel = relative_to_home(path, root)
+        match = rel && SESSION_PATH.match(rel)
+        next unless match && SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
+
+        raise ForbiddenError, 'Access denied: Batch Connect session passwords are not accessible through this API'
+      end
     end
 
     # @param folded [String] a path relative to home, lower-cased
