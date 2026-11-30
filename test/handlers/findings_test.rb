@@ -127,6 +127,31 @@ class HandlersFindingsTest < Minitest::Test
     Handlers::JobUsage.of(row, steps.call(['7.batch', last_step_state, 48]))
   end
 
+  # Sequential srun steps whose sum passes the request, the last one killed.
+  def sequential_oom(script, **limits)
+    row, = farm_job(state: 'OUT_OF_MEMORY', req: '4G')
+    row['SubmitLine'] = 'sbatch farm.sh'
+    steps = [['7.batch', 'FAILED', 0.05], ['7.0', 'COMPLETED', 3.5], ['7.1', 'COMPLETED', 3.5],
+             ['7.2', 'OUT_OF_MEMORY', 4]].map do |id, st, g|
+      { 'JobID' => id, 'State' => st, 'NTasks' => '1', 'MaxRSS' => (g * GIB).to_i.to_s, 'TotalCPU' => '00:01:00' }
+    end
+    usage = Handlers::JobUsage.of(row, steps, script_text: script)
+    [usage, only(usage, **limits)]
+  end
+
+  def test_a_failed_job_with_sequential_steps_sizes_from_the_largest_step
+    usage, f = sequential_oom("#SBATCH --mem=4G\n", node_memory_mb: 16_000)
+    assert_equal 4 * GIB, usage.memory_peak_node
+    assert_equal({ mem: '8G' }, f.suggestion)
+    refute_match(/more memory per node/, f.next_step)
+  end
+
+  def test_a_failed_per_cpu_job_with_sequential_steps_sizes_from_the_largest_step
+    _, f = sequential_oom("#SBATCH --mem-per-cpu=1G\n", max_mem_per_cpu: 4 * GIB, node_memory_mb: 64_000)
+    assert_equal({ mem_per_cpu: '2G' }, f.suggestion)
+    refute_match(/this needs/, f.next_step)
+  end
+
   def test_a_timed_out_job_with_a_stopped_step_at_the_request_is_not_a_memory_kill
     rules = findings(stopped_at_the_request('TIMEOUT')).map(&:rule)
     assert_includes rules, 'out_of_time'

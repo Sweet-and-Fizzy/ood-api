@@ -165,10 +165,10 @@ module Handlers
       # the job, so the fields fetched can't show the steps ran one after
       # another. On a single node with one task per step the job's peak is
       # therefore the sum over the steps, an upper bound on the real peak,
-      # capped at the request, for a job that completed, because the job's
-      # memory limit holds all its steps (a failed job's figures above the
-      # request are the evidence of its failure). A several-task step is estimated as that figure for every
-      # task, summed over steps; on several nodes the figure is one task's.
+      # capped at the request, because the job's memory limit holds all its
+      # steps, though never below the largest single step. A several-task
+      # step is estimated as that figure for every task, summed over steps;
+      # on several nodes the figure is one task's.
       NO_MEMORY = { memory_peak: nil, memory_peak_node: nil, memory_peak_step: nil, memory_trusted: false,
                     memory_note: nil }.freeze
 
@@ -178,8 +178,7 @@ module Handlers
 
         tasks = measured.map { |step, _| count(step['NTasks']) }
         note = memory_note(nodes, tasks)
-        cap = requested(row, nodes) if upper(row['State']).start_with?('COMPLETED')
-        peak = sacct_peak(measured, tasks, note, cap)
+        peak = sacct_peak(measured, tasks, note, requested(row, nodes))
         # One task's peak is a figure from one node; an estimate is not.
         { memory_peak: peak, memory_peak_node: (peak unless note == 'estimate'),
           memory_peak_step: (measured.map(&:last).max unless note == 'estimate'),
@@ -192,7 +191,9 @@ module Handlers
         return measured.zip(tasks).sum { |(_, step_bytes), n| step_bytes * n } if note == 'estimate'
 
         total = bytes.sum
-        requested ? [total, requested].min : total
+        # Capped at the request, but never below the largest single step: a
+        # step above the request is a memory kill's evidence, not a sum.
+        requested ? [[total, requested].min, bytes.max].max : total
       end
 
       # An unknown task count can't be multiplied out, so its figure is one
