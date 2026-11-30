@@ -152,6 +152,11 @@ class HandlersFindingsTest < Minitest::Test
     refute_match(/this needs/, f.next_step)
   end
 
+  def test_the_memory_kill_rule_text_says_the_stopped_step_is_for_a_failed_job
+    f = only(stopped_at_the_request('FAILED'))
+    assert_match(/in a job that failed, a step was stopped by Slurm at or above its memory request/, f.rule_text)
+  end
+
   def test_a_timed_out_job_with_a_stopped_step_at_the_request_is_not_a_memory_kill
     rules = findings(stopped_at_the_request('TIMEOUT')).map(&:rule)
     assert_includes rules, 'out_of_time'

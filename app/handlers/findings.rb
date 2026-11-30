@@ -201,8 +201,9 @@ module Handlers
         finding('out_of_memory', :strong,
                 failure: true, summary: oom_summary, evidence: "#{reason}. #{memory_evidence}",
                 next_step: oom_next_step(size), suggestion: size ? oom_suggestion(size) : {},
-                rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, a step was stopped by Slurm ' \
-                           "at or above its memory request, or slurmstepd reported a memory kill #{OWN_CREDIT}; " \
+                rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, in a job that failed, a step was ' \
+                           'stopped by Slurm at or above its memory request, or slurmstepd' \
+                           " reported a memory kill #{OWN_CREDIT}; " \
                            'the next request is the larger of the request × 1.5 and the peak × 2, rounded up ' \
                            'by ood-api.')
       end
