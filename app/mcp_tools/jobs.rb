@@ -97,11 +97,17 @@ module OodApi
             job_id:     job_id
           )
         end
-        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
+        own = Handlers::JobDetails.own?(job)
+        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own)
         tails = {}
-        output = recent_output(job, details, tails)
+        output = own ? recent_output(job, details, tails) : [not_read_line(job)]
         rows = [describe(job, cluster, details), *usage_lines(job, cluster, tails[details[:error_path]])]
         text_response([rows.join("\n"), *output].join("\n\n"))
+      end
+
+      def self.not_read_line(job)
+        owner = job.job_owner.to_s.empty? ? 'another user' : job.job_owner
+        "This job belongs to #{owner}, so its script and output files aren't read."
       end
 
       # What the user's own finished job used and what to change, after its

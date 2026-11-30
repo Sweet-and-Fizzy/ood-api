@@ -461,7 +461,8 @@ module OodApi
           job_id:     params[:id]
         )
       end
-      details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
+      details = Handlers::JobDetails.of(job, cluster.job_config[:adapter],
+                                        read_files: Handlers::JobDetails.own?(job))
       { data: job_json(job, cluster).merge(details: details) }.to_json
     end
 

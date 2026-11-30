@@ -41,6 +41,26 @@ class HandlersJobDetailsTest < Minitest::Test
     assert_equal 'same as output, from the job script', details[:error_source]
   end
 
+  # Another user's job is described from what the scheduler says; its
+  # script is not opened.
+  def test_another_users_script_is_not_read
+    path = script("#!/bin/bash\n#SBATCH --output=logs/%j.out\n")
+    Handlers::Files.expects(:read).never
+
+    details = Handlers::JobDetails.of(failed_job(command: path), 'slurm', read_files: false)
+
+    assert_equal [path, File.join(@dir, 'slurm-13.out')], details.values_at(:script, :output_path)
+  end
+
+  def test_a_job_is_the_users_own_only_when_its_owner_is_the_account_this_runs_as
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
+    assert Handlers::JobDetails.own?(failed_job)
+    refute Handlers::JobDetails.own?(mock_job_info(id: '1', job_owner: 'alice'))
+    refute Handlers::JobDetails.own?(mock_job_info(id: '1', job_owner: nil))
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    refute Handlers::JobDetails.own?(failed_job)
+  end
+
   def test_short_and_separate_forms_are_read_and_lines_after_the_first_command_are_not
     path = script("#!/bin/sh\n#SBATCH -o /scratch/out-%u.txt\n#SBATCH -eerr-%%-%j.txt\n\n" \
                   "srun hostname\n#SBATCH --output=ignored.out\n")

@@ -452,6 +452,21 @@ class ApiTest < Minitest::Test
     end
   end
 
+  def test_get_job_does_not_read_another_users_script
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    mock_adapter.stubs(:info).with('12345').returns(
+      mock_job_info(id: '12345', job_owner: 'alice', native: { work_dir: '/home/alice', command: '/home/alice/r.sh' })
+    )
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+    Handlers::Files.expects(:read).never
+
+    get '/api/v1/jobs/12345', { cluster: 'cluster1' }, auth_header(token)
+
+    assert last_response.ok?
+    assert_equal '/home/alice/r.sh', json_response['data']['details']['script']
+  end
+
   def test_get_job_returns_404_for_unknown_job
     token = create_test_token
 

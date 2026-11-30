@@ -157,6 +157,8 @@ class GetJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests describe are testuser's, mock_job_info's owner.
+    OodApi::ProcessUser.stubs(:name).returns('testuser')
   end
 
   def test_gets_job
@@ -172,6 +174,24 @@ class GetJobToolTest < Minitest::Test
     assert_includes text, '123'
     assert_includes text, 'sim1'
     assert_includes text, 'drew'
+  end
+
+  # Another user's job, which a scheduler may show to anyone, is described
+  # from the scheduler alone: its script and output aren't opened.
+  def test_another_users_job_is_described_without_reading_its_files
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
+    job = mock_job_info(id: '31', job_owner: 'alice', status: :completed,
+                        native: { state: 'FAILED', work_dir: '/home/alice/p', command: '/home/alice/p/run.sh' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    Handlers::Files.expects(:read).never
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '31').content.first[:text]
+
+    assert_includes text, 'Owner: alice'
+    refute_includes text, 'Last lines'
+    assert_includes text, "This job belongs to alice, so its script and output files aren't read."
   end
 
   def test_error_on_missing_job

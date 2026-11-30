@@ -5,6 +5,7 @@ require 'shellwords'
 require 'time'
 require_relative 'files'
 require_relative 'jobs'
+require_relative '../../lib/process_user'
 
 module Handlers
   # What a job's scheduler knows about it beyond the portable status: its own
@@ -27,8 +28,11 @@ module Handlers
 
     # @param info [OodCore::Job::Info]
     # @param adapter [String, Symbol, nil] the cluster's job adapter
+    # @param read_files [Boolean] whether the job's script may be opened for
+    #   its #SBATCH lines; false for another user's job, which is described
+    #   from what the scheduler says alone
     # @return [Hash{Symbol => String}] only the details that are known
-    def of(info, adapter)
+    def of(info, adapter, read_files: true)
       native = info.native.is_a?(Hash) ? info.native : {}
       details = {
         native_state:   state_words(value(native[:state])&.downcase),
@@ -42,8 +46,16 @@ module Handlers
         work_dir:       value(native[:work_dir]),
         script:         value(native[:command]) || submitted_script(native)
       }
-      details.merge!(output_files(info, native, details)) if adapter.to_s == 'slurm'
+      details.merge!(output_files(info, native, details, read_files: read_files)) if adapter.to_s == 'slurm'
       details.compact
+    end
+
+    # Whether a job is the signed-in user's own. A scheduler may show anyone
+    # another user's job, but its files are that user's business, so only
+    # the user's own job has its script and output read.
+    def own?(info)
+      user = OodApi::ProcessUser.name
+      !user.nil? && info.job_owner.to_s == user
     end
 
     # Slurm's estimate of when a waiting job will start, with its UTC offset;
@@ -340,15 +352,17 @@ module Handlers
 
     # The controller's paths, when it still has the job, over those worked
     # out from the submission and script.
-    def output_files(info, native, details)
-      files = details[:work_dir] ? slurm_files(info, native, details) : {}
-      files.merge(from_controller(info, native))
+    # The script's #SBATCH lines are read only when `read_files` allows.
+    def output_files(info, native, details, read_files: true)
+      return from_controller(info, native) unless details[:work_dir]
+
+      named = read_files && details[:script] ? directives(details[:script]) : {}
+      slurm_files(info, native, details, named).merge(from_controller(info, native))
     end
 
     # Options given to sbatch on its command line override the script's.
-    def slurm_files(info, native, details)
+    def slurm_files(info, native, details, named)
       given = submission(native)[:options]
-      named = details[:script] ? directives(details[:script]) : {}
       array = value(native[:array_task_id])
       output, output_source = chosen(:output, given, named) || [array ? 'slurm-%A_%a.out' : 'slurm-%j.out', nil]
       error, error_source = chosen(:error, given, named) ||
