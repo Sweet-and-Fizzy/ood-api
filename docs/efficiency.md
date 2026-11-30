@@ -32,8 +32,8 @@ failures first, then strong, then plain.
 | `idle_session` | An interactive session that sat idle | A GPU at or under `idle_session_gpu` for over `idle_session_hours` | Four or more cores asked for and about one used (1.05 cores or fewer) |
 
 Out of memory is reported when Slurm recorded the state `OUT_OF_MEMORY` for the
-job or a step, when Slurm stopped a step at or above its memory request, or when
-the end of the job's error file has slurmstepd's own out-of-memory message. A
+job or a step, when a job that failed has a step Slurm stopped at or above its
+memory request, or when the end of the job's error file has slurmstepd's own out-of-memory message. A
 program's message such as "CUDA out of memory" doesn't count, since that is
 about a GPU or the program's own limit. The next request suggested is the
 larger of the old request times 1.5 and the peak times 2, rounded up as below,
@@ -41,13 +41,15 @@ and always above the request that died. When that is more than one node on the
 partition can give, the finding says so and suggests a partition with more
 memory per node. A per-CPU suggestion is held to the partition's `MaxMemPerCPU`;
 when the job needs more than that, the finding says so and suggests more CPUs or
-a partition with more memory per CPU.
+a partition with more memory per CPU. When the job already asked for that
+most per CPU, it is not told to ask for the size that died: the finding says
+so and gives the CPU count that would hold the memory needed at that size.
 
-A job that ends `TIMEOUT` is told to ask for more time or save checkpoints, up to
-the partition's `MaxTime`. A job whose limit was already `MaxTime` is not offered a
-longer one: the finding says it had the longest limit and suggests checkpoints or a
-partition with a longer limit. When Slurm gives no `MaxTime` (`UNLIMITED`, or the
-lookup fails) the advice is as without it.
+A job that ends `TIMEOUT` is told to ask for more time or save checkpoints, up
+to the partition's `MaxTime`. A job whose limit was already `MaxTime` is not
+offered a longer one: the finding says it had the longest limit and suggests
+checkpoints or a partition with a longer limit. When Slurm gives no `MaxTime`
+(`UNLIMITED`, or the lookup fails) the advice is as without it.
 
 A job can end `COMPLETED` even though one of its steps ran out of memory, as
 when an `srun` step is killed and the script carries on. It still gets the
@@ -84,17 +86,18 @@ Suggestions are written the way the job asked: `--mem` (per node),
 `#SBATCH` lines in its script. Never more than one, since sbatch takes only
 one. When neither names a memory option (a script sbatch read from stdin, as
 the Dashboard submits, can't be seen), the directive is unknown: the finding
-gives both forms, such as `--mem=10G (or --mem-per-cpu=3G if the script asks per
-CPU)`, with the per-CPU form only when the cores are known, says to replace the
-script's existing memory line rather than add one, and never suggests
-`--mem-per-gpu`. A Slurm before 21.08 that records ReqMem with a `c` or `n`
-suffix names the directive that way. For `--mem-per-gpu` the size is the per-node figure
-divided by the GPUs on each node. When the GPU count wasn't recorded there is no
-size per GPU to give, so the finding gives no memory suggestion, and its
-evidence still names `--mem-per-gpu`. For `--mem-per-cpu` with Jobstats data, the peak is the largest memory used per
-CPU over the nodes, so a one-CPU node using most of its share is not averaged
-away by a big one; when any node has no CPU count recorded, there is no
-per-CPU shrink suggestion. A memory suggestion is the peak
+gives both forms, such as `--mem=10G (or --mem-per-cpu=3G if the script asks
+per CPU)`, with the per-CPU form only when the cores are known, says to
+replace the script's existing memory line rather than add one, and never
+suggests `--mem-per-gpu`; its evidence names no flag. A Slurm before 21.08
+that records ReqMem with a `c` or `n` suffix names the directive that way. For
+`--mem-per-gpu` the size is the per-node figure divided by the GPUs on each
+node. When the GPU count wasn't recorded there is no size per GPU to give, so
+the finding gives no memory suggestion, and its evidence still names
+`--mem-per-gpu`. For `--mem-per-cpu` with Jobstats data, the peak is the
+largest memory used per CPU over the nodes, so a one-CPU node using most of its
+share is not averaged away by a big one; when any node has no CPU count
+recorded, there is no per-CPU shrink suggestion. A memory suggestion is the peak
 times 1.2 (the headroom Jobstats uses), then rounded up by ood-api to the next
 100M up to 900M and to the next whole G above that. It is never below the peak,
 and is only given when it is below what the job asked for. A time suggestion is
@@ -104,9 +107,11 @@ The wording says "unused", and makes no judgement about the person.
 
 ### Interactive sessions
 
-A session started from the Dashboard (a job whose name begins `ondemand/`, or
-whose id is in the Dashboard's session records for that cluster) sits idle
-much of the time by design and usually ends by running out of time. So it is
+A session started from the Dashboard (a job whose name begins with the portal
+name and a slash, `ondemand/` unless `OOD_PORTAL` is set to something else, or
+whose working directory is a `batch_connect/.../output/<uuid>` session
+directory, or whose id is in the Dashboard's session records for that cluster)
+sits idle much of the time by design and usually ends by running out of time. So it is
 judged by different rules. It keeps the out-of-memory finding, and gets only
 the `idle_session` rules: a GPU at or under `idle_session_gpu` percent for more
 than `idle_session_hours` hours, which is strong, and a note when it asked for
@@ -131,12 +136,14 @@ Jobstats measures each node, so its memory and GPU figures are for the whole
 job. Accounting is coarser. Its memory figure is per step, and steps of one
 job can run at the same time, so for a single-node job in which every step that
 has a figure ran one task the job's peak is taken as the sum over those steps
-(an upper bound, capped at the request for a job that completed). Otherwise the finding labels
-it "one task's peak" (a multi-node job, where the figure is one task on one
-node) or "an estimate" (a step of several tasks, where the figure is multiplied
-out and summed over steps), and the number is never used to suggest asking for less. Accounting
-doesn't measure GPUs at all, so a GPU finding needs Jobstats. A value Slurm
-didn't record is shown as "not recorded", never as 0.
+(an upper bound, capped at the request, but never below the largest single
+step, since a step above the request is what a memory kill looks like).
+Otherwise the finding labels it "one task's peak" (a multi-node job, where the
+figure is one task on one node) or "an estimate" (a step of several tasks,
+where the figure is multiplied out and summed over steps), and the number is
+never used to suggest asking for less. Accounting doesn't measure GPUs at all,
+so a GPU finding needs Jobstats. A value Slurm didn't record is shown as "not
+recorded", never as 0.
 
 ood-api never reads Jobstats' `config.py` and never runs the `jobstats`
 command. It reads the summary text in AdminComment and applies its own copy
