@@ -327,26 +327,29 @@ module Handlers
       raise PayloadTooLargeError, "Content too large (max #{MAX_FILE_WRITE} bytes)" if content.bytesize > MAX_FILE_WRITE
 
       translating_errors do
-        inside_root(writable_path(path)).tap { |p| backend.write(p, content, append: append) }
+        writable_path(path).tap { |p| backend.write(p, content, append: append) }
       end
     end
 
     def self.mkdir(path:)
       translating_errors do
-        inside_root(writable_path(path, directory: true)).tap { |p| backend.mkdir(p) }
+        writable_path(path, directory: true).tap { |p| backend.mkdir(p) }
       end
     end
 
     def self.touch(path:)
       translating_errors do
-        inside_root(writable_path(path)).tap { |p| backend.touch(p) }
+        writable_path(path).tap { |p| backend.touch(p) }
       end
     end
 
-    # A checked path whose directory is also safe to create or change an
-    # entry in.
+    # A checked path, not an allowed root itself, whose directory is also
+    # safe to create or change an entry in. An existing directory is left to
+    # the operation, which refuses to write it or make it again.
     def self.writable_path(path, directory: false)
-      checked_path(path).tap { |p| deny_unsafe_parent!(p, creating_directory: directory) }
+      inside_root(checked_path(path)).tap do |p|
+        deny_unsafe_parent!(p, creating_directory: directory) unless p.directory?
+      end
     end
 
     # --- shared directories ---
@@ -354,6 +357,12 @@ module Handlers
     # The temp roots, where every user can create files.
     def self.temp_roots
       [Pathname.new('/tmp'), Pathname.new(Dir.tmpdir)].map { |root| root.exist? ? root.realpath : root }.uniq
+    end
+
+    def self.path_under_home?(path)
+      home = Pathname.new(Dir.home)
+      real = resolved_destination(Pathname.new(path.to_s))
+      [home, (home.realpath if home.exist?)].compact.any? { |root| path_under?(real, root) }
     end
 
     def self.temp_root?(path)
@@ -396,7 +405,13 @@ module Handlers
 
     def self.deny_unsafe_directory!(dir, creating_directory: false)
       real = dir.realpath
-      reason = unsafe_directory_reason(real.stat, creating_directory: creating_directory, temp: temp_root?(real))
+      deny_unsafe_stat!(real, real.stat, creating_directory: creating_directory)
+    end
+
+    # The same judgement on a directory already resolved and looked at, such
+    # as one held open: `real` is where it is, `stat` its own.
+    def self.deny_unsafe_stat!(real, stat, creating_directory: false)
+      reason = unsafe_directory_reason(stat, creating_directory: creating_directory, temp: temp_root?(real))
       raise ForbiddenError, "Access denied: #{real} #{reason}" if reason
     end
 

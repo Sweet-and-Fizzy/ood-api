@@ -39,6 +39,8 @@ module Handlers
       file_mode, dir_mode = Files.creation_modes(path)
       FileUtils.mkdir_p(path.parent, mode: dir_mode) unless path.parent.exist?
       expected = checked_destination(path)
+      # Where the file really goes, through any link, now that the parents exist.
+      Files.deny_unsafe_directory!(expected.parent)
       # No O_TRUNC: nothing is destroyed until the open file has been checked.
       flags = File::WRONLY | File::CREAT | File::NONBLOCK | (append ? File::APPEND : 0)
       File.open(path.to_s, flags, file_mode) do |file|
@@ -59,6 +61,7 @@ module Handlers
     end
 
     def self.touch(path)
+      Files.deny_unsafe_directory!(expected_destination(path).parent)
       File.open(path.to_s, File::WRONLY | File::CREAT | File::NONBLOCK, Files.creation_modes(path).first, &:close) \
         unless path.exist? || path.symlink?
       FileUtils.touch(path)

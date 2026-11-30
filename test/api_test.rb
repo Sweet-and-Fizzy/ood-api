@@ -11,10 +11,14 @@ class ApiTest < Minitest::Test
     OodApi::App.stubs(:clusters).returns(@mock_clusters)
     # The jobs these tests act on are drew's.
     OodApi::ProcessUser.stubs(:name).returns('drew')
+    # A directory of the user's own: files aren't written straight into a
+    # shared one such as /tmp.
+    @scratch = Dir.mktmpdir('ood-api-test')
   end
 
   def teardown
     teardown_token_storage
+    FileUtils.rm_rf(@scratch)
   end
 
   # Health endpoint
@@ -743,7 +747,7 @@ options: { job_name: 'api-job' } }.to_json,
   # our absent CORS headers then fail.
   def test_state_changing_requests_reject_form_content_types
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_probe_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_probe_#{SecureRandom.hex(4)}.txt")
     FileUtils.rm_f(path)
 
     ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data'].each do |ct|
@@ -758,7 +762,7 @@ options: { job_name: 'api-job' } }.to_json,
 
   def test_state_changing_requests_accept_json
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_ok_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_ok_#{SecureRandom.hex(4)}.txt")
 
     put "/api/v1/files?path=#{CGI.escape(path)}", 'hello', { 'CONTENT_TYPE' => 'application/json' }
     assert_equal 200, last_response.status
@@ -770,7 +774,7 @@ options: { job_name: 'api-job' } }.to_json,
   # default one, so the guard keys on body length rather than media type.
   def test_bodyless_state_changing_requests_are_allowed
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_del_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_del_#{SecureRandom.hex(4)}.txt")
     File.write(path, 'x')
 
     delete "/api/v1/files?path=#{CGI.escape(path)}", {}, {}
@@ -785,7 +789,7 @@ options: { job_name: 'api-job' } }.to_json,
   # value through. Requiring JSON costs a token-bearing client nothing.
   def test_app_token_does_not_exempt_the_content_type_requirement
     token = create_test_token
-    path = File.join(Dir.tmpdir, "csrf_tok_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_tok_#{SecureRandom.hex(4)}.txt")
 
     put "/api/v1/files?path=#{CGI.escape(path)}", 'hello',
         auth_header(token).merge('CONTENT_TYPE' => 'text/plain')
@@ -884,7 +888,7 @@ options: { job_name: 'api-job' } }.to_json,
     json = { 'CONTENT_TYPE' => 'application/json' }
 
     ['false', '0', 'no', 'off'].each do |value|
-      path = File.join(Dir.tmpdir, "touch_#{SecureRandom.hex(4)}.txt")
+      path = File.join(@scratch, "touch_#{SecureRandom.hex(4)}.txt")
       post "/api/v1/files?path=#{CGI.escape(path)}&touch=#{value}", '', json
       assert_equal 400, last_response.status, "touch=#{value} must not create a file"
       refute File.exist?(path), "touch=#{value} created #{path}"
@@ -893,7 +897,7 @@ options: { job_name: 'api-job' } }.to_json,
     end
 
     ['true', '1', 'yes', 'on', 'TRUE'].each do |value|
-      path = File.join(Dir.tmpdir, "touch_#{SecureRandom.hex(4)}.txt")
+      path = File.join(@scratch, "touch_#{SecureRandom.hex(4)}.txt")
       post "/api/v1/files?path=#{CGI.escape(path)}&touch=#{value}", '', json
       assert_equal 201, last_response.status, "touch=#{value} must create a file"
       assert File.exist?(path), "touch=#{value} did not create #{path}"
@@ -908,7 +912,7 @@ options: { job_name: 'api-job' } }.to_json,
   # The exemption is now scoped to the DELETE method, which no form can issue.
   def test_empty_form_body_cannot_drive_state_changing_posts
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "empty_form_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "empty_form_#{SecureRandom.hex(4)}.txt")
 
     post "/api/v1/files?path=#{CGI.escape(path)}&touch=1", '',
          { 'CONTENT_TYPE' => 'application/x-www-form-urlencoded' }

@@ -88,6 +88,11 @@ module Handlers
       self.class.new(self.class.open_directory(entry(name), File::NOFOLLOW))
     end
 
+    # @return [File::Stat] the open directory's own
+    def stat
+      @io.stat
+    end
+
     def close
       @io.close unless @io.closed?
     end

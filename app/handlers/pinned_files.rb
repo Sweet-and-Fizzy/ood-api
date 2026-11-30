@@ -34,7 +34,7 @@ module Handlers
     end
 
     def self.write(path, content, append:)
-      with_target(path, create_parents: true) do |dir, name, real, stat|
+      with_target(path, create_parents: true, creating: :file) do |dir, name, real, stat|
         raise ValidationError, 'Cannot write to directory' if stat&.directory?
         raise ValidationError, 'Not a regular file' if stat && !stat.file?
 
@@ -60,7 +60,7 @@ module Handlers
     end
 
     def self.mkdir(path)
-      pin(path, create_parents: true) do |dir, name, real|
+      pin(path, create_parents: true, creating: :directory) do |dir, name, real|
         raise ValidationError, 'Path already exists' if dir.lstat(name)
 
         Dir.mkdir(dir.entry(name), Files.creation_modes(real).last)
@@ -72,7 +72,7 @@ module Handlers
     # but cannot open is still touched, and an entry swapped for a symlink
     # after it was looked at changes nothing but the link.
     def self.touch(path)
-      with_target(path) do |dir, name, real, stat|
+      with_target(path, creating: :file) do |dir, name, real, stat|
         if stat.nil?
           next File.open(dir.entry(name), File::WRONLY | File::CREAT | OPEN_SAFELY, Files.creation_modes(real).first,
                          &:close)
@@ -157,26 +157,41 @@ module Handlers
     # Yields the open parent directory of `path`, the entry's name, and where
     # the entry really is. Missing parents are created one level at a time
     # inside the pinned directory, so none can be redirected while it happens.
-    def self.pin(path, create_parents: false)
+    #
+    # With `creating` (:file or :directory), each directory something is
+    # made or written in is judged on the open directory itself, so one
+    # another user made or re-pointed after the path check is caught.
+    def self.pin(path, create_parents: false, creating: nil)
       existing, missing = split_existing(path.parent)
       raise Errno::ENOENT unless missing.empty? || create_parents
 
       dir = PinnedDir.open(existing)
       Files.validate_real!(dir.real)
       missing.each do |part|
-        # Checked before it is created, so a refused request leaves no
-        # directory behind.
-        Files.validate_real!(dir.real + part)
-        deeper = dir.descend(part, create: true, mode: Files.creation_modes(dir.real + part).last)
+        deeper = descend_checked(dir, part, creating)
         dir.close
         dir = deeper
       end
 
-      real = dir.real + path.basename.to_s
+      name = path.basename.to_s
+      real = dir.real + name
       Files.validate_real!(real)
-      yield dir, path.basename.to_s, real
+      # An existing directory is left to the operation, which refuses to
+      # write it or make it again.
+      if creating && !dir.lstat(name)&.directory?
+        Files.deny_unsafe_stat!(dir.real, dir.stat, creating_directory: creating == :directory)
+      end
+      yield dir, name, real
     ensure
       dir&.close
+    end
+
+    # Makes `part` in `dir`, or opens it if it is already there. Checked
+    # before it is made, so a refused request leaves no directory behind.
+    def self.descend_checked(dir, part, creating)
+      Files.validate_real!(dir.real + part)
+      Files.deny_unsafe_stat!(dir.real, dir.stat, creating_directory: true) if creating
+      dir.descend(part, create: true, mode: Files.creation_modes(dir.real + part).last)
     end
 
     # @return [Array(Pathname, Array<String>)] the deepest directory that
@@ -192,10 +207,10 @@ module Handlers
 
     # Like `pin`, but when the entry is a symlink it follows the link itself,
     # pinning and checking each hop, and also yields the entry's lstat.
-    def self.with_target(path, create_parents: false, &block)
+    def self.with_target(path, create_parents: false, creating: nil, &block)
       Files::MAX_SYMLINK_HOPS.times do
         link = nil
-        result = pin(path, create_parents: create_parents) do |dir, name, real|
+        result = pin(path, create_parents: create_parents, creating: creating) do |dir, name, real|
           stat = dir.lstat(name)
           next link = link_target(dir, name, real, stat) if stat&.symlink?
 
@@ -221,7 +236,8 @@ module Handlers
       Pathname.new(File.expand_path(File.readlink(dir.entry(name)), real.parent.to_s))
     end
 
-    private_class_method :pin, :split_existing, :with_target, :link_target, :remove_tree, :remove_directory,
+    private_class_method :pin, :descend_checked, :split_existing, :with_target, :link_target, :remove_tree,
+                         :remove_directory,
                          :open_for_removal, :remove_unreadable
   end
 end

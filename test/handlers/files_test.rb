@@ -1283,6 +1283,31 @@ class HandlersFilesTest < Minitest::Test
     assert_equal 'r', Handlers::Files.read(path: File.join(shared, 'r.txt'))
   end
 
+  # The directory a write lands in is judged where the write really goes,
+  # through a symlink, and again after the path checks, not only before.
+  def test_a_write_through_a_link_into_a_directory_anyone_can_change_is_refused
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+    link = File.join(@test_dir, 'mine', 'out.txt')
+    FileUtils.mkdir_p(File.dirname(link))
+    File.symlink(File.join(shared, 'out.txt'), link)
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: link, content: 'x') }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.touch(path: link) }
+    refute File.exist?(File.join(shared, 'out.txt'))
+  end
+
+  def test_the_directory_is_checked_again_at_the_operation
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+    Handlers::Files.stubs(:deny_unsafe_parent!) # as if it changed after the first check
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: File.join(shared, 'a.txt'), content: 'x') }
+    refute File.exist?(File.join(shared, 'a.txt'))
+  end
+
   # What this app makes under a temp root is the user's alone.
   def test_files_and_directories_made_under_a_temp_root_are_private
     Handlers::Files.write(path: File.join(@test_dir, 'new/deeper/a.txt'), content: 'x')
