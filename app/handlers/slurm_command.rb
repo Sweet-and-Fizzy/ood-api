@@ -122,7 +122,9 @@ module Handlers
       rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
     end
 
-    PARTITION = /\A[\w.-]+\z/
+    # A partition name, starting with a letter, digit or _ so it can't be
+    # read as an option.
+    PARTITION = /\A\w[\w.-]*\z/
 
     # The memory, in MB, of the partition's smallest node: the most a job
     # there can be sure of getting on a node. sinfo marks a partition whose

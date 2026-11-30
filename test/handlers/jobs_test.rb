@@ -754,6 +754,19 @@ class HandlersJobsTest < Minitest::Test
     assert_equal '4300003,4300004.batch', asked
   end
 
+  # A partition name from accounting goes to sinfo -p, and one starting
+  # with - would be read as an option.
+  def test_sinfo_is_asked_only_about_a_plain_partition_name
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'sinfo was called' })
+
+    ['-a', '--all', 'cpu;id', 'a b', ''].each do |partition|
+      assert_nil Handlers::SlurmCommand.node_memory_mb(adapter, partition), partition
+    end
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new("3800\n"))
+    assert_equal 3800, Handlers::SlurmCommand.node_memory_mb(adapter, 'gpu-a100.short')
+  end
+
   def test_a_running_job_is_not_looked_up_in_accounting
     job = OodCore::Job::Info.new(id: '5', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running))
     @adapter.stubs(:info).returns(job)
