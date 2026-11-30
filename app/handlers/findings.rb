@@ -210,11 +210,19 @@ module Handlers
       def memory_kill
         if [usage.state, *usage.step_states].include?('OUT_OF_MEMORY')
           'Slurm recorded the state OUT_OF_MEMORY'
-        elsif usage.step_states.include?(MEMORY_KILL_STEP) && peak_reached_request?
+        elsif stopped_step_at_the_request?
           'A step ended CANCELLED BY 0 (stopped by Slurm) with its memory peak at or above the request'
         elsif @error_tail.to_s.each_line.any? { |line| line.include?('slurmstepd') && KILL_LINE.match?(line) }
           "The job's error output has slurmstepd's out-of-memory message"
         end
+      end
+
+      # A step Slurm stopped ("CANCELLED by 0") is only read as a memory kill
+      # when the job itself failed. On a TIMEOUT, user or admin cancel,
+      # preemption or node failure, Slurm stops the steps for those reasons.
+      def stopped_step_at_the_request?
+        usage.step_states.include?(MEMORY_KILL_STEP) && ['FAILED', 'OUT_OF_MEMORY'].include?(usage.state) &&
+          peak_reached_request?
       end
 
       def peak_reached_request?

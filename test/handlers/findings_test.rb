@@ -122,6 +122,30 @@ class HandlersFindingsTest < Minitest::Test
     refute_includes findings(usage).map(&:rule), 'out_of_memory'
   end
 
+  def stopped_at_the_request(state, last_step_state: 'CANCELLED by 0')
+    row, steps = farm_job(state: state)
+    Handlers::JobUsage.of(row, steps.call(['7.batch', last_step_state, 48]))
+  end
+
+  def test_a_timed_out_job_with_a_stopped_step_at_the_request_is_not_a_memory_kill
+    rules = findings(stopped_at_the_request('TIMEOUT')).map(&:rule)
+    assert_includes rules, 'out_of_time'
+    refute_includes rules, 'out_of_memory'
+  end
+
+  def test_a_job_cancelled_by_the_user_with_a_stopped_step_is_not_a_memory_kill
+    refute_includes findings(stopped_at_the_request('CANCELLED by 1001')).map(&:rule), 'out_of_memory'
+  end
+
+  def test_a_failed_job_with_a_stopped_step_at_the_request_is_a_memory_kill
+    assert_includes findings(stopped_at_the_request('FAILED')).map(&:rule), 'out_of_memory'
+  end
+
+  def test_a_timed_out_job_with_an_out_of_memory_step_state_is_still_a_memory_kill
+    usage = stopped_at_the_request('TIMEOUT', last_step_state: 'OUT_OF_MEMORY')
+    assert_includes findings(usage).map(&:rule), 'out_of_memory'
+  end
+
   def test_concurrent_steps_never_advise_below_the_summed_use
     row, steps = farm_job(state: 'COMPLETED')
     usage = Handlers::JobUsage.of(row, steps.call(['7.batch', 'COMPLETED', 20], *(0..3).map do |i|
