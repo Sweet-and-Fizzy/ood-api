@@ -422,6 +422,25 @@ class HandlersProjectsTest < Minitest::Test
     assert_equal 'Fine', found['def67890'].name
   end
 
+  # The job log is never trimmed, and only its newest entries are shown,
+  # so a long one is read from its end, up to 2 MiB.
+  def test_a_long_job_log_is_read_from_its_end
+    assert_equal 2 * 1024 * 1024, Projects::JOB_LOG_LIMIT
+    dir = project('abc12345', 'Cell growth')
+    log = Array.new(4000) do |i|
+      { 'id' => (100_000 + i).to_s, 'cluster' => 'gone', 'status' => 'completed', 'native' => { 'note' => 'x' * 900 } }
+    end
+    File.write(File.join(dir, '.ondemand', 'job_log.yml'), log.to_yaml)
+    assert_operator File.size(File.join(dir, '.ondemand', 'job_log.yml')), :>, Projects::JOB_LOG_LIMIT
+    lookup('abc12345' => dir)
+
+    details = Projects.get('abc12345', clusters: [], user: 'jesse')
+
+    assert_nil details.jobs_problem
+    assert_equal ['103999', '103950'], [details.jobs.first.id, details.jobs.last.id]
+    assert_operator details.more_jobs, :positive?
+  end
+
   def test_one_bad_launcher_is_that_launchers_problem_only
     dir = project('abc12345', 'Cell growth')
     path = File.join(dir, '.ondemand', 'launchers', 'aaaa0001')
