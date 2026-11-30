@@ -1202,8 +1202,10 @@ class HandlersFilesTest < Minitest::Test
        'projects/p/.ondemand/launchers/aaaa0001/form.yml'].each do |rel|
         assert_write_denied_read_allowed(File.join(home, rel))
       end
-      ['ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/context.json', 'ondemand/devnotes/x',
-       'projects/p/.ondemand/launchers/aaaa0001/notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+      ['ondemand/devnotes/x', 'projects/p/.ondemand/launchers/aaaa0001/notes.txt',
+       'ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/notes.txt'].each do |rel|
+        assert_write_allowed(File.join(home, rel))
+      end
     end
     assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/launchers/aaaa0001/form.yml'))
   end
@@ -1269,6 +1271,25 @@ class HandlersFilesTest < Minitest::Test
     Handlers::Files.write(path: File.join(@test_dir, 'plain.txt'), content: 'x')
 
     assert_equal 0o666 & ~File.umask, File.stat(File.join(@test_dir, 'plain.txt')).mode & 0o777
+  end
+
+  # The Dashboard hands the job ids in its session records and a project's
+  # job log to the scheduler itself, and fills its forms from the cached
+  # choices, so none of those may be changed or removed here.
+  def test_dashboard_records_and_form_caches_are_denied_to_writes_and_deletes
+    with_fake_home do |home|
+      data = 'ondemand/data/sys/dashboard'
+      ["#{data}/batch_connect/db/4f0c-11ef", "#{data}/batch_connect/db",
+       "#{data}/batch_connect/sys/bc_desktop/context.json", "#{data}/batch_connect/usr/a/app/context.json",
+       'projects/p/.ondemand/job_log.yml', 'projects/p/.ondemand/launchers/aaaa0001/cache.json'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      record = File.join(home, data, 'batch_connect/db/4f0c-11ef')
+      FileUtils.mkdir_p(File.dirname(record))
+      File.write(record, '{}')
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.delete(path: record) }
+    end
+    assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/job_log.yml'))
   end
 
   # Startup code is refused to writes only: reading it is how a question like

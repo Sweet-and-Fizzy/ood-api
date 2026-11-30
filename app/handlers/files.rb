@@ -874,9 +874,12 @@ module Handlers
     # Refused to writes wherever they are, matched against the whole
     # lower-cased path: a VS Code task is a command the editor runs, and a
     # Project Manager launcher's form.yml says what a launch submits.
+    # A project's job log holds job ids the Dashboard passes to the
+    # scheduler itself, and a launcher's cache.json fills its form.
     WRITE_DENIED_ANYWHERE = [
       %r{/\.vscode/tasks\.json\z}m,
-      %r{/\.ondemand/launchers/[^/]+/form\.yml\z}m
+      %r{/\.ondemand/launchers/[^/]+/(form\.yml|cache\.json)\z}m,
+      %r{/\.ondemand/job_log\.yml\z}m
     ].freeze
 
     # The directories WRITE_DENIED_PATTERNS match, in the form a directory
@@ -1098,6 +1101,14 @@ module Handlers
     # path below it.
     SESSION_PATH = %r{\Abatch_connect/(?:.+/)?output/[^/]+(?:/(?<inside>.*))?\z}m
 
+    # Under the data root, refused to writes: the session records, whose job
+    # ids the Dashboard passes to the scheduler itself, and each app's
+    # context.json, which fills its form.
+    DATA_ROOT_WRITE_DENIED = [
+      %r{\Abatch_connect/db(/.*)?\z}m,
+      %r{\Abatch_connect/(.+/)?context\.json\z}m
+    ].freeze
+
     # Files a session stages that hold the password to its desktop or
     # notebook server.
     SESSION_SECRETS = /\A(?:connection\.yml|.*\.passwd)\z/m
@@ -1116,16 +1127,24 @@ module Handlers
       roots = dashboard_data_roots
       paths.uniq.product(roots).each do |path, root|
         rel = relative_to_home(path, root)
-        match = rel && SESSION_PATH.match(rel)
-        next unless match
+        deny_data_root_entry!(rel) if rel
+      end
+    end
 
-        unless reading?
+    # @param rel [String] a path relative to the Dashboard's data root
+    def self.deny_data_root_entry!(rel)
+      unless reading?
+        if DATA_ROOT_WRITE_DENIED.any? { |pattern| pattern.match?(rel.downcase) }
+          raise ForbiddenError, "Access denied: the Dashboard's #{rel} cannot be changed through this API"
+        end
+        if SESSION_PATH.match?(rel)
           raise ForbiddenError, 'Access denied: Batch Connect session files cannot be changed through this API'
         end
-        next unless SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
-
-        raise ForbiddenError, 'Access denied: Batch Connect session passwords are not accessible through this API'
       end
+      match = SESSION_PATH.match(rel)
+      return unless match && SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
+
+      raise ForbiddenError, 'Access denied: Batch Connect session passwords are not accessible through this API'
     end
 
     def self.deny_write_anywhere!(*paths)
