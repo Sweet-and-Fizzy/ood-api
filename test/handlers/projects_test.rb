@@ -283,6 +283,23 @@ class HandlersProjectsTest < Minitest::Test
     assert_equal Time.at(1_000).iso8601, jobs.last.submitted_at
   end
 
+  # A job log is a file in the project, which a teammate or anything that
+  # writes files can change, so an id in it is checked before the scheduler
+  # is asked about it.
+  def test_a_logged_id_that_is_not_a_job_id_is_not_asked_about
+    dir = project('abc12345', 'Cell growth')
+    File.write(File.join(dir, '.ondemand', 'job_log.yml'),
+               [{ 'id' => '1;touch x', 'cluster' => 'hpc', 'status' => 'queued' }].to_yaml)
+    lookup('abc12345' => dir)
+    adapter = mock('adapter')
+    adapter.stubs(:info_where_owner).returns([])
+    adapter.expects(:info).never
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    job = Projects.get('abc12345', clusters: [@cluster], user: 'jesse').jobs.first
+    assert_equal 'unknown', job.status
+  end
+
   def test_jobs_on_a_cluster_that_cannot_be_asked_are_unknown_now
     dir = project('abc12345', 'Cell growth')
     File.write(File.join(dir, '.ondemand', 'job_log.yml'),

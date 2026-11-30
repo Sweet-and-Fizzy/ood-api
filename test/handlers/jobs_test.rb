@@ -411,6 +411,67 @@ class HandlersJobsTest < Minitest::Test
     end
   end
 
+  # job ids
+  #
+  # On a cluster whose config sets submit_host, ood_core runs scheduler
+  # commands over ssh without quoting them, so the login shell on the far
+  # side reads every argument. A job id is held to the shapes schedulers
+  # give out before it goes anywhere near one.
+
+  REAL_JOB_IDS = [
+    '4300052', '4300052_7', '4300052_[1-50]', '4300052_[1,3,5-9%2]', '4300052+1', '4300052.batch',
+    '4300052.0', '4300052_7.extern', '123.pbs01', '123[4].pbs01.example.edu', '123[4]', '123.4', 'abc123'
+  ].freeze
+
+  NOT_JOB_IDS = [
+    '', '-1', '--help', '.123', '_1', '1;id', '1 2', '1$(id)', '1`id`', "1\nid", '1|id', '1&id', "1'",
+    '1"', '1/2', '1>x', '1<x', '1\\x', '1~', '1*', '1?', '1{a}', "1\t2", "#{'1' * 128}2"
+  ].freeze
+
+  def test_job_ids_of_every_real_shape_are_accepted
+    REAL_JOB_IDS.each { |id| Handlers::Jobs.validate_job_id!(id) }
+    Handlers::Jobs.validate_job_id!('1' * 128)
+  end
+
+  def test_anything_else_is_refused_as_a_job_id
+    NOT_JOB_IDS.each do |id|
+      error = assert_raises(Handlers::ValidationError, "#{id.inspect} must be refused") do
+        Handlers::Jobs.validate_job_id!(id)
+      end
+      assert_match(/job id/, error.message)
+    end
+  end
+
+  def test_no_scheduler_call_is_made_for_a_malformed_job_id
+    ['info', 'info_historic', 'delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+    [:get, :cancel, :hold, :release].each do |action|
+      assert_raises(Handlers::ValidationError, "#{action} must refuse the id") do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '1;touch x')
+      end
+    end
+    assert_raises(Handlers::ValidationError) do
+      Handlers::Jobs.assert_job_exists!(clusters: @clusters, cluster_id: 'cluster1', job_id: '1 2')
+    end
+    assert_raises(Handlers::ValidationError) { Handlers::Jobs.from_history(@cluster, '$(id)') }
+  end
+
+  # The id put to scontrol is the one the adapter echoed back, so it is held
+  # to the same rule rather than trusted.
+  def test_the_controller_is_not_asked_about_an_id_that_is_not_one
+    job = OodCore::Job::Info.new(id: '1;id', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running))
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'scontrol was called' })
+
+    assert_same job, Handlers::Jobs.with_controller_details(@adapter, job)
+  end
+
+  # The id a scheduler hands back on submit is looked up again; one that
+  # isn't an id is reported as given without a second scheduler call.
+  def test_a_submitted_id_that_is_not_one_is_not_looked_up
+    @adapter.expects(:info).never
+    info = Handlers::Jobs.info_after_submit(@cluster, '1;id')
+    assert_equal ['1;id', 'undetermined'], [info.id, info.status.to_s]
+  end
+
   # get
 
   def test_get_returns_job_and_cluster
@@ -630,6 +691,24 @@ class HandlersJobsTest < Minitest::Test
     Handlers::Jobs.with_accounting(adapter, jobs)
 
     assert_equal '4300003,4300201_3', asked
+  end
+
+  # Ids from a scheduler's own listing go to sacct too, and are held to a
+  # plain id that starts with a letter or digit.
+  def test_accounting_is_asked_only_about_plain_ids
+    asked = nil
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new do |*args|
+      asked = args[args.index('-j') + 1]
+      ''
+    end)
+    jobs = ['4300003', '_1', '.2', '+3', '4300004.batch'].map do |id|
+      OodCore::Job::Info.new(id: id, status: OodCore::Job::Status.new(state: :completed))
+    end
+
+    Handlers::Jobs.with_accounting(adapter, jobs)
+
+    assert_equal '4300003,4300004.batch', asked
   end
 
   def test_a_running_job_is_not_looked_up_in_accounting

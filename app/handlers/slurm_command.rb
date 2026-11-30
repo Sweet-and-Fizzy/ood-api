@@ -40,8 +40,9 @@ module Handlers
     end
 
     # The ids sacct is asked about: plain job ids only, since a pending
-    # array's range such as 123_[1-50] would make it refuse the list.
-    JOB_ID = /\A[\w.+]+\z/
+    # array's range such as 123_[1-50] would make it refuse the list, and
+    # starting with a letter or digit, as Jobs::JOB_ID_FORMAT asks.
+    JOB_ID = /\A[A-Za-z0-9][\w.+]*\z/
     # sacct is given a bounded list at a time, so a long history doesn't
     # build a command line past the system's limit.
     BATCH = 200

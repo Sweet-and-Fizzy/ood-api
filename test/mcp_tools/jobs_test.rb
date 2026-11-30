@@ -766,6 +766,27 @@ class ReleaseJobToolTest < Minitest::Test
   end
 end
 
+# Every job tool holds a job id to the shapes schedulers give out before
+# any scheduler command runs.
+class JobIdToolsTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+
+  def test_a_job_id_that_is_not_one_is_a_tool_error_and_runs_nothing
+    adapter = mock('adapter')
+    ['info', 'info_historic', 'delete', 'hold', 'release'].each { |m| adapter.expects(m).never }
+    cluster = mock_cluster(id: 'cluster1')
+    cluster.stubs(:job_adapter).returns(adapter)
+    OodApi::SiteClusters.stubs(:all).returns([cluster])
+
+    [GetJobTool, CancelJobTool, HoldJobTool, ReleaseJobTool].each do |tool|
+      result = tool.call(server_context: nil, cluster_id: 'cluster1', job_id: '1$(id)')
+      assert result.error?, "#{tool} must refuse the id"
+      assert_match(/not a job id/, result.to_h[:content].first[:text])
+    end
+  end
+end
+
 # What a finished job used against what it asked for, and what to change,
 # from the demo cluster's captured sacct output. The jobs are jesse's, and
 # ood-api runs as jesse.

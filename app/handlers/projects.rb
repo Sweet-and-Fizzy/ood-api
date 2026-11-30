@@ -9,6 +9,7 @@ require_relative 'clusters'
 require_relative 'errors'
 require_relative 'files'
 require_relative 'job_details'
+require_relative 'jobs'
 require_relative 'sessions'
 require_relative '../../lib/site_config'
 
@@ -324,7 +325,7 @@ module Handlers
     end
 
     def job_status(cluster, job_id)
-      return 'unknown' unless cluster
+      return 'unknown' unless cluster && Jobs.job_id?(job_id)
 
       info = cluster.job_adapter.info(job_id)
       status = info.status.to_s

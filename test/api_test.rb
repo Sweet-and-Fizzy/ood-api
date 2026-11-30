@@ -415,6 +415,26 @@ class ApiTest < Minitest::Test
     assert_equal 'my-job', json_response['data']['job_name']
   end
 
+  # A job id reaches scheduler commands that a submit host's shell reads,
+  # so one that is not an id is a bad request and no command is run.
+  def test_a_job_id_that_is_not_one_is_a_bad_request_on_every_job_route
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    ['info', 'delete', 'hold', 'release'].each { |m| mock_adapter.expects(m).never }
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+    id = '1%3Btouch%20x'
+
+    get "/api/v1/jobs/#{id}", { cluster: 'cluster1' }, auth_header(token)
+    assert_equal 400, last_response.status
+    delete "/api/v1/jobs/#{id}", { cluster: 'cluster1' }, auth_header(token)
+    assert_equal 400, last_response.status
+    ['hold', 'release'].each do |action|
+      post "/api/v1/jobs/#{id}/#{action}?cluster=cluster1", '',
+           auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+      assert_equal 400, last_response.status, action
+    end
+  end
+
   def test_get_job_returns_404_for_unknown_job
     token = create_test_token
 

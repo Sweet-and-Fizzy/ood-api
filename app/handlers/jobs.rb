@@ -107,7 +107,7 @@ module Handlers
     # already known is kept; nothing changes for another adapter or a
     # failed call.
     def self.with_accounting(adapter, jobs, submission: false)
-      ids = jobs.map { |job| job.id.to_s }.grep(/\A[\w.+]+\z/)
+      ids = jobs.map { |job| job.id.to_s }.grep(SlurmCommand::JOB_ID)
       fields = submission ? ACCOUNTING_FIELDS.values : ['ExitCode']
       rows = SlurmCommand.accounting(adapter, ids, fields)
       rows = SlurmCommand.accounting(adapter, ids, ['ExitCode']) if rows.empty? && submission
@@ -131,7 +131,7 @@ module Handlers
     # doesn't wait on the accounting database. squeue already gave its
     # directory and script.
     def self.with_controller_details(adapter, job)
-      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s).to_s
+      out = controller_record(adapter, job.id)
       native = native_of(job)
       code = out[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
       native[:exit_code] ||= code if code && job.status.completed?
@@ -139,6 +139,12 @@ module Handlers
       native[:memory_per] ||= per == 'CPU' ? 'CPU' : 'node' if per
       native.merge!(controller_paths(out)) { |_key, known, _found| known }
       job
+    end
+
+    # The controller's record of a job; nothing for an id the adapter echoed
+    # back that isn't one, since it would reach the command line.
+    def self.controller_record(adapter, id)
+      job_id?(id) ? SlurmCommand.run(adapter, 'scontrol', 'show', 'job', id.to_s).to_s : ''
     end
 
     # StdOut and StdErr from `scontrol show job`, which gives each a line of
@@ -177,13 +183,29 @@ module Handlers
       match && (match[:amount].to_f * (1024**' KMGTP'.index(match[:unit].upcase.rjust(1)))).round
     end
 
+    # The shapes schedulers give job ids: Slurm's 123, 123_4, 123_[1-5%2],
+    # 123+1 and 123.batch; PBS's 123.server and 123[4].server; LSF's 123[4];
+    # SGE's 123.4. On a cluster with a submit_host, ood_core runs scheduler
+    # commands over ssh without quoting them, so the remote shell reads every
+    # argument, and an id is held to these characters before it is passed on.
+    # It starts with a letter or digit, so it can't be taken for an option.
+    JOB_ID_FORMAT = /\A[A-Za-z0-9][\w.\[\]%,+-]{0,127}\z/
+
+    def self.job_id?(job_id)
+      id = job_id.to_s
+      id.valid_encoding? && JOB_ID_FORMAT.match?(id)
+    end
+
     # A job id that is not well-formed text reaches the adapter, which shells
     # out and fails on the encoding — reported as 503, implying our scheduler
     # is down when in fact the caller sent a malformed id.
-    def self.validate_job_id!(job_id)
-      return if job_id.to_s.valid_encoding?
+    def self.validate_job_id!(job_id, field: 'job id')
+      raise ValidationError, "#{field} is not valid UTF-8" unless job_id.to_s.valid_encoding?
+      return if job_id?(job_id)
 
-      raise ValidationError, 'job id is not valid UTF-8'
+      raise ValidationError,
+            "#{field} is not a job id: it must start with a letter or digit and hold only " \
+            'letters, digits and _.[]%,+- (at most 128 characters)'
     end
 
     def self.get(clusters:, cluster_id:, job_id:)
@@ -227,6 +249,7 @@ module Handlers
     # memory on it; nil when the scheduler keeps no such record or has none
     # for this id.
     def self.from_history(cluster, job_id)
+      validate_job_id!(job_id)
       adapter = cluster.job_adapter
       return nil unless adapter.respond_to?(:info_historic)
 
@@ -597,6 +620,8 @@ module Handlers
     # supported" will retry and queue a second job. Fall back to a minimal
     # record carrying the id the scheduler already gave us.
     def self.info_after_submit(cluster, job_id)
+      return OodCore::Job::Info.new(id: job_id, status: :undetermined) unless job_id?(job_id)
+
       Handlers.with_adapter(cluster, 'get submitted job status') do
         cluster.job_adapter.info(job_id)
       end
@@ -617,10 +642,12 @@ module Handlers
     # lookup and the operation. It converts the common case — a typo'd or
     # long-gone id — from a confident lie into a 404.
     def self.assert_job_exists!(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       get(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
     end
 
     def self.cancel(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'cancel job') { cluster.job_adapter.delete(job_id) }
@@ -633,6 +660,7 @@ module Handlers
     # carries the scheduler's own word separately as native_state. A client can
     # therefore branch on one vocabulary across reads and writes alike.
     def self.hold(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'hold job') { cluster.job_adapter.hold(job_id) }
@@ -640,6 +668,7 @@ module Handlers
     end
 
     def self.release(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'release job') { cluster.job_adapter.release(job_id) }
