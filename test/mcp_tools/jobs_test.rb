@@ -505,6 +505,18 @@ class ListHistoricJobsToolTest < Minitest::Test
                           'A shorter range of days shows them.'
   end
 
+  def test_says_when_accounting_held_more_jobs_than_are_read
+    rows = Array.new(5002) { |i| mock_job_info(id: (1000 + i).to_s, job_owner: OodApi::ProcessUser.name) }
+    adapter = mock('adapter')
+    adapter.stubs(:info_historic).returns(rows)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    @cluster.stubs(:job_config).returns({ adapter: 'pbspro' })
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    assert_includes text, 'Found 5000 job(s)'
+    assert_includes text, 'the list stops at the 5000 most recent; 2 earlier job(s) were not read'
+  end
+
   def test_looks_back_as_many_days_as_asked
     adapter = mock('adapter')
     adapter.expects(:info_historic).with(has_entry(:opts, has_key(:from))).returns([])
@@ -515,7 +527,7 @@ class ListHistoricJobsToolTest < Minitest::Test
 
     bad = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1', days: 0).to_h
     assert bad[:isError]
-    assert_includes bad[:content].first[:text], 'days must be between 1 and 366'
+    assert_includes bad[:content].first[:text], 'days must be between 1 and 90'
   end
 
   def test_shows_how_each_job_exited_from_accounting

@@ -37,9 +37,12 @@ module Handlers
 
     # How far back job history goes when the caller names no window, and the
     # longest window a caller may ask for. Without a start, sacct lists only
-    # jobs since midnight.
+    # jobs since midnight. ood_core reads sacct's whole answer before it
+    # returns, so the window is what bounds that read; the list handed on
+    # stops at the most recent HISTORY_JOBS.
     HISTORY_DAYS = 7
-    MAX_HISTORY_DAYS = 366
+    MAX_HISTORY_DAYS = 90
+    HISTORY_JOBS = 5000
 
     # The days a caller asked for, as a whole number within the limits;
     # the default for nothing given.
@@ -76,7 +79,8 @@ module Handlers
       # Filter by user — some adapters (e.g., Slurm sacct) may return
       # cluster-wide history, not just the current user's jobs.
       jobs = jobs.select { |j| j.job_owner == user } if user
-      [jobs, cluster]
+      # sacct lists jobs oldest first, so the last are the most recent.
+      [jobs.last(HISTORY_JOBS), cluster, [jobs.size - HISTORY_JOBS, 0].max]
     end
 
     # A Slurm job step's id: the job's id, a dot, and the step (`batch`,

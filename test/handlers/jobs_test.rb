@@ -412,6 +412,25 @@ class HandlersJobsTest < Minitest::Test
     assert_equal '1.2G', jobs[0].native[:max_rss]
   end
 
+  # sacct's answer is read whole by ood_core, so the window is what bounds
+  # it; the list handed on stops at the most recent HISTORY_JOBS.
+  def test_history_looks_back_at_most_90_days
+    assert_equal 90, Handlers::Jobs.history_days('90')
+    error = assert_raises(Handlers::ValidationError) { Handlers::Jobs.history_days('91') }
+    assert_equal 'days must be between 1 and 90', error.message
+  end
+
+  def test_history_keeps_the_most_recent_jobs_and_says_how_many_were_left_out
+    rows = Array.new(Handlers::Jobs::HISTORY_JOBS + 3) { |i| mock_job_info(id: (1000 + i).to_s, job_owner: 'drew') }
+    @adapter.stubs(:info_historic).returns(rows)
+
+    jobs, _cluster, left_out = Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew')
+
+    assert_equal 5000, jobs.size
+    assert_equal '1003', jobs.first.id
+    assert_equal 3, left_out
+  end
+
   def test_historic_raises_not_found_for_bad_cluster
     assert_raises(Handlers::NotFoundError) do
       Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'bad', user: 'drew')
