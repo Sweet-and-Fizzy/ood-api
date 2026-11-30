@@ -154,7 +154,7 @@ class HandlersFindingsTest < Minitest::Test
 
   def test_the_memory_kill_rule_text_says_the_stopped_step_is_for_a_failed_job
     f = only(stopped_at_the_request('FAILED'))
-    assert_match(/in a job that failed, a step was stopped by Slurm at or above its memory request/, f.rule_text)
+    assert_match(/a failed job had a step Slurm stopped at or above its memory request/, f.rule_text)
   end
 
   def test_a_timed_out_job_with_a_stopped_step_at_the_request_is_not_a_memory_kill
@@ -451,11 +451,34 @@ class HandlersFindingsTest < Minitest::Test
     assert_match(/Offer to resubmit it with that change\.\z/, f.next_step)
   end
 
-  def test_per_cpu_oom_with_a_cap_below_the_request_never_suggests_less_than_the_request
+  def test_per_cpu_oom_with_a_cap_below_the_request_sizes_the_cpus_at_the_cap
     f = per_cpu_oom(max_mem_per_cpu: gib(3))
-    assert_equal 4, f.suggestion[:mem_per_cpu].to_i
-    assert_operator f.suggestion[:cpus], :>=, 4
-    refute_match(/--mem-per-cpu=3G/, f.next_step)
+    assert_equal({ mem_per_cpu: '3G', cpus: 6 }, f.suggestion)
+    assert_operator gib(3) * f.suggestion[:cpus], :>, gib(8)
+    assert_match(/The job asks for 4G per CPU, more than the partition's most \(3G per CPU\), so ask for /,
+                 f.next_step)
+    assert_match(%r{--mem-per-cpu=3G with --ntasks/--cpus-per-task giving at least 6 CPUs}, f.next_step)
+    refute_match(/--mem-per-cpu=4G/, f.next_step)
+  end
+
+  def test_per_cpu_oom_with_a_smaller_cap_needs_more_cpus
+    f = per_cpu_oom(max_mem_per_cpu: gib(2))
+    assert_equal({ mem_per_cpu: '2G', cpus: 8 }, f.suggestion)
+    assert_operator gib(2) * f.suggestion[:cpus], :>, gib(8)
+  end
+
+  def test_an_interactive_per_cpu_oom_at_the_cap_points_at_the_session_form
+    f = per_cpu_oom(max_mem_per_cpu: gib(4), interactive: true)
+    assert_match(/session already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
+    assert_match(/at least 4 CPUs on the session form/, f.next_step)
+    refute_match(/resubmit/i, f.next_step)
+    refute_includes f.next_step, Handlers::Findings::EDIT_OFFER
+  end
+
+  def test_an_interactive_per_cpu_oom_below_the_cap_names_the_real_cap
+    f = per_cpu_oom(max_mem_per_cpu: gib(3), interactive: true)
+    assert_match(/session asks for 4G per CPU, more than the partition's most \(3G per CPU\)/, f.next_step)
+    assert_match(/at least 6 CPUs on the session form/, f.next_step)
   end
 
   def test_a_completed_per_cpu_oom_at_the_cap_offers_the_edit
@@ -485,7 +508,7 @@ class HandlersFindingsTest < Minitest::Test
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2, directive: nil),
              max_mem_per_cpu: gib(4))
     assert_equal({ mem: '16G' }, f.suggestion)
-    refute_match(/--mem-per-cpu=4G/, f.next_step)
+    refute_match(/--mem-per-cpu/, f.next_step)
   end
 
   def test_unknown_directive_evidence_names_no_flag
