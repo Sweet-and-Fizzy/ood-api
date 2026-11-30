@@ -360,10 +360,15 @@ module Handlers
       raise Unavailable, "#{file.basename} is larger than #{limit / 1024} KiB" if text.bytesize > limit
 
       YAML.safe_load(text.force_encoding(Encoding::UTF_8), permitted_classes: [Time], aliases: false)
-    rescue Psych::Exception, EncodingError, ArgumentError
-      raise Unavailable, "#{file.basename} could not be understood"
+    rescue Unavailable
+      raise
     rescue SystemCallError => e
       raise Unavailable, "#{file.basename} could not be read (#{e.class.name.split('::').last})"
+    # Deep nesting exhausts the parser's stack, and Psych raises that as
+    # SystemStackError rather than an error of its own; that, and anything
+    # else parsing raises, makes this one file unavailable.
+    rescue SystemStackError, StandardError
+      raise Unavailable, "#{file.basename} could not be understood"
     end
 
     def problem_text(error)

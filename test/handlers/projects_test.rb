@@ -410,6 +410,18 @@ class HandlersProjectsTest < Minitest::Test
     refute_includes found.first.directory, "\0"
   end
 
+  # Deep nesting exhausts the parser's stack, which Psych doesn't turn
+  # into one of its own errors; one such manifest must not fail the list.
+  def test_a_deeply_nested_manifest_is_unavailable_and_the_rest_still_list
+    dir = project('abc12345', 'Cell growth')
+    File.write(File.join(dir, '.ondemand', 'manifest.yml'), "#{'[' * 10_000}#{']' * 10_000}")
+    lookup('abc12345' => dir, 'def67890' => project('def67890', 'Fine'))
+
+    found = Projects.list[:projects].to_h { |p| [p.id, p] }
+    assert_match(/could not be understood/, found['abc12345'].problem)
+    assert_equal 'Fine', found['def67890'].name
+  end
+
   def test_one_bad_launcher_is_that_launchers_problem_only
     dir = project('abc12345', 'Cell growth')
     path = File.join(dir, '.ondemand', 'launchers', 'aaaa0001')
