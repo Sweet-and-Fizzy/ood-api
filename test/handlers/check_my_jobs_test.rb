@@ -559,8 +559,10 @@ class CheckMyJobsToolTest < Minitest::Test
     assert_includes text, '3 of them failed: 4300109, 4300058, 4300019.'
     assert_includes text, '1 run of train-model on hpc (job 4300072)'
     assert_includes text, '4 runs of align-reads on hpc'
-    assert_match(/^- \[strong\] out_of_memory: /, text)
-    assert_match(/^- \[plain\] memory_unused: /, text)
+    assert_match(/^Findings:\n- It ran out of memory: .* Rule \(out_of_memory\): /, text)
+    assert_match(/^- It used about 15% of the memory it asked for: .* Rule \(memory_unused\): /, text)
+    # Strength orders the items; it is not written beside them.
+    refute_match(/\[(strong|plain)\]|\((strong|plain)\)/, text)
     assert text.end_with?('get_job gives the detail for one job.')
     refute_includes text, 'looked at the'
   end

@@ -161,19 +161,21 @@ module OodApi
         ['Findings:', *findings.map { |finding| finding_line(finding) }]
       end
 
-      # The rule text starts with the rule's name, which the bullet already
-      # gives.
+      # The bullet opens with what was found in plain words. Strength only
+      # orders the findings: written beside them, the model turned it into
+      # headings such as "Out of Memory (Strong)". The rule's name stays,
+      # with the rule, for anyone tracing the advice.
       def finding_line(finding)
         rule = finding.rule_text.to_s.sub(/\A[^:]*:\s*/, '')
-        parts = [finding.summary, finding.evidence, finding.next_step, "Rule: #{rule}",
+        parts = [finding.summary, finding.evidence, finding.next_step, "Rule (#{finding.rule}): #{rule}",
                  "Numbers from #{finding.source}."]
-        "- [#{finding.strength}] #{finding.rule}: #{parts.compact.join(' ')}"
+        "- #{parts.compact.join(' ')}"
       end
 
       # What list_historic_jobs adds to a job's line: its first finding.
       def list_note(judged)
         first = judged&.findings&.first
-        first ? " finding: #{first.rule} (#{first.strength})" : ''
+        first ? " finding: #{first.rule}" : ''
       end
 
       # The line after the list, once any job was judged.
