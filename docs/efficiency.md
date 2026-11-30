@@ -33,17 +33,19 @@ failures first, then strong, then plain.
 
 Out of memory is reported when Slurm recorded the state `OUT_OF_MEMORY` for the
 job or a step, when a job that failed has a step Slurm stopped at or above its
-memory request, or when the end of the job's error file has slurmstepd's own out-of-memory message. A
-program's message such as "CUDA out of memory" doesn't count, since that is
-about a GPU or the program's own limit. The next request suggested is the
-larger of the old request times 1.5 and the peak times 2, rounded up as below,
-and always above the request that died. When that is more than one node on the
-partition can give, the finding says so and suggests a partition with more
-memory per node. A per-CPU suggestion is held to the partition's `MaxMemPerCPU`;
-when the job needs more than that, the finding says so and suggests more CPUs or
-a partition with more memory per CPU. When the job already asked for that
-most per CPU, it is not told to ask for the size that died: the finding says
-so and gives the CPU count that would hold the memory needed at that size.
+memory request, or when the end of the job's error file has slurmstepd's own
+out-of-memory message. A program's message such as "CUDA out of memory" doesn't
+count, since that is about a GPU or the program's own limit. The next request
+suggested is the larger of the old request times 1.5 and the peak times 2,
+rounded up as below, and always above the request that died. When that is more
+than one node on the partition can give, the finding says so and suggests a
+partition with more memory per node. A per-CPU suggestion is never more than the
+partition's `MaxMemPerCPU`. When the job needs more than that, the finding says
+so and suggests more CPUs or a partition with more memory per CPU. When the job
+already asked for that most per CPU, or for more than it, it is not told to ask
+for the size that died: the finding gives the cap as the size and the CPU count
+that would hold the memory needed at the cap, so the job's total memory still
+grows.
 
 A job that ends `TIMEOUT` is told to ask for more time or save checkpoints, up
 to the partition's `MaxTime`. A job whose limit was already `MaxTime` is not
@@ -111,14 +113,14 @@ A session started from the Dashboard (a job whose name begins with the portal
 name and a slash, `ondemand/` unless `OOD_PORTAL` is set to something else, or
 whose working directory is a `batch_connect/.../output/<uuid>` session
 directory, or whose id is in the Dashboard's session records for that cluster)
-sits idle much of the time by design and usually ends by running out of time. So it is
-judged by different rules. It keeps the out-of-memory finding, and gets only
-the `idle_session` rules: a GPU at or under `idle_session_gpu` percent for more
-than `idle_session_hours` hours, which is strong, and a note when it asked for
-four or more cores and used about one (1.05 cores or fewer), which points at the
-session form's "Number of cores" field. It is never offered a resubmit or a
-script edit. Sessions are left out of `check_my_jobs` unless the assistant asks
-with `include_sessions`.
+sits idle much of the time by design and usually ends by running out of time.
+So it is judged by different rules. It keeps the out-of-memory finding, and
+gets only the `idle_session` rules: a GPU at or under `idle_session_gpu` percent
+for more than `idle_session_hours` hours, which is strong, and a note when it
+asked for four or more cores and used about one (1.05 cores or fewer), which
+points at the session form's "Number of cores" field. It is never offered a
+resubmit or a script edit. Sessions are left out of `check_my_jobs` unless the
+assistant asks with `include_sessions`.
 
 A shell from `salloc` or `srun --pty` is idle by design too, and has no script
 to edit. Slurm records no batch step for such a job, so a job whose steps
