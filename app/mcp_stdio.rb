@@ -15,6 +15,22 @@ module OodApi
     class LineTooLong < StandardError; end
 
     class << self
+      # Ends the process when it runs as root, or with a real and an
+      # effective user that differ. The tools act as whoever runs them, and
+      # nothing here says who the caller is, so serving then would hand the
+      # caller another account's files and jobs.
+      def refuse_privileged!
+        problem = if Process.uid.zero? || Process.euid.zero?
+                    'it is running as root'
+                  elsif Process.uid != Process.euid
+                    'its real and effective user ids differ'
+                  end
+        return unless problem
+
+        OodApi::Log.line "op=capabilities status=error error=\"bin/mcp-stdio will not serve because #{problem}\""
+        exit 1
+      end
+
       # Answers requests from input until it closes.
       #
       # @param input [IO] newline-delimited JSON-RPC messages

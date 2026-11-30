@@ -39,6 +39,7 @@ OodApi::SiteConfig.load_app_env!
 
 require_relative '../app/mcp_stdio'
 
+OodApi::Stdio.refuse_privileged!
 OodApi::Capabilities.announce
 
 $stdin.binmode

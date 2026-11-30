@@ -249,6 +249,24 @@ class McpStdioTest < Minitest::Test
     assert_match(/op=mcp_request_failed .*error=NotImplementedError/, err)
   end
 
+  # The tools act as whoever runs them, and this server has no token to
+  # say who the caller is, so it never serves as root or with a borrowed
+  # identity.
+  def test_it_refuses_to_serve_as_root_or_with_a_borrowed_identity
+    [[0, 0], [1000, 0], [0, 1000], [1000, 1001]].each do |uid, euid|
+      Process.stubs(:uid).returns(uid)
+      Process.stubs(:euid).returns(euid)
+      _out, err = capture_io do
+        error = assert_raises(SystemExit) { OodApi::Stdio.refuse_privileged! }
+        refute error.success?, "uid #{uid} euid #{euid} must exit non-zero"
+      end
+      assert_match(/op=capabilities status=error error="/, err)
+    end
+    Process.stubs(:uid).returns(1000)
+    Process.stubs(:euid).returns(1000)
+    assert_silent { OodApi::Stdio.refuse_privileged! }
+  end
+
   LIST = %({"jsonrpc":"2.0","id":1,"method":"tools/list"}\n)
 
   # Runs bin/mcp-stdio as a separate process.
