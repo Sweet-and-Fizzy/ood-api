@@ -50,7 +50,7 @@ for the size that died: the finding gives the cap as the size and the CPU count
 that would hold the memory needed at the cap, so the job's total memory still
 grows.
 
-A job that ends `TIMEOUT` is told to ask for more time or save checkpoints, up
+A job that ends `TIMEOUT` is told it needs more time or the program could save checkpoints, up
 to the partition's `MaxTime`. A job whose limit was already `MaxTime` is not
 offered a longer one: the finding says it had the longest limit and suggests
 checkpoints or a partition with a longer limit. When Slurm gives no `MaxTime`
@@ -59,7 +59,7 @@ checkpoints or a partition with a longer limit. When Slurm gives no `MaxTime`
 A job can end `COMPLETED` even though one of its steps ran out of memory, as
 when an `srun` step is killed and the script carries on. It still gets the
 out-of-memory finding, with the same suggestion, but worded as advice for next
-time: the assistant offers to edit the script rather than to resubmit, and the
+time: the finding says the script can be edited rather than that a resubmit is the next step, and the
 job is not also told it could ask for less memory.
 
 The failure findings come from any job. The rest are advice for next time, and
@@ -69,13 +69,16 @@ ran under `min_run_seconds`, which is too short to judge. A job that did
 essentially no work says nothing about what it needs, so it gets the
 `did_not_run` finding but no suggestion of a smaller memory request or shorter
 limit. A job that ran out of memory or time is not told to ask for less of
-either. Resubmitting is offered only for failed jobs. For a completed job the
-assistant offers to edit the script, and no new tool is involved. In
+either. A resubmit is named as the next step only for failed jobs. For a completed job the
+finding says the script can be edited, and no new tool is involved. The tool
+descriptions tell the assistant to say in one sentence that it can do either,
+and when the user agrees to call `submit_job` or the file tools, which show an
+approval card. Findings are statements of fact, never instructions. In
 `check_my_jobs`, a group whose most recent run completed with no failure is
 past its out-of-memory or out-of-time failure: the item says what that latest
-run completed with ("The latest run, at 1G, completed; make sure the script asks
-for at least that") and offers a script edit, not a resubmit. A group whose
-latest run failed keeps the resubmit offer.
+run completed with ("The latest run, at 1G, completed; the script should ask
+for at least that") and says the script can be edited, not that a resubmit
+is the next step. A group whose latest run failed keeps the resubmit sentence.
 
 The cores a job "asked for" are the CPUs it requested, not what Slurm gave it.
 When Slurm allocated more (hyperthreads, or a whole node), the finding says so

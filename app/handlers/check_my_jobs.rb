@@ -26,7 +26,7 @@ module Handlers
     MAX_FAILURE_ITEMS = 3
     SKIPPED = "job history isn't available"
     # Where the finding's closing sentence about the fix begins.
-    FIX_SENTENCE = /\s(?:The script can be edited|Resubmitting it)/
+    FIX_SENTENCE = /\s(?:The script can be edited|A resubmit)/
 
     module_function
 
@@ -218,8 +218,12 @@ module Handlers
         time = finding.rule == 'out_of_time'
         run = used.interactive ? 'session' : 'run'
         step = "The latest #{run}#{time ? limit_setting(used) : memory_setting(used)}"
-        step += setting?(used, time) ? " completed; #{ask_at_least(used)}" : ' completed; keep the setting it used.'
-        step += " #{Findings::EDIT_NOTE}" unless used.interactive
+        step += if setting?(used, time) then " completed; #{ask_at_least(used)}"
+                elsif used.interactive then ' completed; the setting it used is the one to keep.'
+                else ' completed; the setting it used is the one to keep; ' \
+                  'the script can be edited to make sure it asks for that.'
+                end
+        step += " #{Findings::EDIT_NOTE}" if setting?(used, time) && !used.interactive
         Findings::Finding.new(**finding.to_h, next_step: step, suggestion: latest_suggestion(used, time))
       end
 

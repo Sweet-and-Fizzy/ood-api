@@ -168,7 +168,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => 'UNLIMITED' } })
     history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
 
-    assert_includes check.items.first[:findings].first.next_step, 'Resubmitting it with a longer limit is the fix.'
+    assert_includes check.items.first[:findings].first.next_step, 'A resubmit with a longer limit is the next step.'
   end
 
   def test_the_partitions_longest_limit_is_read_in_each_slurm_format
@@ -198,7 +198,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({})
     history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
 
-    assert_includes check.items.first[:findings].first.next_step, 'Resubmitting it with a longer limit is the fix.'
+    assert_includes check.items.first[:findings].first.next_step, 'A resubmit with a longer limit is the next step.'
   end
 
   def test_a_failure_whose_latest_run_failed_is_still_offered_a_resubmit
@@ -207,8 +207,27 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check.items.first[:findings].first.next_step
 
-    assert_match(/Resubmitting it with that change is the fix\.\z/, step)
+    assert_match(/A resubmit with that change is the next step\.\z/, step)
     assert_match(/The runs at 1G completed\./, step)
+  end
+
+  def test_a_clean_run_goes_before_a_resubmit_there
+    history(usage('103', name: 'sim', state: 'OUT_OF_MEMORY', request: 2 * GIB, peak: 2 * GIB),
+            usage('102', name: 'sim', request: GIB, peak: 700 * MIB))
+
+    step = check.items.first[:findings].first.next_step
+
+    assert_match(/The runs at 1G completed\. A resubmit there with that change is the next step\.\z/, step)
+  end
+
+  def test_a_clean_run_goes_before_the_script_edit_note
+    group = Handlers::CheckMyJobs::Group.allocate
+    step = group.send(:before_offer, 'For next time, --mem=2G is the request to make. ' \
+                                     'The script can be edited for that.',
+                      'The runs at 1G completed.')
+
+    assert_equal 'For next time, --mem=2G is the request to make. The runs at 1G completed. ' \
+                 'The script can be edited for that.', step
   end
 
   def test_a_session_failure_a_later_run_fixed_gets_neither_offer
@@ -268,7 +287,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     finding = check.items.first[:findings].first
 
-    assert_equal 'The latest run completed; keep the setting it used. The script can be edited for that.',
+    assert_equal 'The latest run completed; the setting it used is the one to keep; ' \
+                 'the script can be edited to make sure it asks for that.',
                  finding.next_step
     assert_empty finding.suggestion
   end

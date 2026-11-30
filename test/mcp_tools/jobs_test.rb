@@ -501,7 +501,8 @@ class ListHistoricJobsToolTest < Minitest::Test
     assert_includes text, 'Found 250 job(s) on cluster1 in the last 7 days'
     assert_includes text, '- 250: task250 '
     refute_includes text, '- 50: task50 '
-    assert_includes text, 'Showing the 200 most recently submitted; 50 earlier job(s) left out.'
+    assert_includes text, 'Showing the 200 most recently submitted; 50 earlier job(s) left out. ' \
+                          'A shorter range of days shows them.'
   end
 
   def test_looks_back_as_many_days_as_asked
@@ -845,6 +846,17 @@ class JobEfficiencyToolsTest < Minitest::Test
     refute_includes text, 'gpu_unused'
   end
 
+  def test_descriptions_quote_the_findings_and_wait_for_the_user_to_agree
+    [GetJobTool, CheckMyJobsTool].each do |tool|
+      text = tool.description
+
+      assert_includes text, 'a resubmit with a change is the next step'
+      assert_includes text, 'the script can be edited'
+      assert_includes text, 'when the user agrees, call submit_job or the file tools'
+      refute_match(/offer to do it|behind their approval/, text)
+    end
+  end
+
   def test_get_job_demo_oom_says_resubmit
     File.write(File.join(@dir, 'slurm-4300019.out'), "Loading plate data\nKilled\n")
     Handlers::Clusters.expects(:partition_limits).once.returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
@@ -855,8 +867,9 @@ class JobEfficiencyToolsTest < Minitest::Test
     assert_match(/^Memory: most used 489M of 256M requested \(191%\), from Slurm accounting$/, text)
     assert_match(/^Findings:\n- It ran out of memory/, text)
     assert_includes text, 'The next request should be --mem=1G (or --mem-per-cpu=1G if the script asks per CPU)'
-    assert_includes text, "The script's existing memory line should be replaced, not added to. Resubmitting it"
-    assert_includes text, 'is the fix.'
+    assert_includes text,
+                    "The script's existing memory line should be replaced, not added to. A resubmit with that change"
+    assert_includes text, 'is the next step.'
     refute_match(/Offer to|(\A|[.!?] )Ask for |Replace the/, text)
     assert_includes text, 'Numbers from Slurm accounting.'
     # The job's own output still follows.
@@ -908,7 +921,7 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     text = get_job_text(job, rows: { jobs: {}, steps: {} })
 
-    assert_match(/^What it used isn't recorded yet; ask again in a minute\.$/, text)
+    assert_match(/^What it used isn't recorded yet\. It should be recorded within a minute\.$/, text)
     refute_includes text, 'Cores:'
   end
 

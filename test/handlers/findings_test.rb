@@ -210,6 +210,69 @@ class HandlersFindingsTest < Minitest::Test
   # An srun step killed for memory while the script went on to exit 0: the
   # job completed, so it is advice for next time, not a resubmit, and it is
   # never also told it could ask for less.
+  # An imperative at the start of a clause, addressed to the assistant or the researcher.
+  IMPERATIVE = /(?:\A|[.;:,]\s+|\b(?:so|or|and|then)\s+)
+                (?:ask\s(?:for|on|again)|use\sa|run\sit|end\sthe\ssession|start\sthe\ssession|have\sthe\sprogram|
+                check\s(?:the|that)|keep\sthe|choose\san|search\sa|offer\sto|replace\sthe|resubmit)\b/ix
+
+  # Every rule's next step, in each variant the builders have.
+  def every_next_step
+    done = { state: 'COMPLETED', step_states: ['COMPLETED', 'OUT_OF_MEMORY'], trusted: true }
+    oom = { state: 'OUT_OF_MEMORY', run: 60 }
+    big = { requested: gib(8), peak: gib(8), cores_asked: 2 }
+    cases = [
+      [oom.merge(requested: gib(2), peak: gib(2))],
+      [oom.merge(requested: gib(2), peak: gib(2), interactive: true)],
+      [oom.merge(requested: gib(2), peak: gib(2)), { node_memory_mb: 2600 }],
+      [oom.merge(requested: gib(2), peak: gib(2), interactive: true), { node_memory_mb: 2600 }],
+      [done.merge(requested: gib(4), peak: mib(95), run: 3600)],
+      [done.merge(requested: gib(2), peak: gib(2), run: 3600), { node_memory_mb: 2600 }],
+      [oom.merge(requested: nil, peak: nil)],
+      [oom.merge(big, directive: nil)],
+      [oom.merge(big, directive: nil), { max_mem_per_cpu: gib(6) }],
+      [oom.merge(big, directive: nil), { max_mem_per_cpu: gib(4) }],
+      [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(6) }],
+      [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(4) }],
+      [oom.merge(big, directive: 'mem-per-cpu'), { max_mem_per_cpu: gib(3) }],
+      [oom.merge(big, directive: 'mem-per-cpu', interactive: true), { max_mem_per_cpu: gib(4) }],
+      [oom.merge(big, directive: 'mem-per-cpu', interactive: true), { max_mem_per_cpu: gib(3) }],
+      [done.merge(big, directive: 'mem-per-cpu', run: 60), { max_mem_per_cpu: gib(4) }],
+      [{ state: 'TIMEOUT', run: 3600, limit: 3600 }],
+      [{ state: 'TIMEOUT', run: 3600, limit: 3600 }, { max_time: 2 * 86_400 }],
+      [{ state: 'TIMEOUT', run: 2 * 86_400, limit: 2 * 86_400 }, { max_time: 2 * 86_400 }],
+      [{ state: 'COMPLETED', nodes: 4, idle_nodes: 1, cpu_percent: 74, source: 'Jobstats' }],
+      [{ state: 'COMPLETED', cores_asked: 16, cpu_percent: 6.25 }],
+      [{ state: 'COMPLETED', cores_asked: 4, cpu_percent: 40 }],
+      [{ state: 'COMPLETED', gpus: 1, gpu_percent: 0, cpu_percent: 50 }],
+      [{ state: 'COMPLETED', requested: gib(8), peak: gib(1), run: 3600 }],
+      [{ state: 'COMPLETED', requested: gib(8), peak: gib(1), run: 3600, directive: nil }],
+      [{ state: 'COMPLETED', cpu_percent: 99, run: 3600, limit: 4 * 3600 }],
+      [{ state: 'TIMEOUT', interactive: true, gpus: 1, gpu_percent: 0, run: 10 * 3600, limit: 10 * 3600 }],
+      [{ state: 'TIMEOUT', interactive: true, cores_asked: 8, cpu_percent: 12, run: 4 * 3600 }]
+    ]
+    cases.flat_map do |given, options|
+      options ||= {}
+      node = options.delete(:node_memory_mb)
+      findings(usage(**given, node_memory_mb: node), node_memory_mb: node, **options).map(&:next_step)
+    end
+  end
+
+  def test_no_next_step_is_an_instruction_to_anyone
+    steps = every_next_step
+
+    assert_operator steps.map(&:itself).uniq.size, :>=, 20
+    steps.each { |step| refute_match(IMPERATIVE, step) }
+  end
+
+  def test_next_steps_cover_each_rule
+    steps = every_next_step.join("\n")
+
+    ['The script can be edited for that.', 'A resubmit with that change is the next step.',
+     'A resubmit there with that change is the next step.', 'more memory per node', 'session form',
+     'A resubmit with a longer limit, no longer than 48:00:00, is the next step.',
+     'serial program', 'smaller GPU', 'a session without a GPU'].each { |part| assert_includes steps, part }
+  end
+
   def test_a_completed_job_with_an_out_of_memory_step_is_for_next_time
     found = findings(usage(state: 'COMPLETED', step_states: ['COMPLETED', 'OUT_OF_MEMORY'], requested: gib(4),
                            peak: mib(95), trusted: true, run: 3600, cpu_percent: 99))
@@ -217,7 +280,7 @@ class HandlersFindingsTest < Minitest::Test
     f = found.first
     assert_equal({ mem: '6G' }, f.suggestion)
     assert_match(/step ran out of memory/i, f.summary)
-    assert_match(/\AFor next time, ask for --mem=6G/, f.next_step)
+    assert_match(/\AFor next time, --mem=6G is the request to make/, f.next_step)
     assert_match(/The script can be edited for that\.\z/, f.next_step)
     refute_match(/resubmit|didn't finish/i, f.next_step)
   end
@@ -414,19 +477,19 @@ class HandlersFindingsTest < Minitest::Test
     assert_match(/already had the partition's longest limit \(48:00:00\)/, f.next_step)
     assert_match(/checkpoints/, f.next_step)
     assert_match(/partition with a longer limit/, f.next_step)
-    refute_match(/resubmit|longer limit,|needs more time/i, f.next_step)
+    refute_match(/resubmit|needs more time/i, f.next_step)
   end
 
   def test_a_timeout_below_the_longest_limit_is_offered_no_more_than_it
     f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600), max_time: 2 * 86_400)
     assert_match(/up to the partition's longest limit of 48:00:00/, f.next_step)
-    assert_match(/Resubmitting it with a longer limit, no longer than 48:00:00, is the fix\.\z/, f.next_step)
+    assert_match(/A resubmit with a longer limit, no longer than 48:00:00, is the next step\.\z/, f.next_step)
   end
 
   def test_a_timeout_with_no_known_longest_limit_is_as_before
     f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600))
-    assert_equal 'It needs more time, or have the program save checkpoints so a rerun picks up where it stopped. ' \
-                 'Resubmitting it with a longer limit is the fix.', f.next_step
+    assert_equal 'It needs more time, or the program could save checkpoints so a rerun picks up where it stopped. ' \
+                 'A resubmit with a longer limit is the next step.', f.next_step
   end
 
   def per_cpu_oom(max_mem_per_cpu:, **given)
@@ -447,16 +510,16 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
     refute_match(/The next request should be --mem-per-cpu=4G/, f.next_step)
     assert_match(/already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
-    assert_match(%r{--mem-per-cpu=4G with --ntasks/--cpus-per-task giving at least 4 CPUs, or use a partition},
+    assert_match(%r{--mem-per-cpu=4G with --ntasks/--cpus-per-task giving at least 4 CPUs, or a partition},
                  f.next_step)
-    assert_match(/Resubmitting it with that change is the fix\.\z/, f.next_step)
+    assert_match(/A resubmit with that change is the next step\.\z/, f.next_step)
   end
 
   def test_per_cpu_oom_with_a_cap_below_the_request_sizes_the_cpus_at_the_cap
     f = per_cpu_oom(max_mem_per_cpu: gib(3))
     assert_equal({ mem_per_cpu: '3G', cpus: 6 }, f.suggestion)
     assert_operator gib(3) * f.suggestion[:cpus], :>, gib(8)
-    assert_match(/The job asks for 4G per CPU, more than the partition's most \(3G per CPU\), so ask for /,
+    assert_match(/The job asks for 4G per CPU, more than the partition's most \(3G per CPU\), so the request needs /,
                  f.next_step)
     assert_match(%r{--mem-per-cpu=3G with --ntasks/--cpus-per-task giving at least 6 CPUs}, f.next_step)
     refute_match(/--mem-per-cpu=4G/, f.next_step)

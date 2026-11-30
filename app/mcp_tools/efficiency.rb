@@ -19,7 +19,7 @@ module OodApi
     # the figures, and only the user's own jobs are looked at: no script is
     # read and no sacct call made for anyone else's.
     module Efficiency
-      NOT_YET = "What it used isn't recorded yet; ask again in a minute."
+      NOT_YET = "What it used isn't recorded yet. It should be recorded within a minute."
 
       # A job's usage and the findings on it.
       Judged = Struct.new(:usage, :findings)
@@ -293,8 +293,10 @@ module OodApi
       description "Look over the user's finished jobs from the last few days and report the few things most " \
                   'worth changing: jobs that failed for memory or time, and resources asked for but unused, with ' \
                   'the suggested change. Read-only. Use it when the user asks how their jobs are doing or ' \
-                  "doesn't know what to ask. When a finding says resubmitting the job or editing its script is " \
-                  'the fix, offer to do it with submit_job or the file tools, behind their approval cards.'
+                  "doesn't know what to ask. When a finding says a resubmit with a change is the next step, or that " \
+                  'the script can be edited, say in one sentence that you can do it; when the user agrees, call ' \
+                  'submit_job or the file tools, which show an approval card. Sessions are never resubmitted ' \
+                  'or edited.'
       input_schema({
         type:       'object',
         properties: {
