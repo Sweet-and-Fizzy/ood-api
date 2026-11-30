@@ -151,11 +151,21 @@ class ApiTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
-  def test_same_origin_and_cross_site_reads_are_not_refused
+  def test_cross_site_reads_are_refused_and_same_origin_requests_are_not
     token = create_test_token
     hdrs = auth_header(token).merge('HTTP_HOST' => 'ood.example.edu')
 
     get '/api/v1/clusters', {}, hdrs.merge('HTTP_ORIGIN' => 'https://evil.example')
+    assert_equal 403, last_response.status
+    assert_equal 'forbidden', json_response['error']
+
+    get '/api/v1/clusters', {}, hdrs.merge('HTTP_SEC_FETCH_SITE' => 'cross-site')
+    assert_equal 403, last_response.status
+
+    get '/api/v1/clusters', {}, hdrs.merge('HTTP_SEC_FETCH_SITE' => 'same-origin')
+    assert last_response.ok?
+
+    get '/api/v1/clusters', {}, hdrs
     assert last_response.ok?
 
     post '/api/v1/jobs', '{}', hdrs.merge('CONTENT_TYPE' => 'application/json',

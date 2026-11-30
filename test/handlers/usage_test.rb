@@ -36,6 +36,19 @@ class HandlersUsageTest < Minitest::Test
           ])
   end
 
+  def test_no_account_name_returns_no_rows
+    ENV['OOD_QUOTA_PATH'] = write('named.json', 'version' => 1, 'quotas' => [
+                                    { 'type' => 'user', 'user' => 'unknown', 'path' => '/home', 'block_limit' => 2 },
+                                    { 'type' => 'user', 'user' => '', 'path' => '/scratch', 'block_limit' => 2 }
+                                  ])
+
+    [nil, ''].each do |user|
+      result = Handlers::Usage.for(user)
+      assert_empty result[:quotas]
+      assert_empty result[:balances]
+    end
+  end
+
   def test_the_users_quotas_are_read_and_nobody_elses
     ENV['OOD_QUOTA_PATH'] = quota_file
 
@@ -127,6 +140,19 @@ class HandlersUsageTest < Minitest::Test
     Net::HTTP.stubs(:start).yields(http)
 
     assert_nil Handlers::Usage.read('https://usage.example.edu/quota.json')
+  end
+
+  def test_the_tool_returns_no_rows_when_the_account_name_cannot_be_read
+    ENV['OOD_QUOTA_PATH'] = write('named.json', 'version' => 1, 'quotas' => [
+                                    { 'type' => 'user', 'user' => 'unknown', 'path' => '/home', 'block_limit' => 2 }
+                                  ])
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    OodApi::ProcessUser.stubs(:label).returns('unknown')
+
+    text = OodApi::Tools::GetQuotaAndBalanceTool.call(server_context: nil).content.first[:text]
+
+    assert_includes text, 'No storage quotas are listed for you.'
+    refute_includes text, '/home'
   end
 
   def test_the_tool_says_when_the_site_publishes_nothing

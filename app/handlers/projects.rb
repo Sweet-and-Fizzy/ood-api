@@ -148,7 +148,7 @@ module Handlers
 
       data = load_yaml(file.realpath, LOOKUP_LIMIT)
       return [] if data.nil?
-      raise Unavailable, "#{file} does not hold a list of projects" unless data.is_a?(Hash)
+      raise Unavailable, "#{file.basename} does not hold a list of projects" unless data.is_a?(Hash)
 
       data.filter_map do |id, dir|
         [id.to_s, dir] if id.to_s.match?(PROJECT_ID) && dir.is_a?(String) && !dir.empty?

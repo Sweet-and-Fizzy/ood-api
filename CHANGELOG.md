@@ -154,6 +154,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `find_files` and `GET /api/v1/files/find` refuse a name longer than 255
+  bytes, or one whose `{a,b}` groups expand to more than 64 patterns. The
+  groups are expanded once before the search, so many groups no longer make
+  matching expensive enough to stall the app.
+- API requests that a browser marks as coming from another site's page are
+  refused with 403, for reads as well as changes, so another site cannot make
+  the app do work as the user.
 - The file tools refuse more credential files to reads and writes: `.npmrc`,
   `.pypirc`, `.vault-token`, the Hugging Face token, pip's, uv's and conda's
   config, Jupyter's other config directories, running kernels' connection
@@ -182,6 +189,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The message for a Project Manager project list that cannot be read names
+  only the file, `.project_lookup`, not its full path.
+- `get_quota_and_balance` and `GET /api/v1/usage` return no quota or balance
+  rows when the account name cannot be read, instead of rows for a user
+  named "unknown".
 - The signed-in user is the account the process runs as, from its uid,
   falling back to `USER` and `LOGNAME` only when the uid has no account. A
   process started without `USER`, such as by a service manager or `docker

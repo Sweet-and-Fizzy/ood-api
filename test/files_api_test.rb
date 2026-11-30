@@ -118,6 +118,21 @@ class FilesApiTest < Minitest::Test
     assert_match(/without a slash/, json_response['message'])
   end
 
+  def test_find_refuses_a_name_over_255_bytes_or_with_more_than_four_brace_groups
+    token = create_test_token
+
+    get '/api/v1/files/find', { path: @test_dir, name: 'a' * 256 }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_includes json_response['message'], '255'
+
+    get '/api/v1/files/find', { path: @test_dir, name: "#{'{a,b}' * 7}Q" }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_includes json_response['message'], 'more than 64 patterns'
+
+    get '/api/v1/files/find', { path: @test_dir, name: '{a,b}{a,b}{a,b}{a,b}' }, auth_header(token)
+    assert last_response.ok?, last_response.body
+  end
+
   def test_find_refuses_a_name_that_is_not_utf8
     get '/api/v1/files/find?path=~&name=%FF*', {}, auth_header(create_test_token)
 
@@ -580,5 +595,40 @@ class FilesApiTest < Minitest::Test
 
     assert_equal 415, last_response.status
     refute File.exist?(path)
+  end
+
+  # Browser requests that name another site as their source are refused for
+  # reads as well as changes.
+
+  def test_find_from_another_sites_page_is_refused_without_running
+    Handlers::Files.expects(:find).never
+
+    headers = auth_header(create_test_token).merge('HTTP_SEC_FETCH_SITE' => 'cross-site')
+    get '/api/v1/files/find', { path: @test_dir, name: '*' }, headers
+
+    assert_equal 403, last_response.status
+  end
+
+  def test_find_from_a_same_site_page_is_refused_with_a_json_body
+    Handlers::Files.expects(:find).never
+    headers = auth_header(create_test_token)
+
+    ['same-site', 'cross-site'].each do |site|
+      get '/api/v1/files/find', { path: @test_dir, name: '*' }, headers.merge('HTTP_SEC_FETCH_SITE' => site)
+
+      assert_equal 403, last_response.status
+      assert_equal 'forbidden', json_response['error']
+    end
+  end
+
+  def test_find_from_the_portals_own_pages_or_a_direct_visit_runs
+    token = create_test_token
+
+    ['same-origin', 'none'].each do |site|
+      get '/api/v1/files/find', { path: @test_dir, name: '*' }, auth_header(token).merge('HTTP_SEC_FETCH_SITE' => site)
+      assert last_response.ok?, last_response.body
+    end
+    get '/api/v1/files/find', { path: @test_dir, name: '*' }, auth_header(token)
+    assert last_response.ok?, last_response.body
   end
 end

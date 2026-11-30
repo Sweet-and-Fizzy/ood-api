@@ -62,6 +62,13 @@ module OodApi
     # is what a dev app under /pun/dev runs as.
     set :show_exceptions, false
 
+    # Rack::Protection replaces the JSON 403 for a cross-site request with a
+    # plain "Forbidden". The filter below refuses those requests first, so the
+    # protection steps aside for them and the JSON error is kept.
+    set :protection, allow_if: lambda { |env|
+      env['PATH_INFO'].to_s.start_with?('/api/v1/') && OodApi::OriginCheck.cross_site?(env)
+    }
+
     # Sinatra would print every error and its backtrace to the log before
     # the handlers below run, including the ones they turn into an ordinary
     # 4xx. It also formats the message itself, and one that is not valid
@@ -140,10 +147,11 @@ module OodApi
       @rest_tools ||= Set.new
     end
 
-    # See OodApi::OriginCheck. Applied to state-changing requests; a
-    # cross-site GET cannot read its response and changes nothing.
+    # See OodApi::OriginCheck. Applied to every request, reads included: a
+    # cross-site page cannot read the response, but it could still make the
+    # app do work as the user (query the scheduler, fetch quota URLs, write
+    # audit lines). Requests that carry neither header are unaffected.
     before '/api/v1/*' do
-      next unless ['POST', 'PUT', 'PATCH', 'DELETE'].include?(request.request_method)
       next unless OodApi::OriginCheck.cross_site?(request.env)
 
       Handlers::Audit.emit_event(op: 'origin_check', user: current_user, source: 'rest', status: 'denied',
@@ -701,7 +709,7 @@ module OodApi
 
     get '/api/v1/usage', tool: 'get_quota_and_balance' do
       usage = Handlers::Audit.log(op: 'get_quota_and_balance', user: current_user, source: 'rest') do
-        Handlers::Usage.for(current_user)
+        Handlers::Usage.for(OodApi::ProcessUser.name)
       end
       { data: usage_json(usage) }.to_json
     end

@@ -329,6 +329,31 @@ class ReadToolsApiTest < Minitest::Test
     assert_equal [false, [], []], data.values_at('configured', 'quotas', 'balances')
   end
 
+  def test_usage_from_another_sites_page_is_refused
+    Handlers::Usage.expects(:for).never
+
+    get '/api/v1/usage', {}, 'HTTP_SEC_FETCH_SITE' => 'cross-site'
+
+    assert_equal 403, last_response.status
+  end
+
+  def test_usage_without_a_readable_account_name_returns_no_rows
+    dir = tmpdir('ood-rest-usage')
+    File.write(File.join(dir, 'quota.json'),
+               JSON.generate('version' => 1, 'timestamp' => 1_700_000_000,
+                             'quotas' => [{ 'type' => 'user', 'user' => 'unknown', 'path' => '/home',
+                                            'total_block_usage' => 1, 'block_limit' => 2 }]))
+    ENV['OOD_QUOTA_PATH'] = File.join(dir, 'quota.json')
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    OodApi::ProcessUser.stubs(:label).returns('unknown')
+
+    get '/api/v1/usage'
+
+    assert last_response.ok?, last_response.body
+    assert_empty data['quotas']
+    assert_empty data['balances']
+  end
+
   def test_usage_route_follows_its_tool
     assert_gated('get_quota_and_balance', '/api/v1/usage')
   end

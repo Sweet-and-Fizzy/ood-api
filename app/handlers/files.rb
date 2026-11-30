@@ -116,6 +116,13 @@ module Handlers
     FIND_MAX_RESULTS = 100
     FIND_MAX_DIRECTORIES = 500
     FIND_MAX_DEPTH = 8
+    # A name's {a,b} groups are expanded once, up front, into plain patterns.
+    # Left to the matcher, each combination of alternatives is tried against
+    # every entry, which makes a name with many groups expensive enough to
+    # stall the app. The length and the number of expanded patterns are
+    # limited before any directory is read.
+    FIND_MAX_NAME_BYTES = 255
+    FIND_MAX_PATTERNS = 64
 
     # Files and directories under `path` whose names match `name`, a shell
     # pattern such as `*.out`. The search lists one directory at a time
@@ -132,13 +139,98 @@ module Handlers
         raise ValidationError, 'name must be a file name pattern without a slash, such as *.out'
       end
 
-      Search.new(pattern).run(path.to_s)
+      if pattern.bytesize > FIND_MAX_NAME_BYTES
+        raise ValidationError, "name may be at most #{FIND_MAX_NAME_BYTES} bytes long"
+      end
+
+      Search.new(expand_braces(pattern)).run(path.to_s)
+    end
+
+    # The most nodes of a name's brace structure that expanding it may visit.
+    FIND_MAX_EXPANSION_STEPS = 4096
+
+    # The plain patterns a name stands for once its {a,b} groups, which may
+    # nest, are expanded; an escaped brace or comma is literal, as is a brace
+    # with no partner. The braces are paired once, in a single pass, and the
+    # patterns are built from that structure without rescanning the name. It
+    # refuses as soon as more than FIND_MAX_PATTERNS are produced, or if the
+    # structure is larger than FIND_MAX_EXPANSION_STEPS.
+    def self.expand_braces(pattern)
+      steps = [0]
+      expand_sequence(parse_braces(pattern), steps).uniq
+    end
+
+    # A sequence is an array of literal strings and groups; a group is an array
+    # of alternatives, each a sequence.
+    def self.parse_braces(pattern)
+      frames = [[[], []]] # [alternatives so far, current sequence]
+      chars = pattern.chars
+      index = 0
+      while index < chars.size
+        token = chars[index] == '\\' ? chars[index, 2].join : chars[index]
+        index += token.length
+        case token
+        when '{' then frames.push([[], []])
+        when ',' then frames.size > 1 ? close_alternative(frames.last) : append_literal(frames.last[1], token)
+        when '}' then frames.size > 1 ? append_group(frames) : append_literal(frames.last[1], token)
+        else append_literal(frames.last[1], token)
+        end
+      end
+      unwind_all(frames)
+    end
+
+    def self.append_literal(sequence, text)
+      sequence.last.is_a?(String) ? sequence.last << text : sequence << +text
+    end
+
+    def self.close_alternative(frame)
+      frame[0] << frame[1]
+      frame[1] = []
+    end
+
+    def self.append_group(frames)
+      alternatives, sequence = frames.pop
+      group = [*alternatives, sequence]
+      frames.last[1] << group
+    end
+
+    # Braces still open at the end have no partner: each becomes a literal
+    # brace followed by what it held, its commas literal too.
+    def self.unwind_all(frames)
+      while frames.size > 1
+        alternatives, sequence = frames.pop
+        literal = ['{']
+        alternatives.each { |alt| literal.concat(alt).push(',') }
+        literal.concat(sequence)
+        literal.each { |item| item.is_a?(String) ? append_literal(frames.last[1], item) : frames.last[1] << item }
+      end
+      frames.first[1]
+    end
+
+    def self.expand_sequence(sequence, steps)
+      sequence.reduce(['']) do |results, item|
+        count_step(steps)
+        options = item.is_a?(String) ? [item] : item.flat_map { |alternative| expand_sequence(alternative, steps) }
+        refuse_too_many(results.size * options.size)
+        results.product(options).map(&:join)
+      end
+    end
+
+    def self.count_step(steps)
+      steps[0] += 1
+      raise ValidationError, 'name has too many {...} groups' if steps[0] > FIND_MAX_EXPANSION_STEPS
+    end
+
+    def self.refuse_too_many(count)
+      return if count <= FIND_MAX_PATTERNS
+
+      raise ValidationError, "name expands to more than #{FIND_MAX_PATTERNS} patterns"
     end
 
     # One run of #find, breadth first.
     class Search
-      def initialize(pattern)
-        @pattern = pattern
+      def initialize(patterns)
+        @patterns = patterns
         @matches = []
         @skipped = 0
         @searched = 0
@@ -185,7 +277,7 @@ module Handlers
         return if @matches.size >= FIND_MAX_RESULTS
 
         base = entry.basename.to_s
-        @matches << entry if base.valid_encoding? && File.fnmatch?(@pattern, base, File::FNM_EXTGLOB)
+        @matches << entry if base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
         return unless entry.directory?
 
         if depth < FIND_MAX_DEPTH

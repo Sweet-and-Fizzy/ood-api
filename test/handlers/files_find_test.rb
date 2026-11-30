@@ -89,4 +89,117 @@ class HandlersFilesFindTest < Minitest::Test
     assert_empty result[:matches]
     assert result[:truncated]
   end
+
+  def test_a_name_longer_than_255_bytes_is_refused
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'a' * 255}b") }
+
+    assert_includes error.message, '255'
+    Handlers::Files.find(path: @dir, name: 'a' * 255)
+  end
+
+  def test_the_length_limit_counts_bytes
+    assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "\u00e9" * 128) }
+  end
+
+  def refused_quickly(name)
+    Handlers::Files.expects(:list).never
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: name) }
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
+    error
+  end
+
+  def test_a_name_that_expands_to_more_than_64_patterns_is_refused_before_any_directory_is_read
+    error = refused_quickly("#{'{a,b}' * 7}Q")
+
+    assert_includes error.message, 'more than 64 patterns'
+  end
+
+  def test_many_brace_groups_are_refused_quickly
+    refused_quickly("#{'{a,b}' * 22}Q")
+  end
+
+  def test_four_groups_of_empty_alternatives_are_refused_quickly
+    name = "#{"{#{',' * 61}}" * 4}Q"
+    assert_operator name.bytesize, :<=, 255
+
+    refused_quickly(name)
+  end
+
+  def test_four_groups_followed_by_many_stars_are_refused_quickly
+    name = "#{"{#{',' * 39}}" * 4}#{'*' * 90}Q"
+    assert_operator name.bytesize, :<=, 255
+
+    refused_quickly(name)
+  end
+
+  def finishes_quickly(name)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    begin
+      Handlers::Files.expand_braces(name)
+    rescue Handlers::ValidationError
+      nil
+    end
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.1, name[0, 40]
+  end
+
+  def test_unmatched_braces_mixed_with_groups_are_expanded_quickly
+    finishes_quickly("#{'{' * 100}#{'{a,b}' * 6}#{'{}' * 60}")
+    finishes_quickly("#{'{a,b}' * 6}#{'{}' * 60}#{'{' * 100}")
+    finishes_quickly("#{'{' * 200}#{'{a,b}' * 6}")
+    [[150, 35], [120, 50], [80, 70], [60, 80]].each do |open, empty|
+      finishes_quickly("#{'{' * open}#{'{a,b}' * 6}#{'{}' * empty}"[0, 255])
+    end
+    finishes_quickly("#{'\\' * 120}#{'{a,b}' * 6}#{'{}' * 20}")
+  end
+
+  def test_a_name_with_unmatched_braces_before_groups_still_expands
+    patterns = Handlers::Files.expand_braces('{{a,b}')
+
+    assert_equal ['{a', '{b'], patterns.sort
+    assert_equal ['a}b'], Handlers::Files.expand_braces('a}b')
+    assert_equal ['{a,b'], Handlers::Files.expand_braces('{a,b')
+  end
+
+  def test_a_run_of_stars_stays_cheap
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    Handlers::Files.find(path: @dir, name: "#{'*' * 254}Q")
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
+  end
+
+  def test_alternatives_nest_and_repeat_as_documented
+    ['ax', 'bx', 'cx', 'dx', 'c-1', 'd-1'].each { |n| FileUtils.touch(File.join(@dir, n)) }
+
+    assert_equal ['ax', 'bx', 'cx'], names(Handlers::Files.find(path: @dir, name: '{a,{b,c}}x'))
+    assert_equal ['c-1', 'd-1'], names(Handlers::Files.find(path: @dir, name: '{c,d}-{1,1}'))
+    assert_equal ['ax'], names(Handlers::Files.find(path: @dir, name: '{a}x'))
+  end
+
+  def test_escaped_braces_are_literal
+    FileUtils.touch(File.join(@dir, '{a,b}'))
+    FileUtils.touch(File.join(@dir, 'a'))
+
+    assert_equal ['{a,b}'], names(Handlers::Files.find(path: @dir, name: '\\{a,b\\}'))
+    assert_equal ['a'], names(Handlers::Files.find(path: @dir, name: '{a,\\,}'))
+  end
+
+  def test_an_unmatched_brace_is_literal
+    FileUtils.touch(File.join(@dir, 'x{y'))
+
+    assert_equal ['x{y'], names(Handlers::Files.find(path: @dir, name: 'x{y'))
+  end
+
+  def test_a_name_with_four_brace_groups_still_matches
+    FileUtils.touch(File.join(@dir, 'abab'))
+
+    result = Handlers::Files.find(path: @dir, name: '{a,b}{a,b}{a,b}{a,b}')
+
+    assert_equal ['abab'], names(result)
+  end
 end

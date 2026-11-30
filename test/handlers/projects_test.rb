@@ -77,6 +77,15 @@ class HandlersProjectsTest < Minitest::Test
     assert_raises(Projects::Unavailable) { Projects.list }
   end
 
+  def test_an_unusable_lookup_message_names_only_the_file
+    File.write(lookup_file, "- just\n- a list\n")
+
+    error = assert_raises(Projects::Unavailable) { Projects.list }
+
+    assert_equal '.project_lookup does not hold a list of projects', error.message
+    refute_includes error.message, '/'
+  end
+
   def test_a_lookup_file_past_the_size_limit_is_unavailable
     File.write(lookup_file, "a: #{'x' * Projects::LOOKUP_LIMIT}\n")
 
