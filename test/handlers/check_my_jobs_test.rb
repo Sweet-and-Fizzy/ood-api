@@ -221,6 +221,35 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_match(/The latest run, at 2G, completed/, finding.next_step)
   end
 
+  def fixed_failure_suggestion(**latest)
+    history(usage('103', name: 'sim', peak: 700 * MIB, **latest),
+            usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB,
+                         cores: latest.fetch(:cores, 1), gpus: latest.fetch(:gpus, 0)))
+    check.items.first[:findings].first.suggestion
+  end
+
+  # 10G over 3 CPUs is 3.33G a CPU; sbatch takes a size a person writes, never
+  # below what the run asked for.
+  def test_a_fixed_per_cpu_failure_suggests_a_rounded_size_not_below_the_request
+    assert_equal({ mem_per_cpu: '4G' },
+                 fixed_failure_suggestion(request: 10 * GIB, cores: 3, memory_directive: 'mem-per-cpu'))
+  end
+
+  def test_a_fixed_per_gpu_failure_suggests_a_rounded_size
+    assert_equal({ mem_per_gpu: '4G' },
+                 fixed_failure_suggestion(request: 10 * GIB, gpus: 3, memory_directive: 'mem-per-gpu'))
+  end
+
+  def test_a_fixed_failure_with_an_unknown_directive_gives_both_forms
+    assert_equal({ mem: '10G', mem_per_cpu: '4G' },
+                 fixed_failure_suggestion(request: 10 * GIB, cores: 3, memory_directive: nil))
+  end
+
+  def test_a_fixed_failure_with_no_unit_count_gives_no_per_unit_size
+    assert_equal({}, fixed_failure_suggestion(request: 10 * GIB, cores: 0, memory_directive: 'mem-per-cpu'))
+    assert_equal({}, fixed_failure_suggestion(request: 10 * GIB, gpus: 0, memory_directive: 'mem-per-gpu'))
+  end
+
   def test_a_fixed_failure_with_no_figure_for_the_latest_run_keeps_its_setting
     history(usage('103', name: 'sim', request: GIB, peak: 700 * MIB, memory_per_node: nil),
             usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB))

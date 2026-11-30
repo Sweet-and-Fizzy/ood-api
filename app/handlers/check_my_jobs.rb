@@ -248,7 +248,7 @@ module Handlers
       def per_unit(used, count)
         return unless count.to_i.positive? && used.nodes.to_i.positive?
 
-        Findings.size(used.memory_per_node.to_f * used.nodes / count)
+        Findings.memory_request(used.memory_per_node.to_f * used.nodes / count)
       end
 
       def memory_setting(used)
