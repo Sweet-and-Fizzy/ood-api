@@ -87,6 +87,20 @@ class HandlersSessionsTest < Minitest::Test
     assert_equal ['good'], Handlers::Sessions.list(clusters: []).map(&:id)
   end
 
+  # A record is opened without following a link and read only when it is a
+  # regular file of at most 64 KiB, so a link or a huge file is skipped.
+  def test_a_linked_or_oversized_record_is_skipped
+    record('good', 'created_at' => 1, 'cache_completed' => true)
+    outside = File.join(@home, 'planted.json')
+    File.write(outside, JSON.generate('id' => 'linked', 'cache_completed' => true))
+    File.symlink(outside, File.join(@db, 'linked'))
+    File.write(File.join(@db, 'big'), JSON.generate('id' => 'big', 'cache_completed' => true, 'pad' => 'x' * 70_000))
+    File.write(File.join(@db, 'edge'), JSON.generate('id' => 'edge', 'cache_completed' => true,
+                                                     'pad' => 'x' * (65_536 - 60)))
+
+    assert_equal ['edge', 'good'], Handlers::Sessions.list(clusters: []).map(&:id).sort
+  end
+
   def test_with_no_records_directory_there_are_no_sessions
     FileUtils.rm_rf(@db)
 
