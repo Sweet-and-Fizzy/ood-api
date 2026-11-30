@@ -197,7 +197,7 @@ module Handlers
         total = bytes.sum
         # Capped at the request, but never below the largest single step: a
         # step above the request is a memory kill's evidence, not a sum.
-        requested ? [[total, requested].min, bytes.max].max : total
+        requested ? [total.clamp(..requested), bytes.max].max : total
       end
 
       # An unknown task count can't be multiplied out, so its figure is one

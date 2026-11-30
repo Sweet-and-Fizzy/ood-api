@@ -446,7 +446,7 @@ class HandlersFindingsTest < Minitest::Test
     assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
     refute_match(/Ask for --mem-per-cpu=4G next/, f.next_step)
     assert_match(/already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
-    assert_match(/--mem-per-cpu=4G with --ntasks\/--cpus-per-task giving at least 4 CPUs, or use a partition with more/,
+    assert_match(%r{--mem-per-cpu=4G with --ntasks/--cpus-per-task giving at least 4 CPUs, or use a partition with more},
                  f.next_step)
     assert_match(/Offer to resubmit it with that change\.\z/, f.next_step)
   end

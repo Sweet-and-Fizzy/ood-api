@@ -202,8 +202,8 @@ module Handlers
                 failure: true, summary: oom_summary, evidence: "#{reason}. #{memory_evidence}",
                 next_step: oom_next_step(size), suggestion: size ? oom_suggestion(size) : {},
                 rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, in a job that failed, a step was ' \
-                           'stopped by Slurm at or above its memory request, or slurmstepd' \
-                           " reported a memory kill #{OWN_CREDIT}; " \
+                           'stopped by Slurm at or above its memory request, or slurmstepd ' \
+                           "reported a memory kill #{OWN_CREDIT}; " \
                            'the next request is the larger of the request × 1.5 and the peak × 2, rounded up ' \
                            'by ood-api.')
       end
@@ -302,8 +302,9 @@ module Handlers
         need = per_cpu? ? oom_need : oom_cpu_need
         return '' unless need && over_cpu_cap?(need)
 
-        ", but #{'with --mem-per-cpu ' if directive_unknown?}the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so also ask for " \
-          'more CPUs or use a partition with more memory per CPU'
+        with = 'with --mem-per-cpu ' if directive_unknown?
+        ", but #{with}the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), " \
+          'so also ask for more CPUs or use a partition with more memory per CPU'
       end
 
       # A job that completed despite a step running out of memory is told
@@ -317,13 +318,17 @@ module Handlers
             "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
             "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
         elsif usage.interactive
-          "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
-            "form if it has a memory field#{cpu_cap_note}, or choose an option with more memory per node."
+          interactive_step(size)
         elsif size
           "#{oom_ask(size)}#{oom_offer}"
         else
           "#{ask_next('more memory')}#{oom_offer}"
         end
+      end
+
+      def interactive_step(size)
+        "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
+          "form if it has a memory field#{cpu_cap_note}, or choose an option with more memory per node."
       end
 
       def at_cap_step(size)
