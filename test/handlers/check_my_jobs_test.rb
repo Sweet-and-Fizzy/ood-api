@@ -126,6 +126,14 @@ class HandlersCheckMyJobsTest < Minitest::Test
     refute_match(/resubmit/i, step)
   end
 
+  def test_a_timeout_never_asks_for_the_nodes_memory
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => '1-00:00:00' } })
+    Handlers::SlurmCommand.expects(:node_memory_mb).never
+    history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
+
+    assert_match(/no longer than 24:00:00/, check.items.first[:findings].first.next_step)
+  end
+
   def test_a_timeout_at_the_partitions_longest_limit_is_not_offered_more_time
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED',
                                                                      'MaxTime'       => '2-00:00:00' } })

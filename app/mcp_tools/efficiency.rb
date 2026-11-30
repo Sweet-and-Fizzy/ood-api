@@ -55,17 +55,20 @@ module OodApi
       end
 
       # The partition's limits matter only to a finding that suggests a
-      # request (out of memory, out of time), so they are looked up only for
-      # a job that has one.
+      # request, so they are looked up only for a job that has one: MaxTime
+      # for out of time, MaxMemPerCPU and the node's memory (which may cost a
+      # sinfo call) for out of memory.
       def findings(cluster, usage, limits, error_tail)
         rules = OodApi::EfficiencySettings.for(cluster.id, usage.partition)
         found = Handlers::Findings.for(usage, rules: rules, error_tail: error_tail)
-        return found unless found.any? { |finding| ['out_of_memory', 'out_of_time'].include?(finding.rule) }
+        rules_found = found.map(&:rule)
+        return found unless rules_found.include?('out_of_memory') || rules_found.include?('out_of_time')
 
         partition = usage.partition
-        Handlers::Findings.for(usage, rules: rules, node_memory_mb: limits.node_memory_mb(partition),
-                                      max_time: limits.max_time(partition),
-                                      max_mem_per_cpu: limits.max_mem_per_cpu(partition), error_tail: error_tail)
+        memory = rules_found.include?('out_of_memory')
+        Handlers::Findings.for(usage, rules: rules, error_tail: error_tail, max_time: limits.max_time(partition),
+                                      node_memory_mb: (limits.node_memory_mb(partition) if memory),
+                                      max_mem_per_cpu: (limits.max_mem_per_cpu(partition) if memory))
       end
 
       # Job ids of the Dashboard's sessions on this cluster, from its own

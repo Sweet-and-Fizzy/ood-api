@@ -235,8 +235,9 @@ Findings add Slurm calls, all made as the user. For up to 200 jobs examined,
 two `sacct` calls: one for the jobs' own rows, and one with their steps, which
 supplies CPU time that `sacct` leaves out of the first on Slurm 22.05. Slurm
 is asked for 200 jobs at a time. `check_my_jobs` adds one `sacct` call per
-cluster for the job list. An out-of-memory or out-of-time finding adds one `scontrol show partition`
-call per answer for the partition limits, and an out-of-memory finding one `sinfo` call per
-partition to learn the memory of a node, only for partitions whose limits don't
-already give it. `get_job` on a job that is still running or that isn't yours
+cluster for the job list. A finding for a job that ran out of time or memory adds one
+`scontrol show partition` call per answer for the partition limits. An
+out-of-memory finding also adds one `sinfo` call per partition to learn the
+memory of a node, only for partitions whose limits don't already give it; a
+timeout never makes that call. `get_job` on a job that is still running or that isn't yours
 makes none of these calls.
