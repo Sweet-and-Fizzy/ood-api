@@ -647,6 +647,8 @@ class CancelJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_cancels_job
@@ -680,6 +682,8 @@ class HoldJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_holds_job
@@ -727,6 +731,8 @@ class ReleaseJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_releases_job

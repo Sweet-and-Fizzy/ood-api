@@ -305,6 +305,7 @@ class HandlersJobsTest < Minitest::Test
   include TestHelpers
 
   def setup
+    OodApi::ProcessUser.stubs(:name).returns('drew')
     @adapter = mock('adapter')
     @cluster = mock_cluster(id: 'cluster1')
     @cluster.stubs(:job_adapter).returns(@adapter)
@@ -1115,6 +1116,30 @@ class HandlersJobsTest < Minitest::Test
     @adapter.expects(:release).never
     assert_raises(Handlers::NotFoundError) do
       Handlers::Jobs.release(clusters: @clusters, cluster_id: 'cluster1', job_id: '99999')
+    end
+  end
+
+  # The scheduler may let a user act on another's job (an operator or
+  # coordinator account), but this app acts only for the signed-in user.
+  def test_cancel_hold_and_release_refuse_another_users_job
+    @adapter.stubs(:info).with('789').returns(mock_job_info(id: '789', job_owner: 'alice', status: :queued))
+    ['delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+
+    [:cancel, :hold, :release].each do |action|
+      error = assert_raises(Handlers::ForbiddenError, "#{action} must refuse") do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '789')
+      end
+      assert_match(/belongs to alice/, error.message)
+    end
+  end
+
+  def test_no_job_is_acted_on_when_this_app_cannot_tell_who_it_runs_as
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    stub_existing_job
+    @adapter.expects(:delete).never
+
+    assert_raises(Handlers::Error) do
+      Handlers::Jobs.cancel(clusters: @clusters, cluster_id: 'cluster1', job_id: '789')
     end
   end
 

@@ -9,6 +9,7 @@ require_relative 'clusters'
 require_relative 'files'
 require_relative 'audit'
 require_relative 'slurm_command'
+require_relative '../../lib/process_user'
 
 module Handlers
   # Scheduler jobs through ood_core: list, inspect, submit, cancel, hold and
@@ -709,9 +710,20 @@ module Handlers
     # This is best-effort, not a guarantee: the job can still vanish between the
     # lookup and the operation. It converts the common case — a typo'd or
     # long-gone id — from a confident lie into a 404.
+    #
+    # A scheduler can let one account act on another's jobs (an operator, a
+    # coordinator), but this app acts only for the signed-in user, so a job
+    # owned by anyone else is refused.
     def self.assert_job_exists!(clusters:, cluster_id:, job_id:)
       validate_job_id!(job_id)
-      get(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
+      user = OodApi::ProcessUser.name
+      require_user!(user)
+      job, cluster = get(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
+      owner = job.job_owner.to_s
+      return [job, cluster] if owner == user
+
+      raise ForbiddenError, "Job #{job_id} belongs to #{owner.empty? ? 'an unknown user' : owner}, not #{user}; " \
+                            "only the signed-in user's own jobs can be cancelled, held or released here."
     end
 
     def self.cancel(clusters:, cluster_id:, job_id:)

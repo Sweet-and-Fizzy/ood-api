@@ -9,6 +9,8 @@ class ApiTest < Minitest::Test
     setup_token_storage
     @mock_clusters = [mock_cluster(id: 'cluster1'), mock_cluster(id: 'cluster2', title: 'Cluster Two')]
     OodApi::App.stubs(:clusters).returns(@mock_clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def teardown
@@ -607,6 +609,18 @@ options: { job_name: 'api-job' } }.to_json,
     assert last_response.ok?
     assert_equal '12345', json_response['data']['job_id']
     assert_equal 'cancelled', json_response['data']['status']
+  end
+
+  def test_delete_job_returns_403_for_another_users_job
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    mock_adapter.stubs(:info).with('12345').returns(mock_job_info(id: '12345', job_owner: 'alice'))
+    mock_adapter.expects(:delete).never
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+
+    delete '/api/v1/jobs/12345', { cluster: 'cluster1' }, auth_header(token)
+
+    assert_equal 403, last_response.status
   end
 
   def test_delete_job_returns_400_for_missing_cluster
