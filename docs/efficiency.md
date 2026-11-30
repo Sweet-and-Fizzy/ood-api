@@ -55,7 +55,12 @@ essentially no work says nothing about what it needs, so it gets the
 `did_not_run` finding but no suggestion of a smaller memory request or shorter
 limit. A job that ran out of memory or time is not told to ask for less of
 either. Resubmitting is offered only for failed jobs. For a completed job the
-assistant offers to edit the script, and no new tool is involved.
+assistant offers to edit the script, and no new tool is involved. In
+`check_my_jobs`, a group whose most recent run completed with no failure is
+past its out-of-memory or out-of-time failure: the item says what that latest
+run completed with ("The latest run, at 1G, completed; make sure the script asks
+for at least that") and offers a script edit, not a resubmit. A group whose
+latest run failed keeps the resubmit offer.
 
 The cores a job "asked for" are the CPUs it requested, not what Slurm gave it.
 When Slurm allocated more (hyperthreads, or a whole node), the finding says so
@@ -211,7 +216,7 @@ resources always get some room. Failures are ranked by the work lost and then
 by how many runs failed. The rest are ranked by strength, then by what was left
 unused, with the most recent first among equals, and a group whose only finding
 is a shorter time limit comes last in its tier. The reply says how many more
-groups were left out. A failure item says which runs completed and at what
+groups were left out. A failure item whose latest run failed says which runs completed and at what
 request, since that is the best guide to what the job needs. If a cluster has
 more than `check_max_jobs` jobs in the window, the most recent are examined and
 the reply says so.

@@ -79,8 +79,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_equal([['fit-curves', 'out_of_memory'], ['train-model', 'gpu_unused'], ['align-reads', 'memory_unused']],
                  result.items.map { |i| [i[:job_name], i[:findings].first.rule] })
     assert_equal ['4300019', '4300021', '4300058', '4300060', '4300109', '4300111'], result.items.first[:job_ids].sort
-    assert_match(/runs at 1G completed/, result.items.first[:findings].first.next_step)
-    assert result.items.first[:findings].first.next_step.end_with?('Offer to resubmit it with that change.')
+    assert_equal 'The latest run, at 1G, completed; make sure the script asks for at least that. ' \
+                 'Offer to edit the script.', result.items.first[:findings].first.next_step
     assert_equal ['4300073', '4300074', '4300075', '4300076'], result.items.last[:job_ids].sort
     assert_equal 11, result.looked_at
     assert_equal ['hpc'], result.clusters
@@ -99,6 +99,50 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_equal 6, item[:runs]
     # The dashboard's script isn't visible, so both forms.
     assert_equal({ mem: '1G', mem_per_cpu: '1G' }, item[:findings].first.suggestion)
+  end
+
+  # A later run already got through, so the failure is for next time: the
+  # item names what the latest run completed with and offers a script edit.
+  def test_a_failure_a_later_run_fixed_is_not_offered_a_resubmit
+    history(usage('103', name: 'sim', request: GIB, peak: 700 * MIB),
+            usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB))
+
+    step = check.items.first[:findings].first.next_step
+
+    assert_equal 'The latest run, at 1G, completed; make sure the script asks for at least that. ' \
+                 'Offer to edit the script.', step
+    refute_match(/resubmit/i, step)
+  end
+
+  def test_a_timeout_a_later_run_fixed_is_not_offered_a_resubmit
+    history(usage('103', name: 'sim', limit: 4 * 3600),
+            usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
+
+    step = check.items.first[:findings].first.next_step
+
+    assert_match(/The latest run, with a 4-hour limit, completed; make sure the script asks for at least that\./, step)
+    assert_match(/Offer to edit the script\.\z/, step)
+    refute_match(/resubmit/i, step)
+  end
+
+  def test_a_failure_whose_latest_run_failed_is_still_offered_a_resubmit
+    history(usage('103', name: 'sim', state: 'OUT_OF_MEMORY', request: 512 * MIB, peak: 512 * MIB),
+            usage('102', name: 'sim', request: GIB, peak: 700 * MIB))
+
+    step = check.items.first[:findings].first.next_step
+
+    assert_match(/Offer to resubmit it with that change\.\z/, step)
+    assert_match(/runs at 1G completed|run at 1G completed/, step)
+  end
+
+  def test_a_session_failure_a_later_run_fixed_gets_neither_offer
+    history(usage('103', name: 'sim', request: GIB, peak: 700 * MIB, interactive: true),
+            usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB, interactive: true))
+
+    step = check(include_sessions: true).items.first[:findings].first.next_step
+
+    refute_match(/resubmit|Offer to edit/i, step)
+    assert_match(/The latest session, at 1G, completed/, step)
   end
 
   def test_recent_job_ids_are_plain_ids_most_recent_first

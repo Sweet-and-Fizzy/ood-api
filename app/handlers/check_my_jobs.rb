@@ -196,8 +196,37 @@ module Handlers
       def failure_findings
         @failure_findings ||= ['out_of_memory', 'out_of_time'].filter_map do |rule|
           found = with_failure.lazy.filter_map { |run| run.findings.find { |finding| finding.rule == rule } }.first
-          found && rule == 'out_of_memory' ? with_completed_requests(found) : found
+          next found unless found
+          next for_next_time(found) if fixed_since?
+
+          rule == 'out_of_memory' ? with_completed_requests(found) : found
         end
+      end
+
+      # The latest run, whatever its state, completed with no failure in it.
+      def fixed_since?
+        latest = runs.first
+        latest.usage.completed && !with_failure.include?(latest)
+      end
+
+      # A failure a later run already got through is advice for next time:
+      # what that run completed with, and a script edit rather than a resubmit.
+      def for_next_time(finding)
+        used = runs.first.usage
+        what = finding.rule == 'out_of_time' ? limit_setting(used) : memory_setting(used)
+        run = used.interactive ? 'session' : 'run'
+        step = "The latest #{run}#{what}, completed; make sure the #{used.interactive ? 'session form' : 'script'} " \
+               'asks for at least that.'
+        step += " #{Findings::EDIT_OFFER}" unless used.interactive
+        Findings::Finding.new(**finding.to_h, next_step: step)
+      end
+
+      def memory_setting(used)
+        used.memory_per_node ? ", at #{request_words(used)}" : ''
+      end
+
+      def limit_setting(used)
+        used.limit_seconds ? ", with a #{Findings.limit_words(used.limit_seconds)} limit" : ''
       end
 
       # A copy of the finding, saying at what request the job got through,
