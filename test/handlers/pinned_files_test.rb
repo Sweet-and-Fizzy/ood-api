@@ -398,4 +398,24 @@ class PinnedFilesTest < Minitest::Test
       refute File.exist?(File.join(@home, 'made'))
     end
   end
+
+  # A directory someone else made in the moment after the path check is
+  # judged again on the open directory, before anything is made in it.
+  # Another user's directory can't be made in a test, so the predicate is
+  # told this one is.
+  def test_a_directory_another_user_made_first_is_not_written_into
+    taken = File.join(@shared, 'new')
+    FileUtils.mkdir_p(taken)
+    ino = File.stat(taken).ino
+    real = files.method(:unsafe_directory_reason)
+    files.define_singleton_method(:unsafe_directory_reason) do |stat, **kw|
+      stat.ino == ino ? 'belongs to another user' : real.call(stat, **kw)
+    end
+    files.stubs(:deny_unsafe_parent!)
+
+    assert_raises(Handlers::ForbiddenError) { files.write(path: File.join(taken, 'deep', 'x.txt'), content: 'x') }
+    refute File.exist?(File.join(taken, 'deep'))
+  ensure
+    files.define_singleton_method(:unsafe_directory_reason, real) if real
+  end
 end

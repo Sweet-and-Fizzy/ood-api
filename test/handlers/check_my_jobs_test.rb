@@ -68,7 +68,8 @@ class HandlersCheckMyJobsTest < Minitest::Test
                           .with(@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SacctFixtures::UNIT_SEPARATOR,
                                 '-u', 'jesse', '-S', 'now-7days', '-o', 'JobID,Submit')
                           .returns(sacct_output('demo_hpc_recent_ids.txt', SacctFixtures::RECENT_COLUMNS))
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, DEMO_IDS).returns(fixture_usage_rows(DEMO_IDS))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, DEMO_IDS, user: 'jesse')
+                          .returns(fixture_usage_rows(DEMO_IDS))
   end
 
   def test_the_demo_history_gives_the_agreed_story
@@ -600,7 +601,8 @@ class CheckMyJobsToolTest < Minitest::Test
 
   def test_the_answer_lists_each_item_with_its_runs_and_findings
     Handlers::SlurmCommand.stubs(:recent_job_ids).with(@adapter, 'jesse', 7).returns(demo_ids)
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids).returns(fixture_usage_rows(demo_ids))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids, user: 'jesse')
+                          .returns(fixture_usage_rows(demo_ids))
 
     text = tool_text(cluster_id: 'hpc')
 
@@ -639,7 +641,7 @@ class CheckMyJobsToolTest < Minitest::Test
     Handlers::SlurmCommand.stubs(:recent_job_ids).with(@adapter, 'jesse', 7).returns(demo_ids)
     Handlers::SlurmCommand.stubs(:recent_job_ids).with(broken.job_adapter, 'jesse', 7)
                           .raises(Handlers::AdapterError, 'sacct: error: slurmdbd: connection refused')
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids.first(2))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids.first(2), user: 'jesse')
                           .returns(fixture_usage_rows(demo_ids.first(2)))
 
     text = tool_text

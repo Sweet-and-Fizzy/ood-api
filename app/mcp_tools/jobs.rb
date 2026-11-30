@@ -97,11 +97,17 @@ module OodApi
             job_id:     job_id
           )
         end
-        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
+        own = Handlers::JobDetails.own?(job)
+        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own)
         tails = {}
-        output = recent_output(job, details, tails)
+        output = own ? recent_output(job, details, tails) : [not_read_line(job)]
         rows = [describe(job, cluster, details), *usage_lines(job, cluster, tails[details[:error_path]])]
         text_response([rows.join("\n"), *output].join("\n\n"))
+      end
+
+      def self.not_read_line(job)
+        owner = job.job_owner.to_s.empty? ? 'another user' : job.job_owner
+        "This job belongs to #{owner}, so its script and output files aren't read."
       end
 
       # What the user's own finished job used and what to change, after its
@@ -273,8 +279,8 @@ module OodApi
       def self.run(cluster_id:, days: nil, **_params)
         now = Time.now
         days = Handlers::Jobs.history_days(days)
-        jobs, cluster = audited('list_historic_jobs',
-                                cluster: cluster_id) do
+        jobs, cluster, left_out = audited('list_historic_jobs',
+                                          cluster: cluster_id) do
           Handlers::Jobs.historic(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
@@ -282,7 +288,7 @@ module OodApi
             days:       days
           )
         end
-        text_response(historic_text(jobs, cluster, days, now))
+        text_response(historic_text(jobs, cluster, days, now, left_out: left_out))
       rescue Handlers::NotSupportedError => e
         # A cluster that keeps no history is an answer, not a failure: the
         # assistant can say so and look elsewhere.
@@ -293,7 +299,7 @@ module OodApi
       # hold thousands.
       HISTORY_LINES = 200
 
-      def self.historic_text(jobs, cluster, days, now)
+      def self.historic_text(jobs, cluster, days, now, left_out: 0)
         cluster_id = cluster.id
         window = "in the last #{days} day#{'s' unless days == 1}"
         return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
@@ -302,14 +308,22 @@ module OodApi
         Handlers::Jobs.with_accounting(cluster.job_adapter, shown.select { |j| j.status.completed? })
         judged = judge(shown, cluster)
         lines = shown.map { |j| historic_line(j, now) + Efficiency.list_note(judged[j.id.to_s]) }
-        left_out = jobs.size - shown.size
-        note = if left_out.positive?
-                 "\nShowing the #{shown.size} most recently submitted; #{left_out} earlier job(s) left out. " \
+        not_shown = jobs.size - shown.size
+        note = if not_shown.positive?
+                 "\nShowing the #{shown.size} most recently submitted; #{not_shown} earlier job(s) left out. " \
                    'A shorter range of days shows them.'
                end
+        note = "#{note}#{cut_note(left_out)}"
         summary = Efficiency.list_summary(judged)
         "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \
           "#{"#{summary}\n" if summary}Checked at: #{Handlers::JobDetails.clock_text(now)}"
+      end
+
+      def self.cut_note(left_out)
+        return '' unless left_out.to_i.positive?
+
+        "\nAccounting held more jobs in this range than are read: the list stops at the " \
+          "#{Handlers::Jobs::HISTORY_JOBS} most recent; #{left_out} earlier job(s) were not read."
       end
 
       # Usage and findings for the shown jobs the user owns that have

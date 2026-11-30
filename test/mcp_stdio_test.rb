@@ -249,6 +249,39 @@ class McpStdioTest < Minitest::Test
     assert_match(/op=mcp_request_failed .*error=NotImplementedError/, err)
   end
 
+  # The tools act as whoever runs them, and this server has no token to
+  # say who the caller is, so it never serves as root or with a borrowed
+  # identity.
+  def test_it_refuses_to_serve_as_root_or_with_a_borrowed_identity
+    [[0, 0], [1000, 0], [0, 1000], [1000, 1001]].each do |uid, euid|
+      Process.stubs(:uid).returns(uid)
+      Process.stubs(:euid).returns(euid)
+      _out, err = capture_io do
+        error = assert_raises(SystemExit) { OodApi::Stdio.refuse_privileged! }
+        refute error.success?, "uid #{uid} euid #{euid} must exit non-zero"
+      end
+      assert_match(/op=capabilities status=error error="/, err)
+    end
+    Process.stubs(:uid).returns(1000)
+    Process.stubs(:euid).returns(1000)
+    Process.stubs(:gid).returns(1000)
+    Process.stubs(:egid).returns(1000)
+    assert_silent { OodApi::Stdio.refuse_privileged! }
+
+    # A borrowed group is refused the same way.
+    Process.stubs(:egid).returns(1001)
+    _out, err = capture_io { assert_raises(SystemExit) { OodApi::Stdio.refuse_privileged! } }
+    assert_match(/group ids differ/, err)
+  end
+
+  # The script checks before it does anything else: before it starts itself
+  # again, loads gems or reads the site's settings.
+  def test_the_script_checks_who_it_runs_as_before_anything_else
+    lines = File.readlines(File.join(ROOT, 'bin', 'mcp-stdio')).reject { |l| l.strip.empty? || l.start_with?('#') }
+    assert_match(/privilege_check/, lines[0])
+    assert_match(/PrivilegeCheck\.refuse!/, lines[1])
+  end
+
   LIST = %({"jsonrpc":"2.0","id":1,"method":"tools/list"}\n)
 
   # Runs bin/mcp-stdio as a separate process.
@@ -328,6 +361,22 @@ class McpStdioTest < Minitest::Test
                         script: File.join(File.basename(ROOT), 'bin', 'mcp-stdio'), chdir: File.dirname(ROOT))
 
     assert reply['result']
+  end
+
+  # A link to the script itself, or to its bin directory, is a helper put
+  # somewhere else; the settings are still this app's.
+  def test_a_link_to_the_script_reads_the_settings_of_the_app_it_points_into
+    Dir.mktmpdir('helper') do |helper|
+      FileUtils.mkdir_p(File.join(helper, 'tools', 'bin'))
+      link = File.join(helper, 'tools', 'bin', 'mcp-stdio')
+      File.symlink(File.join(ROOT, 'bin', 'mcp-stdio'), link)
+      File.symlink(File.join(ROOT, 'bin'), File.join(helper, 'bin'))
+      [link, File.join(helper, 'bin', 'mcp-stdio')].each do |script|
+        _reply, err = run_script({ 'RACK_ENV' => 'development' }, script: script)
+
+        assert_match(%r{settings="/etc/ood/config/apps/#{File.basename(ROOT)}/config.yml}, err, script)
+      end
+    end
   end
 
   # Passenger names an app by the directory it is served from, link or not,

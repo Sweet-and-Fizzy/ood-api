@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'mcp_server'
+require_relative '../lib/privilege_check'
 
 module OodApi
   # The MCP server over a pair of streams, one JSON-RPC message per line, for
@@ -15,6 +16,11 @@ module OodApi
     class LineTooLong < StandardError; end
 
     class << self
+      # See OodApi::PrivilegeCheck, which bin/mcp-stdio runs first.
+      def refuse_privileged!
+        PrivilegeCheck.refuse!
+      end
+
       # Answers requests from input until it closes.
       #
       # @param input [IO] newline-delimited JSON-RPC messages

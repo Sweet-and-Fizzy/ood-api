@@ -45,7 +45,7 @@ module OodApi
       def judge(cluster, job_ids, user:, error_tails: {})
         return {} if job_ids.empty?
 
-        usage = Handlers::Jobs.usage_for(cluster, job_ids, interactive_ids: interactive_ids(cluster.id))
+        usage = Handlers::Jobs.usage_for(cluster, job_ids, interactive_ids: interactive_ids(cluster.id), user: user)
         limits = PartitionLimits.new(cluster)
         usage.each_with_object({}) do |(id, used), judged|
           next unless used.owner.to_s == user.to_s

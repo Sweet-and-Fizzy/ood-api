@@ -40,8 +40,9 @@ module Handlers
     end
 
     # The ids sacct is asked about: plain job ids only, since a pending
-    # array's range such as 123_[1-50] would make it refuse the list.
-    JOB_ID = /\A[\w.+]+\z/
+    # array's range such as 123_[1-50] would make it refuse the list, and
+    # starting with a letter or digit, as Jobs::JOB_ID_FORMAT asks.
+    JOB_ID = /\A[A-Za-z0-9][\w.+]*\z/
     # sacct is given a bounded list at a time, so a long history doesn't
     # build a command line past the system's limit.
     BATCH = 200
@@ -58,30 +59,40 @@ module Handlers
     # refuses the whole request when asked for it, so a call that gives
     # nothing is asked again without it. A failed call gives no rows.
     #
+    # Only `user`'s jobs are kept; with no user, nothing is asked for.
+    #
     # @return [Hash] { jobs: { id => row }, steps: { job id => [step rows] } }
-    def usage_rows(adapter, job_ids)
+    def usage_rows(adapter, job_ids, user:)
       jobs = {}
       steps = {}
+      return { jobs: jobs, steps: steps } if user.to_s.empty?
+
       job_ids.map(&:to_s).grep(JOB_ID).uniq.each_slice(BATCH) do |ids|
-        found = usage_jobs(adapter, ids)
-        sacct_rows(adapter, ids, STEP_FIELDS).each do |row|
-          job, part = row['JobID'].split('.', 2)
-          if part
-            (steps[job] ||= []) << row
-          elsif found[job]
-            found[job]['TotalCPU'] = row['TotalCPU']
-          end
-        end
+        found = usage_jobs(adapter, ids, user)
+        sacct_rows(adapter, ids, STEP_FIELDS).each { |row| merge_step(row, found, steps) }
         jobs.merge!(found)
       end
       { jobs: jobs, steps: steps }
     end
 
+    # A step row goes with its job's steps; the job's own row gives the job
+    # its TotalCPU.
+    def merge_step(row, found, steps)
+      job, part = row['JobID'].split('.', 2)
+      if part
+        (steps[job] ||= []) << row
+      elsif found[job]
+        found[job]['TotalCPU'] = row['TotalCPU']
+      end
+    end
+
     # Requeued jobs can list one id more than once; the last row stands.
-    def usage_jobs(adapter, ids)
+    # Only the user's rows are kept, before the last is chosen, so another
+    # user's row for the same id can't push theirs out.
+    def usage_jobs(adapter, ids, user)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS, jobs_only: true)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS - ['SubmitLine'], jobs_only: true) if rows.empty?
-      rows.to_h { |row| [row['JobID'], row] }
+      rows.select { |row| row['User'] == user.to_s }.to_h { |row| [row['JobID'], row] }
     end
 
     # Rows as Hashes of field name to value. The last field takes any
@@ -118,7 +129,9 @@ module Handlers
       rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
     end
 
-    PARTITION = /\A[\w.-]+\z/
+    # A partition name, starting with a letter, digit or _ so it can't be
+    # read as an option.
+    PARTITION = /\A\w[\w.-]*\z/
 
     # The memory, in MB, of the partition's smallest node: the most a job
     # there can be sure of getting on a node. sinfo marks a partition whose

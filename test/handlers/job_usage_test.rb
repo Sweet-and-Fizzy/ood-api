@@ -13,6 +13,8 @@ class HandlersJobUsageTest < Minitest::Test
   def setup
     @adapter = Object.new
     @cluster = Struct.new(:job_adapter).new(@adapter)
+    # The jobs in these tests are jesse's, and ood-api runs as jesse.
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
   end
 
   # Usage for a demo job, through usage_for with sacct answering from the
@@ -58,6 +60,10 @@ class HandlersJobUsageTest < Minitest::Test
   def job_line(id, state: 'COMPLETED', name: 'run', submit_line: 'sbatch run.sh', work_dir: '/home/jesse')
     line(id, state, '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1,cpu=1,mem=1G,node=1',
          'billing=1,cpu=1,mem=1G,node=1', 'cpu', 'jesse', name, '', work_dir, submit_line)
+  end
+
+  def alice_line(id, **fields)
+    job_line(id, **fields).sub("#{SEP}jesse#{SEP}", "#{SEP}alice#{SEP}")
   end
 
   def test_demo_oom_job_keeps_its_step_state_and_peak
@@ -202,7 +208,7 @@ class HandlersJobUsageTest < Minitest::Test
   def test_failing_sacct_gives_no_usage_and_no_error
     Handlers::SlurmCommand.stubs(:run).returns(nil)
     assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['1', '2']))
-    assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['1']))
+    assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['1'], user: 'jesse'))
   end
 
   def test_pending_and_running_rows_are_skipped
@@ -271,7 +277,7 @@ class HandlersJobUsageTest < Minitest::Test
       sizes << args[1].split(',').size if args.include?('-X')
       true
     end.returns(nil)
-    Handlers::SlurmCommand.usage_rows(@adapter, ids)
+    Handlers::SlurmCommand.usage_rows(@adapter, ids, user: 'jesse')
     # Each batch is asked with SubmitLine, then again without it when that gave nothing.
     assert_equal [200, 200, 200, 200, 50, 50], sizes
   end
@@ -279,6 +285,34 @@ class HandlersJobUsageTest < Minitest::Test
   def test_duplicate_job_rows_from_a_requeue_keep_the_last
     stub_sacct(jobs: job_line('8', state: 'NODE_FAIL') + job_line('8', state: 'COMPLETED'), steps: '')
     assert_equal 'COMPLETED', Handlers::Jobs.usage_for(@cluster, ['8']).fetch('8').state
+  end
+
+  # A job id sacct gives for another user (an id reused after the counter
+  # wrapped, or a site that shows everyone's accounting) is left out before
+  # its script would be read, and doesn't push out the user's own row.
+  def test_another_users_rows_are_left_out_before_any_script_is_read
+    jobs = alice_line('6', submit_line: 'sbatch /home/alice/run.sh') + job_line('8', state: 'COMPLETED') +
+           alice_line('8', state: 'FAILED', submit_line: 'sbatch /home/alice/x.sh')
+    stub_sacct(jobs: jobs, steps: '')
+    Handlers::Files.stubs(:read).returns("#!/bin/bash\n")
+    Handlers::Files.expects(:read).with { |path:, **| path.start_with?('/home/alice') }.never
+
+    usage = Handlers::Jobs.usage_for(@cluster, ['6', '8'], user: 'jesse')
+
+    assert_equal ['8'], usage.keys
+    assert_equal 'COMPLETED', usage['8'].state
+  end
+
+  # With no user to keep rows for, every row would be kept, so none are
+  # asked for.
+  def test_no_usage_is_looked_up_without_a_user
+    Handlers::SlurmCommand.expects(:run).never
+    Handlers::Files.expects(:read).never
+
+    [nil, ''].each do |user|
+      assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['6'], user: user))
+      assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['6'], user: user))
+    end
   end
 
   def test_multi_node_memory_is_one_tasks_peak

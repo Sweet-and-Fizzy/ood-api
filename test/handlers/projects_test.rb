@@ -283,6 +283,23 @@ class HandlersProjectsTest < Minitest::Test
     assert_equal Time.at(1_000).iso8601, jobs.last.submitted_at
   end
 
+  # A job log is a file in the project, which a teammate or anything that
+  # writes files can change, so an id in it is checked before the scheduler
+  # is asked about it.
+  def test_a_logged_id_that_is_not_a_job_id_is_not_asked_about
+    dir = project('abc12345', 'Cell growth')
+    File.write(File.join(dir, '.ondemand', 'job_log.yml'),
+               [{ 'id' => '1;touch x', 'cluster' => 'hpc', 'status' => 'queued' }].to_yaml)
+    lookup('abc12345' => dir)
+    adapter = mock('adapter')
+    adapter.stubs(:info_where_owner).returns([])
+    adapter.expects(:info).never
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    job = Projects.get('abc12345', clusters: [@cluster], user: 'jesse').jobs.first
+    assert_equal 'unknown', job.status
+  end
+
   def test_jobs_on_a_cluster_that_cannot_be_asked_are_unknown_now
     dir = project('abc12345', 'Cell growth')
     File.write(File.join(dir, '.ondemand', 'job_log.yml'),
@@ -391,6 +408,37 @@ class HandlersProjectsTest < Minitest::Test
     assert_equal ['abc12345', 'other'], found.map(&:id)
     assert_match(/could not be understood/, found.first.problem)
     refute_includes found.first.directory, "\0"
+  end
+
+  # Deep nesting exhausts the parser's stack, which Psych doesn't turn
+  # into one of its own errors; one such manifest must not fail the list.
+  def test_a_deeply_nested_manifest_is_unavailable_and_the_rest_still_list
+    dir = project('abc12345', 'Cell growth')
+    File.write(File.join(dir, '.ondemand', 'manifest.yml'), "#{'[' * 10_000}#{']' * 10_000}")
+    lookup('abc12345' => dir, 'def67890' => project('def67890', 'Fine'))
+
+    found = Projects.list[:projects].to_h { |p| [p.id, p] }
+    assert_match(/could not be understood/, found['abc12345'].problem)
+    assert_equal 'Fine', found['def67890'].name
+  end
+
+  # The job log is never trimmed, and only its newest entries are shown,
+  # so a long one is read from its end, up to 2 MiB.
+  def test_a_long_job_log_is_read_from_its_end
+    assert_equal 2 * 1024 * 1024, Projects::JOB_LOG_LIMIT
+    dir = project('abc12345', 'Cell growth')
+    log = Array.new(4000) do |i|
+      { 'id' => (100_000 + i).to_s, 'cluster' => 'gone', 'status' => 'completed', 'native' => { 'note' => 'x' * 900 } }
+    end
+    File.write(File.join(dir, '.ondemand', 'job_log.yml'), log.to_yaml)
+    assert_operator File.size(File.join(dir, '.ondemand', 'job_log.yml')), :>, Projects::JOB_LOG_LIMIT
+    lookup('abc12345' => dir)
+
+    details = Projects.get('abc12345', clusters: [], user: 'jesse')
+
+    assert_nil details.jobs_problem
+    assert_equal ['103999', '103950'], [details.jobs.first.id, details.jobs.last.id]
+    assert_operator details.more_jobs, :positive?
   end
 
   def test_one_bad_launcher_is_that_launchers_problem_only

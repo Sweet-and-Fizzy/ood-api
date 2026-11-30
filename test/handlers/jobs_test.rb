@@ -48,6 +48,29 @@ class HandlersJobsTest < Minitest::Test
     end
   end
 
+  # Slurm fills %x with the job's name, %u with a user name and %N with a
+  # node name, so a path holding them names a file the check never saw.
+  def test_job_path_patterns_that_expand_to_other_text_are_refused
+    with_fake_home do |home|
+      ['proj/%x.out', '%u/out.log', 'out-%N.log', 'out-%5x.log', 'a%%%x.out', 'trailing%', 'out-%d.log'].each do |p|
+        error = assert_raises(Handlers::ValidationError, "#{p.inspect} must be refused") do
+          Handlers::Jobs.job_path!(File.join(home, p))
+        end
+        assert_match(/%j/, error.message)
+      end
+      assert_raises(Handlers::ValidationError) { Handlers::Jobs.job_path!('~/proj/%x.out') }
+    end
+  end
+
+  def test_job_path_patterns_for_the_job_itself_pass
+    with_fake_home do |home|
+      ['slurm-%j.out', '%A_%a.out', '%J.log', 'step-%s-%t.out', 'n%n.out', 'b%b.out', 'lsf-%J-%I.out',
+       'pct-100%%.out', '%10j.out', '%%x.out'].each do |p|
+        Handlers::Jobs.job_path!(File.join(home, p))
+      end
+    end
+  end
+
   # A non-ASCII username or filename is legitimate and inert in the sink — the
   # danger is the ASCII shell metacharacters, which stay excluded. Rejecting
   # accented or CJK paths would wall off international users for no gain.
@@ -282,6 +305,7 @@ class HandlersJobsTest < Minitest::Test
   include TestHelpers
 
   def setup
+    OodApi::ProcessUser.stubs(:name).returns('drew')
     @adapter = mock('adapter')
     @cluster = mock_cluster(id: 'cluster1')
     @cluster.stubs(:job_adapter).returns(@adapter)
@@ -388,6 +412,25 @@ class HandlersJobsTest < Minitest::Test
     assert_equal '1.2G', jobs[0].native[:max_rss]
   end
 
+  # sacct's answer is read whole by ood_core, so the window is what bounds
+  # it; the list handed on stops at the most recent HISTORY_JOBS.
+  def test_history_looks_back_at_most_90_days
+    assert_equal 90, Handlers::Jobs.history_days('90')
+    error = assert_raises(Handlers::ValidationError) { Handlers::Jobs.history_days('91') }
+    assert_equal 'days must be between 1 and 90', error.message
+  end
+
+  def test_history_keeps_the_most_recent_jobs_and_says_how_many_were_left_out
+    rows = Array.new(Handlers::Jobs::HISTORY_JOBS + 3) { |i| mock_job_info(id: (1000 + i).to_s, job_owner: 'drew') }
+    @adapter.stubs(:info_historic).returns(rows)
+
+    jobs, _cluster, left_out = Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew')
+
+    assert_equal 5000, jobs.size
+    assert_equal '1003', jobs.first.id
+    assert_equal 3, left_out
+  end
+
   def test_historic_raises_not_found_for_bad_cluster
     assert_raises(Handlers::NotFoundError) do
       Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'bad', user: 'drew')
@@ -409,6 +452,80 @@ class HandlersJobsTest < Minitest::Test
     assert_raises(Handlers::AdapterError) do
       Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew')
     end
+  end
+
+  # job ids
+  #
+  # On a cluster whose config sets submit_host, ood_core runs scheduler
+  # commands over ssh without quoting them, so the login shell on the far
+  # side reads every argument. A job id is held to the shapes schedulers
+  # give out before it goes anywhere near one.
+
+  REAL_JOB_IDS = [
+    '4300052', '4300052_7', '4300052_[1-50]', '4300052_[1,3,5-9%2]', '4300052+1', '4300052.batch',
+    '4300052.0', '4300052_7.extern', '123.pbs01', '123[4].pbs01.example.edu', '123[4]', '123.4', 'abc123',
+    '123_[1,3-5%2]'
+  ].freeze
+
+  NOT_JOB_IDS = [
+    '', '-1', '--help', '.123', '_1', '1;id', '1 2', '1$(id)', '1`id`', "1\nid", '1|id', '1&id', "1'",
+    '1"', '1/2', '1>x', '1<x', '1\\x', '1~', '1*', '1?', '1{a}', "1\t2", "#{'1' * 128}2",
+    '1,2', 'own,victim', '123_[1,2],5', '1]', '1[2', '1[[2]]'
+  ].freeze
+
+  def test_job_ids_of_every_real_shape_are_accepted
+    REAL_JOB_IDS.each { |id| Handlers::Jobs.validate_job_id!(id) }
+    Handlers::Jobs.validate_job_id!('1' * 128)
+  end
+
+  def test_anything_else_is_refused_as_a_job_id
+    NOT_JOB_IDS.each do |id|
+      error = assert_raises(Handlers::ValidationError, "#{id.inspect} must be refused") do
+        Handlers::Jobs.validate_job_id!(id)
+      end
+      assert_match(/job id/, error.message)
+    end
+  end
+
+  # A comma outside an array's brackets makes one argument a list of jobs
+  # to a scheduler command.
+  def test_a_list_of_job_ids_is_not_taken_for_one
+    ['info', 'delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+    [:get, :cancel, :hold, :release].each do |action|
+      assert_raises(Handlers::ValidationError, action.to_s) do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '1,2')
+      end
+    end
+  end
+
+  def test_no_scheduler_call_is_made_for_a_malformed_job_id
+    ['info', 'info_historic', 'delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+    [:get, :cancel, :hold, :release].each do |action|
+      assert_raises(Handlers::ValidationError, "#{action} must refuse the id") do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '1;touch x')
+      end
+    end
+    assert_raises(Handlers::ValidationError) do
+      Handlers::Jobs.assert_job_exists!(clusters: @clusters, cluster_id: 'cluster1', job_id: '1 2')
+    end
+    assert_raises(Handlers::ValidationError) { Handlers::Jobs.from_history(@cluster, '$(id)') }
+  end
+
+  # The id put to scontrol is the one the adapter echoed back, so it is held
+  # to the same rule rather than trusted.
+  def test_the_controller_is_not_asked_about_an_id_that_is_not_one
+    job = OodCore::Job::Info.new(id: '1;id', job_owner: 'jesse', status: OodCore::Job::Status.new(state: :running))
+    @adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'scontrol was called' })
+
+    assert_same job, Handlers::Jobs.with_controller_details(@adapter, job)
+  end
+
+  # The id a scheduler hands back on submit is looked up again; one that
+  # isn't an id is reported as given without a second scheduler call.
+  def test_a_submitted_id_that_is_not_one_is_not_looked_up
+    @adapter.expects(:info).never
+    info = Handlers::Jobs.info_after_submit(@cluster, '1;id')
+    assert_equal ['1;id', 'undetermined'], [info.id, info.status.to_s]
   end
 
   # get
@@ -630,6 +747,37 @@ class HandlersJobsTest < Minitest::Test
     Handlers::Jobs.with_accounting(adapter, jobs)
 
     assert_equal '4300003,4300201_3', asked
+  end
+
+  # Ids from a scheduler's own listing go to sacct too, and are held to a
+  # plain id that starts with a letter or digit.
+  def test_accounting_is_asked_only_about_plain_ids
+    asked = nil
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new do |*args|
+      asked = args[args.index('-j') + 1]
+      ''
+    end)
+    jobs = ['4300003', '_1', '.2', '+3', '4300004.batch'].map do |id|
+      OodCore::Job::Info.new(id: id, status: OodCore::Job::Status.new(state: :completed))
+    end
+
+    Handlers::Jobs.with_accounting(adapter, jobs)
+
+    assert_equal '4300003,4300004.batch', asked
+  end
+
+  # A partition name from accounting goes to sinfo -p, and one starting
+  # with - would be read as an option.
+  def test_sinfo_is_asked_only_about_a_plain_partition_name
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new { flunk 'sinfo was called' })
+
+    ['-a', '--all', 'cpu;id', 'a b', ''].each do |partition|
+      assert_nil Handlers::SlurmCommand.node_memory_mb(adapter, partition), partition
+    end
+    adapter.instance_variable_set(:@slurm, FakeSlurm.new("3800\n"))
+    assert_equal 3800, Handlers::SlurmCommand.node_memory_mb(adapter, 'gpu-a100.short')
   end
 
   def test_a_running_job_is_not_looked_up_in_accounting
@@ -854,6 +1002,61 @@ class HandlersJobsTest < Minitest::Test
     )
   end
 
+  # The submit fields go on the scheduler's command line, which a submit
+  # host's shell reads, so each is held to a safe set of characters.
+  def test_submit_fields_outside_their_characters_are_refused_by_name
+    @adapter.expects(:submit).never
+    refused = {
+      job_name:      ['fit;id', 'fit curves', '-J', 'a/b', '$(id)', 'x' * 129, 'a`b`', "a\nb", 'a|b', '=x'],
+      queue_name:    ['batch;id', 'a=b', '-p', 'a b', 'q' * 129, 'a/b', 'a,', ',a', 'a,,b', 'gpu,-p'],
+      accounting_id: ['acct&id', 'a=b', '--account', 'a b', 'a' * 129, 'a/b'],
+      afterok:       [['100', '1;id'], ['-1'], '1 2'],
+      after:         [['$(id)']],
+      afternotok:    [['1|x']],
+      afterany:      [[{ 'id' => '1' }]]
+    }
+    refused.each do |field, values|
+      values.each do |value|
+        error = assert_raises(Handlers::ValidationError, "#{field} #{value.inspect} must be refused") do
+          Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                                **{ field => value })
+        end
+        assert_includes error.message, "options.#{field}", error.message
+      end
+    end
+  end
+
+  def test_submit_fields_of_ordinary_shapes_reach_the_scheduler
+    seen = nil
+    @adapter.expects(:submit).with do |script, **kwargs|
+      seen = [script.job_name, script.queue_name, script.accounting_id, kwargs[:afterok]]
+    end.returns('100')
+    @adapter.stubs(:info).returns(mock_job_info(id: '100'))
+
+    Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                          job_name: 'fit-curves_v2.1+run=3@lab:a', queue_name: 'gpu-a100.short,cpu',
+                          accounting_id: 'PZS0001@site:x', afterok: ['4300052', '4300053_[1-5]'])
+
+    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short,cpu', 'PZS0001@site:x', ['4300052', '4300053_[1-5]']],
+                 seen
+  end
+
+  # With native passthrough on, every element reaches the same command line.
+  def test_native_elements_are_held_to_the_same_characters
+    ENV['OOD_API_ALLOW_NATIVE'] = 'true'
+    ['--comment=a;id', '--comment=$(id)', '--wrap=a b', '--constraint=a&b', '--x=`id`', "--x=a\nb",
+     '--x=a|b', '--x=a>b', "--x='a'", '--x=a*'].each do |arg|
+      assert_raises(Handlers::ValidationError, "#{arg.inspect} must be refused") do
+        Handlers::Jobs.reject_native!(['--nodes', 2, arg])
+      end
+    end
+    Handlers::Jobs.reject_native!(['--nodes', 2, '--gres=gpu:a100:2', '--time=1-00:00:00', '--exclude=n[1-3],n9',
+                                   '--array=1-10%2', '--mail-user=me@example.edu', '--export=ALL,FOO=bar',
+                                   '--begin=now+1hour', '-N2', '--exclusive'])
+  ensure
+    ENV.delete('OOD_API_ALLOW_NATIVE')
+  end
+
   # `false` is not a job id; the adapter would hand it to the scheduler.
   def test_submit_drops_dependencies_given_as_false
     @adapter.expects(:submit).with { |_script, **kwargs| kwargs.empty? }.returns('300')
@@ -866,7 +1069,9 @@ class HandlersJobsTest < Minitest::Test
   # Slurm records the directory sbatch ran in as SLURM_SUBMIT_DIR, and scripts
   # commonly start with `cd $SLURM_SUBMIT_DIR`.
   def test_submit_runs_the_scheduler_from_the_jobs_working_directory
-    Dir.mktmpdir('ood-submit-dir') do |dir|
+    with_fake_home do |home|
+      dir = File.join(home, 'ood-submit-dir')
+      FileUtils.mkdir_p(dir)
       seen = nil
       @adapter.expects(:submit).with { seen = Dir.pwd }.returns('301')
       @adapter.stubs(:info).returns(mock_job_info(id: '301'))
@@ -882,20 +1087,25 @@ class HandlersJobsTest < Minitest::Test
   # The working directory is a path on the cluster, which this host may
   # not have; the scheduler is still given it.
   def test_a_workdir_this_host_does_not_have_is_submitted_from_where_the_app_runs
-    before = Dir.pwd
-    missing = File.join(Dir.tmpdir, "ood-no-such-dir-#{SecureRandom.hex(4)}")
-    seen = nil
-    @adapter.expects(:submit).with { |script| seen = [Dir.pwd, script.workdir.to_s] }.returns('302')
-    @adapter.stubs(:info).returns(mock_job_info(id: '302'))
+    with_fake_home do |home|
+      before = Dir.pwd
+      missing = File.join(home, "ood-no-such-dir-#{SecureRandom.hex(4)}")
+      seen = nil
+      @adapter.expects(:submit).with { |script| seen = [Dir.pwd, script.workdir.to_s] }.returns('302')
+      @adapter.stubs(:info).returns(mock_job_info(id: '302'))
 
-    Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', workdir: missing)
+      Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                            workdir: missing)
 
-    assert_equal [before, missing], seen
+      assert_equal [before, missing], seen
+    end
   end
 
   # An error from the scheduler is the scheduler's, not a missing directory.
   def test_a_scheduler_error_inside_the_working_directory_is_reported_as_one
-    Dir.mktmpdir('ood-submit-dir') do |dir|
+    with_fake_home do |home|
+      dir = File.join(home, 'ood-submit-dir')
+      FileUtils.mkdir_p(dir)
       @adapter.expects(:submit).raises(Errno::ENOENT, 'sbatch')
 
       err = assert_raises(StandardError) do
@@ -910,6 +1120,79 @@ class HandlersJobsTest < Minitest::Test
     @adapter.stubs(:info).returns(mock_job_info(id: '300'))
 
     Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', workdir: '')
+  end
+
+  # A job with no working directory runs in the user's home, not in /tmp,
+  # where anyone can put a file of the same name first.
+  def test_a_job_with_no_workdir_runs_in_home
+    with_fake_home do |home|
+      seen = nil
+      @adapter.expects(:submit).with { |script| seen = [script.workdir.to_s, script.output_path.to_s] }.returns('300')
+      @adapter.stubs(:info).returns(mock_job_info(id: '300'))
+
+      Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash')
+
+      assert_equal [home, File.join(home, 'slurm-%j.out')], seen
+    end
+  end
+
+  # A job runs on a compute node, whose /tmp is not this host's, so a
+  # working directory or output file there would be judged on the wrong
+  # machine.
+  def test_job_paths_in_a_temp_directory_are_refused
+    tmp = File.realpath(Dir.mktmpdir('job-tmp', '/tmp'))
+    @adapter.expects(:submit).never
+    [{ workdir: tmp }, { workdir: File.join(tmp, 'missing') },
+     { output_path: File.join(tmp, 'o.txt') }, { error_path: File.join(tmp, 'e.txt') }].each do |opts|
+      error = assert_raises(Handlers::ForbiddenError, opts.inspect) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', **opts)
+      end
+      assert_match(/compute node/, error.message)
+    end
+  ensure
+    FileUtils.rm_rf(tmp) if tmp
+  end
+
+  def test_a_job_is_not_submitted_when_home_is_not_a_directory
+    @adapter.expects(:submit).never
+    Dir.stub(:home, '') do
+      assert_raises(Handlers::ConfigurationError) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash')
+      end
+    end
+  end
+
+  # A site that allows native arguments gets the same rule for the paths in
+  # them.
+  def test_native_paths_in_a_temp_directory_are_refused
+    tmp = File.realpath(Dir.mktmpdir('job-tmp', '/tmp'))
+    with_fake_home do |home|
+      [['-o', File.join(tmp, 'o.txt')], ["--error=#{tmp}/e.txt"], ['-D', tmp], ["--chdir=#{tmp}"],
+       ["-o#{tmp}/o.txt"]].each do |native|
+        error = assert_raises(Handlers::ForbiddenError, native.inspect) { Handlers::Jobs.validate_native_paths!(native) }
+        assert_match(/compute node/, error.message)
+      end
+      Handlers::Jobs.validate_native_paths!(['-o', File.join(home, 'o.txt'), '--nodes=2'])
+    end
+  ensure
+    FileUtils.rm_rf(tmp) if tmp
+  end
+
+  # Anyone can replace what is in a directory that is writable by everyone
+  # without the sticky bit, so a job isn't run from one.
+  def test_a_workdir_anyone_can_change_is_refused
+    with_fake_home do |home|
+      shared = File.join(home, 'shared')
+      FileUtils.mkdir_p(shared)
+      File.chmod(0o777, shared)
+      @adapter.expects(:submit).never
+
+      error = assert_raises(Handlers::ForbiddenError) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                              workdir: shared)
+      end
+      assert_match(/writable by everyone/, error.message)
+    end
   end
 
   def test_a_workdir_that_is_not_utf8_is_refused_not_crashed_on
@@ -958,6 +1241,30 @@ class HandlersJobsTest < Minitest::Test
     @adapter.expects(:release).never
     assert_raises(Handlers::NotFoundError) do
       Handlers::Jobs.release(clusters: @clusters, cluster_id: 'cluster1', job_id: '99999')
+    end
+  end
+
+  # The scheduler may let a user act on another's job (an operator or
+  # coordinator account), but this app acts only for the signed-in user.
+  def test_cancel_hold_and_release_refuse_another_users_job
+    @adapter.stubs(:info).with('789').returns(mock_job_info(id: '789', job_owner: 'alice', status: :queued))
+    ['delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+
+    [:cancel, :hold, :release].each do |action|
+      error = assert_raises(Handlers::ForbiddenError, "#{action} must refuse") do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '789')
+      end
+      assert_match(/belongs to alice/, error.message)
+    end
+  end
+
+  def test_no_job_is_acted_on_when_this_app_cannot_tell_who_it_runs_as
+    OodApi::ProcessUser.stubs(:name).returns(nil)
+    stub_existing_job
+    @adapter.expects(:delete).never
+
+    assert_raises(Handlers::Error) do
+      Handlers::Jobs.cancel(clusters: @clusters, cluster_id: 'cluster1', job_id: '789')
     end
   end
 
@@ -1064,7 +1371,7 @@ class HandlersJobsTest < Minitest::Test
   def test_usage_for_works_with_only_jobs_loaded
     script = <<~RUBY
       require File.expand_path('app/handlers/jobs', ARGV[0])
-      Handlers::SlurmCommand.define_singleton_method(:usage_rows) do |_adapter, _ids|
+      Handlers::SlurmCommand.define_singleton_method(:usage_rows) do |_adapter, _ids, **|
         { jobs:  { '1' => { 'JobID' => '1', 'State' => 'COMPLETED', 'User' => 'u',
                             'SubmitLine' => 'sbatch run.sh', 'WorkDir' => '/tmp/job' } },
           steps: {} }

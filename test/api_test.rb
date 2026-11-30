@@ -9,10 +9,16 @@ class ApiTest < Minitest::Test
     setup_token_storage
     @mock_clusters = [mock_cluster(id: 'cluster1'), mock_cluster(id: 'cluster2', title: 'Cluster Two')]
     OodApi::App.stubs(:clusters).returns(@mock_clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
+    # A directory of the user's own: files aren't written straight into a
+    # shared one such as /tmp.
+    @scratch = Dir.mktmpdir('ood-api-test')
   end
 
   def teardown
     teardown_token_storage
+    FileUtils.rm_rf(@scratch)
   end
 
   # Health endpoint
@@ -302,6 +308,21 @@ class ApiTest < Minitest::Test
     assert_equal 400, last_response.status
   end
 
+  def test_job_history_says_when_the_list_was_cut
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    rows = Array.new(5001) { |i| mock_job_info(id: (1000 + i).to_s, job_owner: 'drew') }
+    mock_adapter.stubs(:info_historic).returns(rows)
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+
+    get '/api/v1/jobs/historic', { cluster: 'cluster1', days: '91' }, auth_header(token)
+    assert_equal 400, last_response.status
+
+    get '/api/v1/jobs/historic', { cluster: 'cluster1' }, auth_header(token)
+    assert_equal 5000, json_response['data'].size
+    assert_equal 1, json_response['left_out']
+  end
+
   # `native` arrives as whatever JSON the caller sent. The audit field called
   # join on it unguarded, so a String or Hash raised and a client error
   # surfaced as a 500 — while Handlers::Jobs.validate_native_paths! tolerates
@@ -413,6 +434,41 @@ class ApiTest < Minitest::Test
     assert last_response.ok?
     assert_equal '12345', json_response['data']['job_id']
     assert_equal 'my-job', json_response['data']['job_name']
+  end
+
+  # A job id reaches scheduler commands that a submit host's shell reads,
+  # so one that is not an id is a bad request and no command is run.
+  def test_a_job_id_that_is_not_one_is_a_bad_request_on_every_job_route
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    ['info', 'delete', 'hold', 'release'].each { |m| mock_adapter.expects(m).never }
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+    id = '1%3Btouch%20x'
+
+    get "/api/v1/jobs/#{id}", { cluster: 'cluster1' }, auth_header(token)
+    assert_equal 400, last_response.status
+    delete "/api/v1/jobs/#{id}", { cluster: 'cluster1' }, auth_header(token)
+    assert_equal 400, last_response.status
+    ['hold', 'release'].each do |action|
+      post "/api/v1/jobs/#{id}/#{action}?cluster=cluster1", '',
+           auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+      assert_equal 400, last_response.status, action
+    end
+  end
+
+  def test_get_job_does_not_read_another_users_script
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    mock_adapter.stubs(:info).with('12345').returns(
+      mock_job_info(id: '12345', job_owner: 'alice', native: { work_dir: '/home/alice', command: '/home/alice/r.sh' })
+    )
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+    Handlers::Files.expects(:read).never
+
+    get '/api/v1/jobs/12345', { cluster: 'cluster1' }, auth_header(token)
+
+    assert last_response.ok?
+    assert_equal '/home/alice/r.sh', json_response['data']['details']['script']
   end
 
   def test_get_job_returns_404_for_unknown_job
@@ -589,6 +645,18 @@ options: { job_name: 'api-job' } }.to_json,
     assert_equal 'cancelled', json_response['data']['status']
   end
 
+  def test_delete_job_returns_403_for_another_users_job
+    token = create_test_token
+    mock_adapter = mock('adapter')
+    mock_adapter.stubs(:info).with('12345').returns(mock_job_info(id: '12345', job_owner: 'alice'))
+    mock_adapter.expects(:delete).never
+    @mock_clusters.first.stubs(:job_adapter).returns(mock_adapter)
+
+    delete '/api/v1/jobs/12345', { cluster: 'cluster1' }, auth_header(token)
+
+    assert_equal 403, last_response.status
+  end
+
   def test_delete_job_returns_400_for_missing_cluster
     token = create_test_token
 
@@ -679,7 +747,7 @@ options: { job_name: 'api-job' } }.to_json,
   # our absent CORS headers then fail.
   def test_state_changing_requests_reject_form_content_types
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_probe_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_probe_#{SecureRandom.hex(4)}.txt")
     FileUtils.rm_f(path)
 
     ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data'].each do |ct|
@@ -694,7 +762,7 @@ options: { job_name: 'api-job' } }.to_json,
 
   def test_state_changing_requests_accept_json
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_ok_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_ok_#{SecureRandom.hex(4)}.txt")
 
     put "/api/v1/files?path=#{CGI.escape(path)}", 'hello', { 'CONTENT_TYPE' => 'application/json' }
     assert_equal 200, last_response.status
@@ -706,7 +774,7 @@ options: { job_name: 'api-job' } }.to_json,
   # default one, so the guard keys on body length rather than media type.
   def test_bodyless_state_changing_requests_are_allowed
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "csrf_del_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_del_#{SecureRandom.hex(4)}.txt")
     File.write(path, 'x')
 
     delete "/api/v1/files?path=#{CGI.escape(path)}", {}, {}
@@ -721,7 +789,7 @@ options: { job_name: 'api-job' } }.to_json,
   # value through. Requiring JSON costs a token-bearing client nothing.
   def test_app_token_does_not_exempt_the_content_type_requirement
     token = create_test_token
-    path = File.join(Dir.tmpdir, "csrf_tok_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "csrf_tok_#{SecureRandom.hex(4)}.txt")
 
     put "/api/v1/files?path=#{CGI.escape(path)}", 'hello',
         auth_header(token).merge('CONTENT_TYPE' => 'text/plain')
@@ -820,7 +888,7 @@ options: { job_name: 'api-job' } }.to_json,
     json = { 'CONTENT_TYPE' => 'application/json' }
 
     ['false', '0', 'no', 'off'].each do |value|
-      path = File.join(Dir.tmpdir, "touch_#{SecureRandom.hex(4)}.txt")
+      path = File.join(@scratch, "touch_#{SecureRandom.hex(4)}.txt")
       post "/api/v1/files?path=#{CGI.escape(path)}&touch=#{value}", '', json
       assert_equal 400, last_response.status, "touch=#{value} must not create a file"
       refute File.exist?(path), "touch=#{value} created #{path}"
@@ -829,7 +897,7 @@ options: { job_name: 'api-job' } }.to_json,
     end
 
     ['true', '1', 'yes', 'on', 'TRUE'].each do |value|
-      path = File.join(Dir.tmpdir, "touch_#{SecureRandom.hex(4)}.txt")
+      path = File.join(@scratch, "touch_#{SecureRandom.hex(4)}.txt")
       post "/api/v1/files?path=#{CGI.escape(path)}&touch=#{value}", '', json
       assert_equal 201, last_response.status, "touch=#{value} must create a file"
       assert File.exist?(path), "touch=#{value} did not create #{path}"
@@ -844,7 +912,7 @@ options: { job_name: 'api-job' } }.to_json,
   # The exemption is now scoped to the DELETE method, which no form can issue.
   def test_empty_form_body_cannot_drive_state_changing_posts
     ENV.delete('OOD_API_APP_TOKENS')
-    path = File.join(Dir.tmpdir, "empty_form_#{SecureRandom.hex(4)}.txt")
+    path = File.join(@scratch, "empty_form_#{SecureRandom.hex(4)}.txt")
 
     post "/api/v1/files?path=#{CGI.escape(path)}&touch=1", '',
          { 'CONTENT_TYPE' => 'application/x-www-form-urlencoded' }

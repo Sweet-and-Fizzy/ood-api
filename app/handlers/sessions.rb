@@ -72,8 +72,22 @@ module Handlers
       []
     end
 
+    # The most a session record is read to; the Dashboard's are well under 4 KiB.
+    RECORD_LIMIT = 64 * 1024
+
+    # One record, opened without following a link and without waiting on a
+    # pipe, and read only when the open file is a regular one no larger
+    # than RECORD_LIMIT. Anything else is skipped.
     def record(path)
-      data = JSON.parse(path.read(encoding: 'UTF-8'))
+      text = File.open(path, File::RDONLY | File::NONBLOCK | File::NOFOLLOW, binmode: true) do |file|
+        stat = file.stat
+        next nil unless stat.file? && stat.size <= RECORD_LIMIT
+
+        file.read(RECORD_LIMIT + 1)
+      end
+      return nil if text.nil? || text.bytesize > RECORD_LIMIT
+
+      data = JSON.parse(text.force_encoding(Encoding::UTF_8))
       data.is_a?(Hash) ? data : nil
     rescue JSON::ParserError, SystemCallError, EncodingError
       nil

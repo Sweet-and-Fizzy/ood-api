@@ -9,6 +9,7 @@ require_relative 'clusters'
 require_relative 'errors'
 require_relative 'files'
 require_relative 'job_details'
+require_relative 'jobs'
 require_relative 'sessions'
 require_relative '../../lib/site_config'
 
@@ -29,8 +30,9 @@ module Handlers
     MANIFEST_LIMIT = 64 * 1024
     FORM_LIMIT = 256 * 1024
     # The job log is never trimmed, and each entry holds what the scheduler
-    # said about the job.
-    JOB_LOG_LIMIT = 16 * 1024 * 1024
+    # said about the job. Only the newest entries are shown, so a longer log
+    # is read from its end.
+    JOB_LOG_LIMIT = 2 * 1024 * 1024
     MAX_PROJECTS = 200
     MAX_LAUNCHERS = 50
     MAX_FIELDS = 100
@@ -260,7 +262,7 @@ module Handlers
       file = dir.join('.ondemand', 'job_log.yml')
       return [] if missing?(file)
 
-      data = load_yaml(inside(dir, file), JOB_LOG_LIMIT)
+      data = load_yaml(inside(dir, file), JOB_LOG_LIMIT, tail: true)
       return [] if data.nil?
       raise Unavailable, 'its job log does not hold a list of jobs' unless data.is_a?(Array)
 
@@ -324,7 +326,7 @@ module Handlers
     end
 
     def job_status(cluster, job_id)
-      return 'unknown' unless cluster
+      return 'unknown' unless cluster && Jobs.job_id?(job_id)
 
       info = cluster.job_adapter.info(job_id)
       status = info.status.to_s
@@ -350,19 +352,37 @@ module Handlers
     # above it swapped for a link in the moment between the check and the
     # read can still be followed, which exposes at most a name or title
     # from a file the user can read anyway.
-    def load_yaml(file, limit)
+    #
+    # With `tail`, a file larger than `limit` is read from its last `limit`
+    # bytes, starting at the first list entry that begins there.
+    def load_yaml(file, limit, tail: false)
       text = File.open(file, File::RDONLY | File::NONBLOCK | File::NOFOLLOW, binmode: true) do |io|
         raise Unavailable, "#{file.basename} is not a regular file" unless io.stat.file?
 
-        io.read(limit + 1) || +''
+        tail && io.stat.size > limit ? list_tail(io, limit) : io.read(limit + 1) || +''
       end
       raise Unavailable, "#{file.basename} is larger than #{limit / 1024} KiB" if text.bytesize > limit
 
       YAML.safe_load(text.force_encoding(Encoding::UTF_8), permitted_classes: [Time], aliases: false)
-    rescue Psych::Exception, EncodingError, ArgumentError
-      raise Unavailable, "#{file.basename} could not be understood"
+    rescue Unavailable
+      raise
     rescue SystemCallError => e
       raise Unavailable, "#{file.basename} could not be read (#{e.class.name.split('::').last})"
+    # Deep nesting exhausts the parser's stack, and Psych raises that as
+    # SystemStackError rather than an error of its own; that, and anything
+    # else parsing raises, makes this one file unavailable.
+    rescue SystemStackError, StandardError
+      raise Unavailable, "#{file.basename} could not be understood"
+    end
+
+    # The entries of a YAML list that begin in the last `limit` bytes.
+    def list_tail(handle, limit)
+      handle.seek(handle.stat.size - limit)
+      text = handle.read(limit).to_s
+      start = text.index("\n- ")
+      raise Unavailable, 'its job log has no entry that starts in its last part' unless start
+
+      text[(start + 1)..]
     end
 
     def problem_text(error)

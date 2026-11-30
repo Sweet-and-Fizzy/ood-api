@@ -181,6 +181,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1000", gives the account's name instead, in the MCP tools and in the
   `native_state` of `GET /api/v1/jobs/:id`'s details.
 
+- Job ids must look like the ids schedulers give out: they start with a
+  letter or digit and hold only letters, digits and `_.[]%+-`, with commas
+  only inside an array's brackets, up to 128 characters, which covers Slurm,
+  PBS, LSF and SGE ids including array and step ids. Anything else is refused with 400 before any scheduler command
+  runs, in every job tool and route and for the dependency options of
+  `submit_job`. These values are passed on to scheduler commands, so they
+  are held to the characters those need.
+- `submit_job` holds `job_name` to letters, digits and `._+@:=-`, not
+  starting with `-` or `=`, and `queue_name` and `accounting_id` to letters,
+  digits and `._+@:-`, not starting with `-`, each up to 128 characters.
+  `queue_name` may be a comma-separated list of partitions. A job name with
+  spaces is refused. Where a site has turned on `options.native`, each element may
+  hold only letters, digits and `._-/%+=:@~,[]`.
+- A job's output and error paths may use only the filename patterns that
+  name the job itself (`%j %J %A %a %s %t %n %b`, LSF's `%I`, with an
+  optional width) and `%%`. `%x`, `%u`, `%N` and others are refused, since
+  they fill in a job name, user name or node name the path checks never saw.
+- `cancel_job`, `hold_job` and `release_job` act only on the signed-in
+  user's own jobs, and refuse anyone else's with 403, even where the
+  scheduler would let the user act on it.
+- `get_job` describes another user's job from what the scheduler says only.
+  Its script and output files are not read, and the answer says so.
+- Job history looks back at most 90 days, down from 366, and lists at most
+  the 5000 most recent jobs. `GET /api/v1/jobs/historic` adds `left_out`
+  when the list was cut, and `list_historic_jobs` says so.
+- A job given no working directory runs in the user's home, not `/tmp`.
+  `submit_job` refuses a working directory or output path in `/tmp` or
+  another temp directory, including one given in `options.native`, since
+  the job runs on a compute node with a `/tmp` of its own.
+- Writes, new directories, and job working directories and output paths
+  are refused in a directory that everyone can write to without the sticky
+  bit. In a shared directory with the sticky bit, such as `/tmp`, a new
+  directory may be made but files go in a directory of the user's own, and
+  in a temp root another user's directory is refused. Files and
+  directories the app creates under a temp root are private (0600 and
+  0700). On Linux the directory is judged again on the open directory at
+  the moment of the write. `/tmp` is still an allowed location.
+- The file and job tools answer with a configuration error, and the log
+  says so, when the home directory is empty, relative or missing.
+- The file tools refuse more to reads and writes: browser profiles (Firefox,
+  Chrome, Chromium, Brave), shell and interpreter histories, the credential
+  stores of iRODS, Globus, S3, boto, hub, Kaggle, Cargo, RubyGems, Maven,
+  Terraform, MinIO's `mc` and Oracle Cloud, Claude Code's and Codex's
+  logins, the desktop keyring and `pass`, a Batch Connect session's
+  `connection.yml` and `*.passwd` files, and Kerberos ticket caches and
+  grid proxies (`krb5cc_*` and `x509up_u*` in every allowed location, and
+  `tkt<n>` in a temp directory), matched by file name.
+- More files that run code when the user logs in or starts a tool, or that
+  the Dashboard acts on, can be read but not written: a conda, mamba or
+  miniforge install in home apart from its `envs` and `pkgs`, and any
+  conda environment's `etc/conda/activate.d` and `deactivate.d`; `.pth`
+  files in any `site-packages`, and `sitecustomize` or `usercustomize`
+  anywhere in home; the startup files of cargo, nvm, vim, neovim, emacs,
+  tmux, screen, Mercurial, curl and wget; module system, Spack, mamba,
+  matplotlib and code-server config; VS Code's `tasks.json`, `launch.json`,
+  `settings.json` and `*.code-workspace` files; sandbox and shared apps in
+  `~/ondemand/dev` and `~/ondemand/share`; the Dashboard's session records
+  (`batch_connect/db`), its apps' `context.json`, and everything in a Batch
+  Connect session's output directory; and a project's `.ondemand/job_log.yml`
+  and its launchers' `form.yml` and `cache.json`. A conda base installed
+  under another name, found by its `conda-meta` and `condabin`, is treated
+  like the named ones. An existing file in any conda install or environment,
+  wherever it is, that is hardlinked into another one, as conda links
+  package files by default, can't be written either. A recursive delete of a directory holding one of these, such
+  as a whole conda install, is refused as for the other denied paths.
+- `bin/mcp-stdio` refuses to start, before it loads anything, when it runs
+  as root or when its real and effective user or group ids differ.
+- Site policy files in `agents.d` are held to the root-ownership rule
+  whenever a portal is in front of the app, whatever `RACK_ENV` says. On a
+  development server the check stays off, and the log says so once.
+
 - `mcp` is updated to 1.11, which refuses a `resources/read` without a `uri`
   as invalid params (-32602). `ood_core` is updated to 0.31.2 and `json` to
   3.1. `excon` is held below 1.7, which requires Ruby 3.3, so the app still
@@ -259,6 +330,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Slurm records memory used on a job's steps, so the job shows its largest
   step's figure, and the steps are not listed separately. Before, a job that
   ran out of memory, timed out or failed all showed as `completed`.
+
+- Variables in the Dashboard's env file, such as
+  `OOD_DATAROOT="${HOME}/ondemand-data"`, are filled in as the Dashboard's
+  dotenv does, so a moved data root is found. One the app cannot fill in
+  falls back to the default data root, and the log says so once; until it
+  is fixed, the session password and data-root write rules also apply to
+  any path with a `batch_connect` directory in it.
+- `bin/mcp-stdio` started through a link to the script or its `bin`
+  directory reads the settings of the app it belongs to. It had taken the
+  app's name from the link's location. An app installed through a link to
+  its directory still takes the link's name, as Passenger gives it.
+- A Project Manager file nested thousands of levels deep makes that one
+  project unavailable instead of failing the whole project list.
+- A project's job log is read from its last 2 MiB, down from up to 16 MiB,
+  since only its newest entries are shown.
+- Interactive session records are read without following links, without
+  waiting on a pipe, and only up to 64 KiB each; anything else is skipped.
+- Job efficiency findings read a job's script only for the user's own jobs,
+  and a job id that accounting also lists for another user no longer hides
+  the user's own record.
 
 - A folder named `dashboard` in the directory above this app no longer makes
   the app treat that directory as Open OnDemand's apps directory. It has to

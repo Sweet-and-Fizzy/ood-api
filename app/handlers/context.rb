@@ -119,9 +119,11 @@ module Handlers
 
     # Every user's assistant reads these as the site's policy, so a fragment
     # someone other than root could have written, or could change, would let
-    # one user instruct everyone's assistant. In production the directory and
-    # each file must be owned by root and writable by neither its group nor
-    # everyone. Outside production, files belong to whoever is developing.
+    # one user instruct everyone's assistant. In production, and whenever a
+    # portal is in front of this app whatever RACK_ENV says, the directory
+    # and each file must be owned by root and writable by neither its group
+    # nor everyone. On a development server the files belong to whoever is
+    # developing, and the log says once that they are not checked.
     def self.trusted?(path)
       trusted_stat?(path.stat)
     rescue SystemCallError
@@ -129,9 +131,20 @@ module Handlers
     end
 
     def self.trusted_stat?(stat)
-      return true unless production?
+      unless production? || OodApi::SiteConfig.behind_portal?
+        note_check_off
+        return true
+      end
 
       owned_by_root?(stat) && stat.mode.nobits?(0o022)
+    end
+
+    def self.note_check_off
+      first = LOGGED_LOCK.synchronize { !@check_off_logged && (@check_off_logged = true) }
+      return unless first
+
+      OodApi::Log.line 'op=read_context status=unchecked ' \
+                       "error=\"site policy in #{CONTEXT_PATH} is not checked for root ownership outside production\""
     end
 
     def self.owned_by_root?(stat)

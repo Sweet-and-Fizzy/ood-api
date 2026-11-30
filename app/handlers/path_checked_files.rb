@@ -36,12 +36,16 @@ module Handlers
     def self.write(path, content, append:)
       raise ValidationError, 'Cannot write to directory' if path.directory?
 
-      path.parent.mkpath unless path.parent.exist?
+      file_mode, dir_mode = Files.creation_modes(path)
+      FileUtils.mkdir_p(path.parent, mode: dir_mode) unless path.parent.exist?
       expected = checked_destination(path)
+      # Where the file really goes, through any link, now that the parents exist.
+      Files.deny_unsafe_directory!(expected.parent)
       # No O_TRUNC: nothing is destroyed until the open file has been checked.
       flags = File::WRONLY | File::CREAT | File::NONBLOCK | (append ? File::APPEND : 0)
-      File.open(path.to_s, flags) do |file|
+      File.open(path.to_s, flags, file_mode) do |file|
         verify_open_file!(file, path, expected)
+        Files.deny_shared_conda_file!(expected, file.stat)
         file.truncate(0) unless append
         file.write(content)
       end
@@ -50,7 +54,7 @@ module Handlers
     def self.mkdir(path)
       raise ValidationError, 'Path already exists' if path.exist?
 
-      path.mkpath
+      FileUtils.mkdir_p(path, mode: Files.creation_modes(path).last)
     end
 
     def self.stat(path)
@@ -58,6 +62,9 @@ module Handlers
     end
 
     def self.touch(path)
+      Files.deny_unsafe_directory!(expected_destination(path).parent)
+      File.open(path.to_s, File::WRONLY | File::CREAT | File::NONBLOCK, Files.creation_modes(path).first, &:close) \
+        unless path.exist? || path.symlink?
       FileUtils.touch(path)
     end
 

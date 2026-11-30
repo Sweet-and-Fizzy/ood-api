@@ -9,6 +9,7 @@ require_relative 'clusters'
 require_relative 'files'
 require_relative 'audit'
 require_relative 'slurm_command'
+require_relative '../../lib/process_user'
 
 module Handlers
   # Scheduler jobs through ood_core: list, inspect, submit, cancel, hold and
@@ -36,9 +37,12 @@ module Handlers
 
     # How far back job history goes when the caller names no window, and the
     # longest window a caller may ask for. Without a start, sacct lists only
-    # jobs since midnight.
+    # jobs since midnight. ood_core reads sacct's whole answer before it
+    # returns, so the window is what bounds that read; the list handed on
+    # stops at the most recent HISTORY_JOBS.
     HISTORY_DAYS = 7
-    MAX_HISTORY_DAYS = 366
+    MAX_HISTORY_DAYS = 90
+    HISTORY_JOBS = 5000
 
     # The days a caller asked for, as a whole number within the limits;
     # the default for nothing given.
@@ -75,7 +79,8 @@ module Handlers
       # Filter by user — some adapters (e.g., Slurm sacct) may return
       # cluster-wide history, not just the current user's jobs.
       jobs = jobs.select { |j| j.job_owner == user } if user
-      [jobs, cluster]
+      # sacct lists jobs oldest first, so the last are the most recent.
+      [jobs.last(HISTORY_JOBS), cluster, [jobs.size - HISTORY_JOBS, 0].max]
     end
 
     # A Slurm job step's id: the job's id, a dot, and the step (`batch`,
@@ -107,7 +112,7 @@ module Handlers
     # already known is kept; nothing changes for another adapter or a
     # failed call.
     def self.with_accounting(adapter, jobs, submission: false)
-      ids = jobs.map { |job| job.id.to_s }.grep(/\A[\w.+]+\z/)
+      ids = jobs.map { |job| job.id.to_s }.grep(SlurmCommand::JOB_ID)
       fields = submission ? ACCOUNTING_FIELDS.values : ['ExitCode']
       rows = SlurmCommand.accounting(adapter, ids, fields)
       rows = SlurmCommand.accounting(adapter, ids, ['ExitCode']) if rows.empty? && submission
@@ -131,7 +136,7 @@ module Handlers
     # doesn't wait on the accounting database. squeue already gave its
     # directory and script.
     def self.with_controller_details(adapter, job)
-      out = SlurmCommand.run(adapter, 'scontrol', 'show', 'job', job.id.to_s).to_s
+      out = controller_record(adapter, job.id)
       native = native_of(job)
       code = out[/(?:\A|\s)ExitCode=(\d+:\d+)/, 1]
       native[:exit_code] ||= code if code && job.status.completed?
@@ -139,6 +144,12 @@ module Handlers
       native[:memory_per] ||= per == 'CPU' ? 'CPU' : 'node' if per
       native.merge!(controller_paths(out)) { |_key, known, _found| known }
       job
+    end
+
+    # The controller's record of a job; nothing for an id the adapter echoed
+    # back that isn't one, since it would reach the command line.
+    def self.controller_record(adapter, id)
+      job_id?(id) ? SlurmCommand.run(adapter, 'scontrol', 'show', 'job', id.to_s).to_s : ''
     end
 
     # StdOut and StdErr from `scontrol show job`, which gives each a line of
@@ -177,13 +188,32 @@ module Handlers
       match && (match[:amount].to_f * (1024**' KMGTP'.index(match[:unit].upcase.rjust(1)))).round
     end
 
+    # The shapes schedulers give job ids: Slurm's 123, 123_4, 123_[1-5%2],
+    # 123+1 and 123.batch; PBS's 123.server and 123[4].server; LSF's 123[4];
+    # SGE's 123.4. On a cluster with a submit_host, ood_core runs scheduler
+    # commands over ssh without quoting them, so the remote shell reads every
+    # argument, and an id is held to these characters before it is passed on.
+    # It starts with a letter or digit, so it can't be taken for an option,
+    # and a comma appears only inside an array's brackets, since outside them
+    # it would make one argument a list of jobs.
+    JOB_ID_FORMAT = /\A[A-Za-z0-9](?:[\w.%+-]|\[[\w.%,+-]*\])*\z/
+    JOB_ID_MAX = 128
+
+    def self.job_id?(job_id)
+      id = job_id.to_s
+      id.valid_encoding? && id.length <= JOB_ID_MAX && JOB_ID_FORMAT.match?(id)
+    end
+
     # A job id that is not well-formed text reaches the adapter, which shells
     # out and fails on the encoding — reported as 503, implying our scheduler
     # is down when in fact the caller sent a malformed id.
-    def self.validate_job_id!(job_id)
-      return if job_id.to_s.valid_encoding?
+    def self.validate_job_id!(job_id, field: 'job id')
+      raise ValidationError, "#{field} is not valid UTF-8" unless job_id.to_s.valid_encoding?
+      return if job_id?(job_id)
 
-      raise ValidationError, 'job id is not valid UTF-8'
+      raise ValidationError,
+            "#{field} is not a job id: it must start with a letter or digit and hold only " \
+            'letters, digits and _.[]%+-, with commas only inside [] (at most 128 characters)'
     end
 
     def self.get(clusters:, cluster_id:, job_id:)
@@ -227,6 +257,7 @@ module Handlers
     # memory on it; nil when the scheduler keeps no such record or has none
     # for this id.
     def self.from_history(cluster, job_id)
+      validate_job_id!(job_id)
       adapter = cluster.job_adapter
       return nil unless adapter.respond_to?(:info_historic)
 
@@ -249,9 +280,14 @@ module Handlers
     # memory lines; one that can't be read leaves its submit line alone to
     # say how memory was asked for. job_usage.rb loads this file, so it is
     # loaded here, when first used, rather than at the top.
-    def self.usage_for(cluster, job_ids, interactive_ids: Set.new)
+    # Only `user`'s rows are kept, before any script is read: sacct can give
+    # another user's job for an id, such as one reused after the counter
+    # wrapped.
+    def self.usage_for(cluster, job_ids, interactive_ids: Set.new, user: OodApi::ProcessUser.name)
+      return {} if user.to_s.empty?
+
       require_relative 'job_usage'
-      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids)
+      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids, user: user)
       scripts = {}
       rows[:jobs].each_with_object({}) do |(id, row), usage|
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
@@ -285,7 +321,7 @@ module Handlers
     #
     # The permitted set is what a real scheduler output path needs and nothing
     # more: alphanumerics, `._-/+=:@~` for path structure and file names, `%`
-    # for the job-id token (`slurm-%j.out`), and any non-ASCII codepoint so an
+    # for the job-id token (`slurm-%j.out`; see job_path_patterns!), and any non-ASCII codepoint so an
     # accented or CJK username in a path is not refused. What is excluded is
     # the ASCII danger set — spaces, control characters, and punctuation — none
     # of which belongs in a job path. The list is intentionally tight; loosen
@@ -314,9 +350,28 @@ module Handlers
               '(no spaces or other punctuation)'
       end
 
+      job_path_patterns!(path)
       normalized = Files.normalize_path(path)
       Files.validate_path!(normalized)
       normalized.to_s
+    end
+
+    # The filename patterns a job path may hold, which name the job itself:
+    # Slurm's %j %J %A %a %s %t %n %b, LSF's %J %I, an optional width such
+    # as %10j, and %% for a literal %. Slurm fills %x with the job's name,
+    # %u with a user name and %N with a node's, so a path holding them names
+    # a file the checks above never saw; those, and any pattern not listed,
+    # are refused.
+    JOB_PATH_PATTERN = /%\d*([AabIjJnst])?/
+
+    def self.job_path_patterns!(path)
+      return unless path.include?('%')
+
+      bare = path.gsub('%%', '')
+      return if bare.scan(JOB_PATH_PATTERN).all? { |(letter)| letter }
+
+      raise ValidationError, 'job path may use only the patterns %j %J %A %a %s %t %n %b %I and %% ' \
+                             '(not %x, %u, %N or others, which fill in names this app does not check)'
     end
 
     # Flags that name a file or directory the scheduler will write to, across
@@ -392,6 +447,21 @@ module Handlers
       end
 
       validate_native_paths!(native)
+      validate_native_text!(native)
+    end
+
+    # Every element of `native` is an argument on the scheduler's command
+    # line, which a submit host's shell reads, so each is held to what a
+    # scheduler option needs: the job path characters, plus `,` and `[]` for
+    # lists and node ranges. A constraint such as `a&b` or anything with a
+    # space can't be passed this way.
+    NATIVE_ALLOWED = %r{\A[A-Za-z0-9._/%+=:@~,\[\]\u{0080}-\u{10FFFF}-]*\z}
+
+    def self.validate_native_text!(native)
+      return if native.all? { |arg| arg.to_s.match?(NATIVE_ALLOWED) }
+
+      raise ValidationError, 'options.native elements may contain only letters, digits and ._-/%+=:@~,[] ' \
+                             '(no spaces or other punctuation)'
     end
 
     # Anything other than a flat array of scalars is refused rather than
@@ -434,7 +504,7 @@ module Handlers
       index = 0
       while index < args.length
         path, consumed = native_path_at(args, index)
-        job_path!(path) if path
+        refuse_node_local!(Pathname.new(job_path!(path)), 'paths in options.native') if path && !path.empty?
         index += consumed
       end
     end
@@ -482,13 +552,40 @@ module Handlers
       raise ValidationError, 'options.wall_time must be an integer number of seconds'
     end
 
+    # The submit fields that go on the scheduler's command line, which a
+    # submit host's shell reads, each held to the characters its values
+    # need. None may start with `-`, where it would be read as an option.
+    # A queue may be a comma-separated list of partitions, as Slurm takes,
+    # each held to the same rule; a job name may not start with `=` either.
+    SUBMIT_FIELDS = {
+      job_name:      [/\A[A-Za-z0-9_.+@:][\w.+@:=-]{0,127}\z/, '._+@:=-', 'not starting with - or ='],
+      queue_name:    [/\A(?=.{1,128}\z)[A-Za-z0-9_.+@:][\w.+@:-]*(?:,[A-Za-z0-9_.+@:][\w.+@:-]*)*\z/m,
+                      '._+@:-, with commas between partitions', 'none starting with -'],
+      accounting_id: [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-', 'not starting with -']
+    }.freeze
+
+    # The field as the scheduler is given it; nil for one not given.
+    def self.submit_field(options, field)
+      value = options[field]
+      return nil if value.nil? || value.to_s.empty?
+
+      format, punctuation, start = SUBMIT_FIELDS.fetch(field)
+      raise ValidationError, "options.#{field} must be a string" unless value.is_a?(String) || value.is_a?(Integer)
+
+      text = value.to_s
+      return text if text.valid_encoding? && format.match?(text)
+
+      raise ValidationError, "options.#{field} may hold only letters, digits and #{punctuation} (at most 128 " \
+                             "characters, #{start})"
+    end
+
     def self.build_script(content, workdir, options)
       OodCore::Job::Script.new(
         content:       content,
         workdir:       Pathname.new(workdir),
-        job_name:      options[:job_name],
-        queue_name:    options[:queue_name],
-        accounting_id: options[:accounting_id],
+        job_name:      submit_field(options, :job_name),
+        queue_name:    submit_field(options, :queue_name),
+        accounting_id: submit_field(options, :accounting_id),
         wall_time:     validate_wall_time(options[:wall_time]),
         output_path:   options[:output_path] ? Pathname.new(options[:output_path]) : nil,
         error_path:    options[:error_path] ? Pathname.new(options[:error_path]) : nil,
@@ -500,10 +597,11 @@ module Handlers
       raise ValidationError, 'script.content must be a string' unless script_content.is_a?(String)
       raise ValidationError, 'script.content cannot be empty' if script_content.strip.empty?
 
-      # /tmp unless the site's file allowlist excludes it.
+      # The user's home when none is given, as for sbatch run from a login
+      # shell, not /tmp, where anyone can make a file of the same name first.
       # An empty workdir means the same as none given.
       workdir = nil if workdir.to_s.scrub.strip.empty?
-      workdir ||= Files.path_allowed?('/tmp') ? '/tmp' : Dir.home
+      workdir ||= Files.home_directory!.to_s
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
 
       # The scheduler writes to these paths as the user, so they are subject to
@@ -516,7 +614,9 @@ module Handlers
       # the link's target to the kernel, so passing the raw string on would
       # submit a path the check never saw.
       workdir = job_path!(workdir)
+      shared_directory_check!(workdir)
       options = with_checked_paths(cluster, workdir, options)
+      [:output_path, :error_path].each { |key| output_directory_check!(options[key]) if options[key] }
 
       script = build_script(script_content, workdir, options)
       job_id = Handlers.with_adapter(cluster, 'submit job') do
@@ -524,6 +624,35 @@ module Handlers
       end
 
       [info_after_submit(cluster, job_id), cluster]
+    end
+
+    # The working directory is where the job writes, so it is held to the
+    # rules for a directory something is written in: if it exists here, it
+    # is checked itself, and otherwise the one it would be made in.
+    def self.shared_directory_check!(workdir)
+      path = Pathname.new(workdir)
+      refuse_node_local!(path, 'working directory')
+      return Files.deny_unsafe_directory!(path) if path.directory?
+
+      Files.deny_unsafe_parent!(path, creating_directory: true)
+    end
+
+    def self.output_directory_check!(output)
+      path = Pathname.new(output)
+      refuse_node_local!(path, 'output and error files')
+      Files.deny_unsafe_parent!(path)
+    end
+
+    # A job runs on a compute node, whose /tmp is its own, so a path in a
+    # temp directory here is not the one the job would use, and the checks
+    # on it would be made on the wrong machine. A home that happens to sit
+    # in one, as in a test, is still the user's home.
+    def self.refuse_node_local!(path, what)
+      return unless Files.temp_root?(path) && !Files.path_under_home?(path)
+
+      raise ForbiddenError, "Access denied: a job's #{what} can't be in /tmp or another temp directory, since " \
+                            'the job runs on a compute node with a /tmp of its own. Use your home, scratch or ' \
+                            'project space.'
     end
 
     SUBMIT_DIRECTORY = Mutex.new
@@ -561,9 +690,19 @@ module Handlers
     # normalised and defaulted, and `native` refused unless the site allows it.
     # Only the dependencies that were given. `false` and an empty list are
     # not job ids, and the adapter would pass them to the scheduler as one.
+    # Each is a job id, or a list of them, held to the job id rule.
     def self.dependencies(options)
       options.slice(:after, :afterok, :afternotok, :afterany)
              .reject { |_kind, jobs| !jobs || (jobs.respond_to?(:empty?) && jobs.empty?) }
+             .each { |kind, jobs| check_dependency!(kind, jobs) }
+    end
+
+    def self.check_dependency!(kind, jobs)
+      Array(jobs).each do |id|
+        raise ValidationError, "options.#{kind} must be job ids" unless id.is_a?(String) || id.is_a?(Integer)
+
+        validate_job_id!(id, field: "options.#{kind}")
+      end
     end
 
     def self.with_checked_paths(cluster, workdir, options)
@@ -597,6 +736,8 @@ module Handlers
     # supported" will retry and queue a second job. Fall back to a minimal
     # record carrying the id the scheduler already gave us.
     def self.info_after_submit(cluster, job_id)
+      return OodCore::Job::Info.new(id: job_id, status: :undetermined) unless job_id?(job_id)
+
       Handlers.with_adapter(cluster, 'get submitted job status') do
         cluster.job_adapter.info(job_id)
       end
@@ -616,11 +757,24 @@ module Handlers
     # This is best-effort, not a guarantee: the job can still vanish between the
     # lookup and the operation. It converts the common case — a typo'd or
     # long-gone id — from a confident lie into a 404.
+    #
+    # A scheduler can let one account act on another's jobs (an operator, a
+    # coordinator), but this app acts only for the signed-in user, so a job
+    # owned by anyone else is refused.
     def self.assert_job_exists!(clusters:, cluster_id:, job_id:)
-      get(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
+      validate_job_id!(job_id)
+      user = OodApi::ProcessUser.name
+      require_user!(user)
+      job, cluster = get(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
+      owner = job.job_owner.to_s
+      return [job, cluster] if owner == user
+
+      raise ForbiddenError, "Job #{job_id} belongs to #{owner.empty? ? 'an unknown user' : owner}, not #{user}; " \
+                            "only the signed-in user's own jobs can be cancelled, held or released here."
     end
 
     def self.cancel(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'cancel job') { cluster.job_adapter.delete(job_id) }
@@ -633,6 +787,7 @@ module Handlers
     # carries the scheduler's own word separately as native_state. A client can
     # therefore branch on one vocabulary across reads and writes alike.
     def self.hold(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'hold job') { cluster.job_adapter.hold(job_id) }
@@ -640,6 +795,7 @@ module Handlers
     end
 
     def self.release(clusters:, cluster_id:, job_id:)
+      validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
       Handlers.with_adapter(cluster, 'release job') { cluster.job_adapter.release(job_id) }

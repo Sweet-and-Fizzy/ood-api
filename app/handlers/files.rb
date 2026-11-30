@@ -6,6 +6,7 @@ require 'etc'
 require 'tmpdir'
 require_relative 'errors'
 require_relative '../../lib/site_config'
+require_relative '../../lib/log'
 require_relative 'pinned_dir'
 
 module Handlers
@@ -327,20 +328,101 @@ module Handlers
       raise PayloadTooLargeError, "Content too large (max #{MAX_FILE_WRITE} bytes)" if content.bytesize > MAX_FILE_WRITE
 
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.write(p, content, append: append) }
+        writable_path(path).tap { |p| backend.write(p, content, append: append) }
       end
     end
 
     def self.mkdir(path:)
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.mkdir(p) }
+        writable_path(path, directory: true).tap { |p| backend.mkdir(p) }
       end
     end
 
     def self.touch(path:)
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.touch(p) }
+        writable_path(path).tap { |p| backend.touch(p) }
       end
+    end
+
+    # A checked path, not an allowed root itself, whose directory is also
+    # safe to create or change an entry in. An existing directory is left to
+    # the operation, which refuses to write it or make it again.
+    def self.writable_path(path, directory: false)
+      inside_root(checked_path(path)).tap do |p|
+        deny_unsafe_parent!(p, creating_directory: directory) unless p.directory?
+      end
+    end
+
+    # --- shared directories ---
+
+    # The temp roots, where every user can create files.
+    def self.temp_roots
+      [Pathname.new('/tmp'), Pathname.new(Dir.tmpdir)].map { |root| root.exist? ? root.realpath : root }.uniq
+    end
+
+    def self.path_under_home?(path)
+      home = Pathname.new(Dir.home)
+      real = resolved_destination(Pathname.new(path.to_s))
+      [home, (home.realpath if home.exist?)].compact.any? { |root| path_under?(real, root) }
+    end
+
+    def self.temp_root?(path)
+      real = resolved_destination(Pathname.new(path.to_s))
+      temp_roots.any? { |root| path_under?(real, root) }
+    end
+
+    # Why an entry should not be made or changed in a directory, or nil when
+    # it may. Anyone can replace what is in a directory writable by everyone
+    # without the sticky bit. In one with the sticky bit, such as /tmp,
+    # anyone can make a name first, so only a new directory, which is then
+    # the user's own, may be made there and files go in a directory of the
+    # user's own. In a temp root, another user's directory is refused too.
+    # Elsewhere, such as a project directory a group shares, a directory
+    # owned by someone else is left to its permissions.
+    #
+    # @param stat [File::Stat] the directory's
+    # @param creating_directory [Boolean] whether the entry made in it is a new directory
+    # @param temp [Boolean] whether the directory is in a temp root
+    def self.unsafe_directory_reason(stat, creating_directory:, temp:)
+      if stat.world_writable?
+        return 'is writable by everyone without the sticky bit' unless stat.sticky?
+        return nil if stat.uid == Process.euid || creating_directory
+
+        return 'is shared by every user; put the file in a directory of your own inside it'
+      end
+      return nil if stat.uid == Process.euid || !temp
+
+      'belongs to another user'
+    end
+
+    # Refuses a change in the directory `path` would be made in: its parent,
+    # or the nearest one that exists, under which a directory is made first.
+    def self.deny_unsafe_parent!(path, creating_directory: false)
+      parent = path.parent
+      existing = parent
+      existing = existing.parent until existing.exist? || existing.root?
+      deny_unsafe_directory!(existing, creating_directory: creating_directory || existing != parent)
+    end
+
+    def self.deny_unsafe_directory!(dir, creating_directory: false)
+      real = dir.realpath
+      deny_unsafe_stat!(real, real.stat, creating_directory: creating_directory)
+    end
+
+    # The same judgement on a directory already resolved and looked at, such
+    # as one held open: `real` is where it is, `stat` its own.
+    def self.deny_unsafe_stat!(real, stat, creating_directory: false)
+      reason = unsafe_directory_reason(stat, creating_directory: creating_directory, temp: temp_root?(real))
+      raise ForbiddenError, "Access denied: #{real} #{reason}" if reason
+    end
+
+    # Permissions for what this app creates: private in a temp root, where
+    # other users could otherwise read it, and the usual ones elsewhere,
+    # which the umask then narrows.
+    #
+    # @return [Array(Integer, Integer)] the file mode and the directory mode
+    def self.creation_modes(path)
+      temp_root?(path) ? [0o600, 0o700] : [0o666, 0o777]
     end
 
     def self.delete(path:, recursive: false)
@@ -574,6 +656,78 @@ module Handlers
       end
     end
 
+    # conda links a package's files into every install that uses it, with
+    # hardlinks by default, so a file in its package cache or an environment
+    # can be the same file as one in the base install, whose code runs at
+    # every login. A file under a conda root with more than one link is
+    # refused to writes; checked on the open file, so it is that file.
+    #
+    # A conda prefix can be anywhere (`conda create -p`, envs_dirs in project
+    # space, a base under a name of its own), and every one has a
+    # conda-meta directory, so a file with one above it counts too.
+    def self.deny_shared_conda_file!(real, stat)
+      return unless stat.file? && stat.nlink > 1
+      return unless named_conda_path?(real) || conda_ancestor(real) { |dir| entry_directory?(dir, 'conda-meta') }
+
+      raise ForbiddenError, 'Access denied: this file is shared with other conda installs or environments through ' \
+                            'a hard link, so changing it here would change them too; change it from a shell'
+    end
+
+    # Whether a path is in one of the conda installs named in home, or ~/.conda.
+    def self.named_conda_path?(real)
+      home = Pathname.new(Dir.home)
+      homes = home.exist? ? [home, home.realpath].uniq : [home]
+      roots = homes.product([*CONDA_ROOTS, '.conda']).flat_map do |base, name|
+        root = base + name
+        root.exist? ? [root, root.realpath] : [root]
+      end
+      roots.any? { |root| path_under?(real, root) }
+    end
+
+    # How many directories above a path are looked at for a conda prefix.
+    CONDA_ANCESTOR_LIMIT = 32
+
+    # The nearest directory above `path`, below its allowed root and at most
+    # CONDA_ANCESTOR_LIMIT levels up, for which the block is true. Each
+    # entry is looked at with lstat, so no link is followed on the way.
+    #
+    # @return [Pathname, nil]
+    def self.conda_ancestor(path)
+      root = allowed_path_roots.select { |candidate| path_under?(path, candidate) }.max_by { |r| r.to_s.length }
+      return nil unless root
+
+      dir = path.parent
+      CONDA_ANCESTOR_LIMIT.times do
+        return nil unless path_under?(dir, root)
+        return dir if yield(dir)
+        return nil if dir == root
+
+        dir = dir.parent
+      end
+      nil
+    end
+
+    def self.entry_directory?(dir, name)
+      File.lstat(dir.join(name).to_s).directory?
+    rescue SystemCallError
+      false
+    end
+
+    # A conda base under a name of its own, found by what it holds: refused
+    # to writes like the named installs, apart from its envs and pkgs.
+    def self.deny_unnamed_conda_base!(*paths)
+      return if reading?
+
+      paths.uniq.each do |path|
+        base = conda_ancestor(path) { |dir| entry_directory?(dir, 'conda-meta') && entry_directory?(dir, 'condabin') }
+        next unless base
+        next if path.relative_path_from(base).each_filename.first.to_s.match?(/\A(envs|pkgs)\z/i)
+
+        raise ForbiddenError, "Access denied: #{path.relative_path_from(base)} in the conda install " \
+                              "#{base.basename} is not writable through this API"
+      end
+    end
+
     # device+inode of every currently-existing denied file, mapped to the
     # relative name used in error messages.
     def self.denied_inodes
@@ -686,7 +840,15 @@ module Handlers
       '.local/share/jupyter/notebook_secret',
       # Name where later installs download code from, and can hold proxy
       # passwords or tokens in channel and index URLs.
-      '.condarc'
+      '.condarc',
+      # Shell and interpreter histories, which hold passwords and tokens
+      # typed or pasted on a command line.
+      '.bash_history', '.zsh_history', '.python_history', '.psql_history', '.mysql_history', '.lesshst',
+      '.node_repl_history',
+      # Globus, S3, Google Cloud Storage (boto) and hub (GitHub) credentials.
+      '.globus-native-apps.cfg', '.s3cfg', '.boto', '.config/hub',
+      # Package registry tokens for RubyGems and Maven, and Terraform's.
+      '.gem/credentials', '.m2/settings.xml', '.terraform.d/credentials.tfrc.json'
     ].freeze
 
     DENIED_DIRS = [
@@ -716,7 +878,14 @@ module Handlers
       '.aws', '.azure', '.config/gcloud', '.kube', '.docker', '.gnupg',
       '.config/gh', '.config/rclone', '.apptainer/keys', '.singularity/sypgp',
       # pip's and uv's config can hold an index URL with credentials.
-      '.config/pip', '.pip', '.config/uv'
+      '.config/pip', '.pip', '.config/uv',
+      # Browser profiles, with saved passwords and session cookies.
+      '.mozilla', '.config/google-chrome', '.config/chromium', '.config/BraveSoftware',
+      # Data transfer and object store credentials: iRODS, Globus, Kaggle,
+      # MinIO's mc and Oracle Cloud.
+      '.irods', '.globus', '.kaggle', '.mc', '.oci',
+      # Coding assistants' logins and the desktop keyring and pass stores.
+      '.claude', '.codex', '.local/share/keyrings', '.password-store'
     ].freeze
 
     # Patterns of the full deny-list, matched against the lower-cased path
@@ -725,16 +894,33 @@ module Handlers
     DENIED_PATTERNS = [
       # ipyparallel's connection files, whose key lets the holder run code
       # on the engines.
-      %r{\A\.ipython/profile_[^/]+/security(/.*)?\z}m
+      %r{\A\.ipython/profile_[^/]+/security(/.*)?\z}m,
+      # Cargo's registry token, as credentials or credentials.toml.
+      %r{\A\.cargo/credentials[^/]*\z}m
     ].freeze
 
-    # The directories DENIED_PATTERNS match, in the form a directory search takes.
-    DENIED_GLOBS = ['.ipython/profile_*/security'].freeze
+    # The paths DENIED_PATTERNS match, in the form a directory search takes.
+    DENIED_GLOBS = ['.ipython/profile_*/security', '.cargo/credentials*'].freeze
 
     # Code that runs when a program starts, refused to writes only. Reading
     # it is how the assistant answers "why won't my package import" or "why
     # won't my kernel start"; the secrets kept beside it are on the full list.
-    WRITE_DENIED_EXACT = [].freeze
+    WRITE_DENIED_EXACT = [
+      # Sourced by the shell init rustup writes.
+      '.cargo/env',
+      # Read by vim, emacs, tmux, screen, Mercurial, curl and wget when they
+      # start; each can run a command.
+      '.vimrc', '.emacs', '.tmux.conf', '.screenrc', '.hgrc', '.curlrc', '.wgetrc',
+      # Read by Environment Modules and Lmod at every module command, and by
+      # mamba like .condarc.
+      '.modulerc', '.modulerc.lua', '.mambarc'
+    ].freeze
+
+    # Where the common conda installers put themselves in home. Their init
+    # sources etc/profile.d at every login, puts bin or condabin on PATH and
+    # runs conda's own code from lib, so the whole install is refused to
+    # writes apart from its environments and package cache.
+    CONDA_ROOTS = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge', 'micromamba'].freeze
 
     WRITE_DENIED_DIRS = [
       # Every IPython profile's config and startup files run as Python when
@@ -743,7 +929,18 @@ module Handlers
       # Kernel specs, whose argv is the command that starts a kernel.
       '.local/share/jupyter',
       # Run at every Julia start, like .Rprofile.
-      '.julia/config'
+      '.julia/config',
+      # nvm is sourced at login; vim, neovim and emacs run their plugin and
+      # init directories at start.
+      '.nvm', '.vim', '.config/nvim', '.emacs.d',
+      # Lmod's and Spack's configuration, read at every module or spack
+      # command, and matplotlib's, read by every plotting script.
+      '.lmod.d', '.config/lmod', '.spack', '.config/matplotlib',
+      # code-server's config and settings, which name commands it runs.
+      '.config/code-server', '.local/share/code-server',
+      # Sandbox apps, which the Dashboard runs as the user, and shared apps,
+      # which other users launch.
+      *['ondemand', ENV.fetch('OOD_PORTAL', 'ondemand')].uniq.product(['dev', 'share']).map { |p, d| "#{p}/#{d}" }
     ].freeze
 
     # Matched against the lower-cased path relative to home. `m` so that `.`
@@ -756,20 +953,46 @@ module Handlers
       # PyPy keeps its own beside CPython's.
       %r{\A\.local/lib/(python|pypy)[^/]+/site-packages(/.*)?\z}m,
       # R's user library comes ahead of the site library in the same way.
-      %r{\Ar/[^/]+-library(/.*)?\z}m
+      %r{\Ar/[^/]+-library(/.*)?\z}m,
+      # The same files in any environment in home, a virtualenv or a conda
+      # env: Python runs every .pth file in a site-packages it loads, and a
+      # sitecustomize or usercustomize module wherever it finds one.
+      %r{\A(.+/)?lib/(python|pypy)[^/]*/site-packages/[^/]+\.pth\z}m,
+      %r{(\A|/)(site|user)customize(\.[^/]*)?(/.*)?\z}m,
+      %r{\A(#{CONDA_ROOTS.join('|')})(/(?!(envs|pkgs)(/|\z)).*)?\z}m,
+      # Run whenever a conda environment is activated or deactivated.
+      %r{(\A|/)etc/conda/(de)?activate\.d(/.*)?\z}m
+    ].freeze
+
+    # Refused to writes wherever they are, matched against the whole
+    # lower-cased path: VS Code's tasks, launch configurations, settings and
+    # workspace files, and a Project Manager launcher's form.yml, which says
+    # what a launch submits.
+    # A project's job log holds job ids the Dashboard passes to the
+    # scheduler itself, and a launcher's cache.json fills its form.
+    WRITE_DENIED_ANYWHERE = [
+      # VS Code runs tasks and launch configurations, and its settings and a
+      # workspace file can name commands and interpreters to run.
+      %r{/\.vscode/(tasks|launch|settings)\.json\z}m,
+      /\.code-workspace\z/m,
+      %r{/\.ondemand/launchers/[^/]+/(form\.yml|cache\.json)\z}m,
+      %r{/\.ondemand/job_log\.yml\z}m
     ].freeze
 
     # The directories WRITE_DENIED_PATTERNS match, in the form a directory
     # search takes.
     WRITE_DENIED_GLOBS = [
       '.local/lib/{python,pypy}*/site-packages',
-      'R/*-library'
+      'R/*-library',
+      # The parts of a conda install that run, not its environments, so a
+      # recursive delete of the install is refused but one of an env is not.
+      "{#{CONDA_ROOTS.join(',')}}/{bin,condabin,etc,lib,shell}"
     ].freeze
 
     # The directories under which WRITE_DENIED_PATTERNS look. When one is a
     # symlink, or under one, the paths beneath its real location are matched
     # as if under home, including those that do not exist yet.
-    WRITE_PATTERN_ROOTS = ['.local/lib', 'R'].freeze
+    WRITE_PATTERN_ROOTS = ['.local/lib', 'R', *CONDA_ROOTS].freeze
     WRITE_PATTERN_CHILDREN = ['.local/lib/{python,pypy}*', 'R/*-library'].freeze
 
     # Files whose hardlinks are refused to writes, as the files on the full
@@ -949,6 +1172,104 @@ module Handlers
 
         raise ForbiddenError, "Access denied: #{rel} is not accessible through this API"
       end
+      deny_session_files!(requested, resolved)
+      deny_credential_caches!(requested, resolved)
+      deny_write_anywhere!(requested, resolved)
+      deny_unnamed_conda_base!(requested, resolved)
+    end
+
+    # Kerberos ticket caches (krb5cc_*) and grid proxy certificates
+    # (x509up_u*), which sit in /tmp by default and act as the user's login
+    # to other hosts, are refused by name in every allowed location. The
+    # older tkt<uid> caches, and the tkt files inside a krb5cc DIR cache, are
+    # refused only in a temp directory, since elsewhere a name such as
+    # tkt2024 is an ordinary one. Only the last part of the path is looked
+    # at, so a directory whose name happens to match doesn't shut off
+    # everything below it.
+    CREDENTIAL_CACHE = /\A(?:krb5cc_|x509up_u)/i
+    TEMP_TICKET_CACHE = /\Atkt(?:[0-9_]|\z)/i
+
+    def self.deny_credential_caches!(*paths)
+      paths.uniq.each do |path|
+        name = path.basename.to_s
+        next unless CREDENTIAL_CACHE.match?(name) || (TEMP_TICKET_CACHE.match?(name) && temp_root?(path))
+
+        raise ForbiddenError, "Access denied: #{name} is a credential cache and not accessible through this API"
+      end
+    end
+
+    # A Batch Connect session's directory under the Dashboard's data root:
+    # batch_connect/<sys|dev|usr/owner>/<app>/output/<session id>/, and the
+    # path below it.
+    SESSION_PATH = %r{\Abatch_connect/(?:.+/)?output/[^/]+(?:/(?<inside>.*))?\z}m
+
+    # Under the data root, refused to writes: the session records, whose job
+    # ids the Dashboard passes to the scheduler itself, and each app's
+    # context.json, which fills its form.
+    DATA_ROOT_WRITE_DENIED = [
+      %r{\Abatch_connect/db(/.*)?\z}m,
+      %r{\Abatch_connect/(.+/)?context\.json\z}m
+    ].freeze
+
+    # Files a session stages that hold the password to its desktop or
+    # notebook server.
+    SESSION_SECRETS = /\A(?:connection\.yml|.*\.passwd)\z/m
+
+    # The Dashboard's data root, as it is configured and in its default place
+    # under home, spelled as given and as resolved.
+    def self.dashboard_data_roots
+      roots = [OodApi::SiteConfig.dashboard_data_root, Pathname.new(Dir.home).join('ondemand/data/sys/dashboard')]
+      roots.flat_map { |root| root.exist? ? [root, root.realpath] : [root] }.uniq
+    end
+
+    # A session's password files are refused to every operation, and
+    # nothing in a session's directory may be written: the Dashboard runs
+    # the scripts it stages there when the session starts.
+    def self.deny_session_files!(*paths)
+      roots = dashboard_data_roots
+      paths.uniq.product(roots).each do |path, root|
+        rel = relative_to_home(path, root)
+        deny_data_root_entry!(rel) if rel
+      end
+      deny_batch_connect_anywhere!(paths) if OodApi::SiteConfig.dashboard_data_root_unresolved?
+    end
+
+    # When the env file names a data root this app can't work out, it could
+    # be anywhere, so every path with a batch_connect directory in it is
+    # held to the data-root rules from that directory down.
+    def self.deny_batch_connect_anywhere!(paths)
+      paths.uniq.each do |path|
+        parts = path.each_filename.to_a
+        parts.each_index.select { |i| parts[i] == 'batch_connect' }.each do |i|
+          deny_data_root_entry!(parts[i..].join('/'))
+        end
+      end
+    end
+
+    # @param rel [String] a path relative to the Dashboard's data root
+    def self.deny_data_root_entry!(rel)
+      unless reading?
+        if DATA_ROOT_WRITE_DENIED.any? { |pattern| pattern.match?(rel.downcase) }
+          raise ForbiddenError, "Access denied: the Dashboard's #{rel} cannot be changed through this API"
+        end
+        if SESSION_PATH.match?(rel)
+          raise ForbiddenError, 'Access denied: Batch Connect session files cannot be changed through this API'
+        end
+      end
+      match = SESSION_PATH.match(rel)
+      return unless match && SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
+
+      raise ForbiddenError, 'Access denied: Batch Connect session passwords are not accessible through this API'
+    end
+
+    def self.deny_write_anywhere!(*paths)
+      return if reading?
+
+      paths.uniq.each do |path|
+        next unless WRITE_DENIED_ANYWHERE.any? { |pattern| pattern.match?(path.to_s.downcase) }
+
+        raise ForbiddenError, "Access denied: #{path.basename} is not writable through this API"
+      end
     end
 
     # @param folded [String] a path relative to home, lower-cased
@@ -1004,10 +1325,32 @@ module Handlers
     # and keeps to the home and temp directories. The project tools read
     # within the same roots.
     def self.allowed_path_roots
+      home_directory!
       configured = OodApi::SiteConfig.allowlist_paths
       roots = configured.empty? ? [Pathname.new(Dir.home), Pathname.new('/tmp'), Pathname.new(Dir.tmpdir)] : configured
 
       roots.map { |root| root.exist? ? root.realpath : root }.uniq
+    end
+
+    # The user's home, which the allowed roots and the deny-list are worked
+    # out from. With HOME empty or relative, a root of "" would match every
+    # absolute path, so nothing is served until it is an existing absolute
+    # directory, and the site is told once.
+    #
+    # @return [Pathname]
+    # @raise [ConfigurationError]
+    def self.home_directory!
+      home = Dir.home.to_s
+      return Pathname.new(home) if home.start_with?('/') && File.directory?(home)
+
+      unless @home_problem_logged == home
+        @home_problem_logged = home
+        OodApi::Log.line 'op=file_access status=error error="the home directory is empty, relative or missing"'
+      end
+      raise ConfigurationError, "This app can't find the user's home directory (HOME is empty, relative or not a " \
+                                'directory), so files and jobs are not served.'
+    rescue ArgumentError
+      raise ConfigurationError, "This app can't find the user's home directory, so files and jobs are not served."
     end
 
     def self.path_allowed?(path)

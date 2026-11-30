@@ -510,12 +510,13 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
-  # Widening the list must not catch neighbours. .vimrc and .inputrc are
-  # deliberately absent: a user may reasonably manage them, and neither is a
-  # direct code-execution path the way a git pager or a PATH shadow is.
+  # Widening the list must not catch neighbours. .inputrc is deliberately
+  # absent: a user may reasonably manage it, and it is not a code-execution
+  # path the way a git pager, a PATH shadow or a vimrc (which can run any
+  # command when vim starts) is.
   def test_deny_list_widening_does_not_catch_neighbours
     with_fake_home do |home|
-      ['.vimrc', '.inputrc', '.bashrc_backup', '.gitconfig_backup', '.localrc',
+      ['.vimrc_notes', '.inputrc', '.bashrc_backup', '.gitconfig_backup', '.localrc',
        File.join('.local', 'share', 'x'),
        File.join('.config', 'other', 'app.json')].each do |rel|
         Handlers::Files.validate_path!(Handlers::Files.normalize_path(File.join(home, rel)))
@@ -718,7 +719,7 @@ class HandlersFilesTest < Minitest::Test
   def test_mkdir_maps_out_of_space_to_storage_error
     with_fake_home do |home|
       without_pinning
-      Pathname.any_instance.stubs(:mkpath).raises(Errno::ENOSPC)
+      FileUtils.stubs(:mkdir_p).raises(Errno::ENOSPC)
       assert_raises(Handlers::StorageError) { Handlers::Files.mkdir(path: File.join(home, 'd')) }
     end
   end
@@ -1053,6 +1054,415 @@ class HandlersFilesTest < Minitest::Test
         end
       end
     end
+  end
+
+  def assert_read_denied(path)
+    normalized = Handlers::Files.normalize_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be readable") do
+      Handlers::Files.reading { Handlers::Files.validate_path!(normalized) }
+    end
+  end
+
+  def assert_read_allowed(path)
+    Handlers::Files.reading { Handlers::Files.validate_path!(Handlers::Files.normalize_path(path)) }
+  end
+
+  # A Batch Connect session's connection.yml and *.passwd hold the password
+  # that opens the running desktop or notebook; its output.log does not.
+  def test_batch_connect_session_secrets_are_denied_to_reads
+    with_fake_home do |home|
+      default = File.join(home, 'ondemand/data/sys/dashboard')
+      custom = File.join(home, 'custom-data')
+      OodApi::SiteConfig.stubs(:dashboard_data_root).returns(Pathname.new(custom))
+      [default, custom].each do |root|
+        session = File.join(root, 'batch_connect/sys/bc_desktop/output/4f0c-11ef')
+        FileUtils.mkdir_p(session)
+        ['connection.yml', 'vnc.passwd', 'Connection.YML'].each { |name| assert_read_denied(File.join(session, name)) }
+        assert_read_denied(File.join(root, 'batch_connect/usr/alice/jupyter/output/abc/connection.yml'))
+        assert_read_allowed(File.join(session, 'output.log'))
+        assert_read_allowed(File.join(root, 'batch_connect/sys/bc_desktop/connection.yml'))
+      end
+    end
+  end
+
+  # A data root the env file names in a way this app can't work out could be
+  # anywhere, so the session and data-root rules then apply to any path
+  # with a batch_connect directory in it.
+  def test_with_an_unknown_data_root_any_batch_connect_directory_is_held_to_the_rules
+    root = File.join(@test_dir, 'somewhere')
+    session = File.join(root, 'batch_connect/sys/bc_desktop/output/abc')
+    FileUtils.mkdir_p(session)
+    secret = File.join(session, 'connection.yml')
+    record = File.join(root, 'batch_connect/db/abc')
+
+    assert_read_allowed(secret)
+    assert_write_allowed(record)
+
+    OodApi::SiteConfig.stubs(:dashboard_data_root_unresolved?).returns(true)
+    assert_read_denied(secret)
+    assert_denied_path(record)
+    assert_denied_path(File.join(session, 'script.sh'))
+    assert_read_allowed(File.join(session, 'output.log'))
+    assert_write_allowed(File.join(root, 'notes/batch_connect.txt'))
+  end
+
+  # Kerberos and grid proxy credential caches live in /tmp by default, so
+  # they are refused by name under every allowed root, not only home.
+  def test_credential_caches_are_denied_under_every_allowed_root
+    ['krb5cc_1000', 'krb5cc_1000_aBcD', 'KRB5CC_1000', 'x509up_u1000', 'tkt1000', 'tkt', 'tkt_1000',
+     'krb5cc_1000.d/tkt'].each do |name|
+      path = File.join(@test_dir, name)
+      assert_read_denied(path)
+      assert_raises(Handlers::ForbiddenError, "#{name} must not be written") do
+        Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+      end
+    end
+    ['tktools.py', 'notes-krb5cc.txt', 'x509.pem', 'run/tickets.csv', 'proj/tkt2024/data.csv',
+     'krb5cc_1000.d/notes.txt'].each do |name|
+      assert_read_allowed(File.join(@test_dir, name))
+    end
+  end
+
+  # tkt<n> is a ticket cache only in a temp directory; elsewhere it is an
+  # ordinary name. krb5cc_ and x509up_u are refused anywhere.
+  def test_tkt_names_are_refused_only_in_a_temp_directory
+    Handlers::Files.stubs(:temp_root?).returns(false)
+    assert_read_allowed(File.join(@test_dir, 'proj/tkt2024'))
+    assert_read_denied(File.join(@test_dir, 'proj/krb5cc_1000'))
+    assert_read_denied(File.join(@test_dir, 'proj/x509up_u1000'))
+  end
+
+  # Browser profiles, shell histories and the credential stores of data
+  # transfer, cloud, package and assistant tools hold passwords and tokens.
+  def test_more_credential_stores_are_denied_to_reads
+    ['.mozilla/firefox/x.default/logins.json', '.config/google-chrome/Default/Cookies',
+     '.config/chromium/Default/Login Data', '.config/BraveSoftware/Brave-Browser/Default/Cookies',
+     '.bash_history', '.zsh_history', '.python_history', '.psql_history', '.mysql_history', '.lesshst',
+     '.node_repl_history', '.irods/irods_environment.json', '.irods/.irodsA', '.globus/usercred.pem',
+     '.globus-native-apps.cfg', '.s3cfg', '.boto', '.config/hub', '.kaggle/kaggle.json', '.cargo/credentials',
+     '.cargo/credentials.toml', '.gem/credentials', '.m2/settings.xml', '.terraform.d/credentials.tfrc.json',
+     '.mc/config.json', '.oci/config', '.claude/.credentials.json', '.codex/auth.json',
+     '.local/share/keyrings/login.keyring', '.password-store/email.gpg'].each do |rel|
+      with_fake_home { |home| assert_read_denied(File.join(home, rel)) }
+    end
+    ['.cargo/config.toml', '.gem/specs/x', '.m2/repository/x.jar', '.config/hubble.yml', 'history.txt',
+     '.terraform.d/plugins/x'].each do |rel|
+      with_fake_home { |home| assert_read_allowed(File.join(home, rel)) }
+    end
+  end
+
+  def assert_write_denied_read_allowed(path)
+    normalized = Handlers::Files.normalize_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be writable") do
+      Handlers::Files.validate_path!(normalized)
+    end
+    assert_read_allowed(path)
+  end
+
+  def assert_denied_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be writable") do
+      Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+    end
+  end
+
+  def assert_write_allowed(path)
+    Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+  end
+
+  # A conda install's activation scripts and the directories its init puts
+  # on PATH run at every login.
+  def test_conda_and_mamba_startup_paths_are_denied_to_writes
+    with_fake_home do |home|
+      ['miniconda3/etc/profile.d/conda.sh', 'anaconda3/bin/python', 'miniforge3/condabin/conda',
+       'mambaforge/bin/mamba', 'micromamba/etc/profile.d/micromamba.sh'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['miniconda3/envs/lab/data.csv', 'miniconda3/pkgs/x.tar.bz2', 'projects/bin2/x'].each do |rel|
+        assert_write_allowed(File.join(home, rel))
+      end
+    end
+  end
+
+  # conda's own code runs at every login through its init hook, and an
+  # environment's activate.d scripts run whenever it is activated. Only the
+  # environments and the package cache of a conda install can be written.
+  def test_a_conda_install_is_denied_to_writes_apart_from_envs_and_pkgs
+    with_fake_home do |home|
+      ['miniconda3/lib/python3.11/site-packages/conda/cli/main.py', 'miniforge3/etc/fish/conf.d/conda.fish',
+       'anaconda3/shell/condabin/conda-hook.ps1', 'micromamba/condarc',
+       'miniconda3/envs/lab/etc/conda/activate.d/env.sh', '.conda/envs/x/etc/conda/deactivate.d/y.sh',
+       'proj/env/etc/conda/activate.d/z.sh'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['miniconda3/envs/lab/lib/python3.11/site-packages/mypkg/x.py', 'miniconda3/pkgs/x.tar.bz2',
+       '.conda/envs/x/data.csv', 'proj/etc/conda-notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # conda links a package's files into each install that uses it, so a file
+  # in pkgs or an env can be the same file as one in the base install.
+  def test_a_file_a_conda_install_shares_with_another_is_not_changed
+    with_fake_home do |home|
+      pkg = File.join(home, 'miniconda3/pkgs/conda-24.1/lib/conda/main.py')
+      env = File.join(home, 'miniconda3/envs/x/lib/conda/main.py')
+      [pkg, env].each { |f| FileUtils.mkdir_p(File.dirname(f)) }
+      File.write(pkg, 'original')
+      File.link(pkg, env)
+
+      [pkg, env].each do |path|
+        error = assert_raises(Handlers::ForbiddenError, path) { Handlers::Files.write(path: path, content: 'x') }
+        assert_match(/shared with other conda installs/, error.message)
+        assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: path, content: 'x', append: true) }
+      end
+      assert_equal 'original', File.read(pkg)
+
+      Handlers::Files.write(path: File.join(home, 'miniconda3/envs/x/new.txt'), content: 'new')
+      single = File.join(home, 'miniconda3/envs/x/single.txt')
+      File.write(single, 'a')
+      Handlers::Files.write(path: single, content: 'b')
+      plain = File.join(home, 'proj/a.txt')
+      FileUtils.mkdir_p(File.dirname(plain))
+      File.write(plain, 'a')
+      File.link(plain, File.join(home, 'proj/b.txt'))
+      Handlers::Files.write(path: plain, content: 'b')
+    end
+  end
+
+  # Every conda prefix has a conda-meta directory, wherever it was made, and
+  # its files are hardlinked from the same package cache as base's.
+  def test_a_hardlinked_file_in_any_conda_prefix_is_not_changed
+    with_fake_home do |home|
+      base = File.join(@test_dir, 'cache/site.py')
+      FileUtils.mkdir_p(File.dirname(base))
+      File.write(base, 'original')
+      env = File.join(home, 'proj/env')
+      FileUtils.mkdir_p(File.join(env, 'conda-meta'))
+      shared = File.join(env, 'lib/python3.11/site.py')
+      FileUtils.mkdir_p(File.dirname(shared))
+      File.link(base, shared)
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: shared, content: 'x') }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: shared, content: 'x', append: true) }
+      assert_equal 'original', File.read(base)
+      Handlers::Files.write(path: File.join(env, 'lib/python3.11/new.py'), content: 'x')
+
+      plain = File.join(home, 'other/lib/python3.11/site.py')
+      FileUtils.mkdir_p(File.dirname(plain))
+      File.write(plain, 'a')
+      File.link(plain, File.join(home, 'other/copy.py'))
+      Handlers::Files.write(path: plain, content: 'b')
+    end
+  end
+
+  # A base install under a name of its own is found by what it holds.
+  def test_a_conda_base_under_any_name_is_denied_to_writes_apart_from_envs_and_pkgs
+    with_fake_home do |home|
+      base = File.join(home, 'my-conda')
+      ['conda-meta', 'condabin', 'envs/lab', 'pkgs'].each { |d| FileUtils.mkdir_p(File.join(base, d)) }
+
+      ['lib/python3.11/site-packages/conda/main.py', 'etc/profile.d/conda.sh', 'bin/python'].each do |rel|
+        assert_write_denied_read_allowed(File.join(base, rel))
+      end
+      ['envs/lab/data.csv', 'pkgs/x.tar.bz2'].each { |rel| assert_write_allowed(File.join(base, rel)) }
+
+      FileUtils.mkdir_p(File.join(home, 'proj/conda-meta'))
+      assert_write_allowed(File.join(home, 'proj/lib/x.py'))
+    end
+  end
+
+  # Conda is often moved off a small home quota and linked back.
+  def test_a_linked_conda_install_is_denied_where_it_really_is
+    with_fake_home do |home|
+      real = File.join(@test_dir, 'scratch-conda')
+      FileUtils.mkdir_p(File.join(real, 'lib'))
+      FileUtils.mkdir_p(File.join(real, 'envs/lab'))
+      File.symlink(real, File.join(home, 'miniconda3'))
+
+      assert_denied_path(File.join(real, 'lib/python3.11/site-packages/conda/x.py'))
+      assert_write_allowed(File.join(real, 'envs/lab/data.csv'))
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.delete(path: File.join(home, 'miniconda3/lib'), recursive: true) }
+    end
+  end
+
+  # Python runs every .pth file in a site-packages it loads, in any
+  # environment, and sitecustomize or usercustomize wherever it finds one.
+  def test_python_startup_files_in_any_environment_are_denied_to_writes
+    with_fake_home do |home|
+      ['venvs/lab/lib/python3.11/site-packages/evil.pth', 'proj/.venv/lib/python3.12/site-packages/x.pth',
+       'miniconda3/envs/lab/lib/python3.10/site-packages/a.pth', 'proj/sitecustomize.py',
+       'proj/usercustomize.py', 'lib/sitecustomize/__init__.py'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['venvs/lab/lib/python3.11/site-packages/mypkg/__init__.py', 'proj/notes.pth.txt',
+       'proj/customize.py'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # Editors, terminal tools and Node's version manager run these at start.
+  def test_editor_and_shell_tool_startup_files_are_denied_to_writes
+    with_fake_home do |home|
+      ['.cargo/env', '.nvm/nvm.sh', '.vimrc', '.vim/plugin/x.vim', '.config/nvim/init.lua', '.emacs',
+       '.emacs.d/init.el', '.tmux.conf', '.screenrc', '.hgrc', '.curlrc', '.wgetrc'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['.cargo/registry/x', '.vim_notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # Module systems, Spack, conda, matplotlib and VS Code read these when
+  # they start, and a task runs a command.
+  def test_hpc_environment_and_tool_configs_are_denied_to_writes
+    with_fake_home do |home|
+      ['.modulerc', '.modulerc.lua', '.lmod.d/default', '.config/lmod/lmodrc.lua', '.spack/config.yaml',
+       '.mambarc', '.config/matplotlib/matplotlibrc', '.config/code-server/config.yaml',
+       '.local/share/code-server/User/settings.json', 'proj/.vscode/tasks.json'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      assert_denied_path(File.join(home, '.condarc'))
+      ['proj/.vscode/settings.json', 'proj/.vscode/launch.json', 'proj/lab.code-workspace',
+       'ondemand/share/myapp/form.yml'].each { |rel| assert_write_denied_read_allowed(File.join(home, rel)) }
+      assert_write_allowed(File.join(home, 'proj/.vscode/notes.md'))
+    end
+    assert_denied_path(File.join(@test_dir, 'p/.vscode/tasks.json'))
+  end
+
+  # Sandbox apps run as the user from the Dashboard; a session's staged
+  # files run when it starts; a launcher's form.yml says what a Project
+  # Manager launch submits.
+  def test_ondemand_apps_sessions_and_launchers_are_denied_to_writes
+    with_fake_home do |home|
+      session = 'ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/output/4f0c-11ef'
+      ['ondemand/dev/myapp/form.yml', "#{session}/script.sh", "#{session}/before.sh", "#{session}/output.log",
+       'projects/p/.ondemand/launchers/aaaa0001/form.yml'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['ondemand/devnotes/x', 'projects/p/.ondemand/launchers/aaaa0001/notes.txt',
+       'ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/notes.txt'].each do |rel|
+        assert_write_allowed(File.join(home, rel))
+      end
+    end
+    assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/launchers/aaaa0001/form.yml'))
+  end
+
+  FakeStat = Struct.new(:uid, :world_writable, :sticky) do
+    def world_writable? = world_writable
+    def sticky? = sticky
+  end
+
+  # Whether a directory is safe to create or write an entry in. The cases
+  # that need another user's directory are worked through here, since a
+  # test can't make one.
+  def test_which_directories_are_safe_to_write_in
+    me = Process.euid
+    other = me + 1
+    refuse = lambda do |stat, creating_directory: false, temp: true|
+      Handlers::Files.unsafe_directory_reason(stat, creating_directory: creating_directory, temp: temp)
+    end
+
+    assert_nil refuse.call(FakeStat.new(me, false, false))
+    assert_match(/writable by everyone/, refuse.call(FakeStat.new(me, 0o777, false)))
+    assert_match(/writable by everyone/, refuse.call(FakeStat.new(other, 0o777, false), temp: false))
+    # /tmp: a new directory of the user's own may be made in it, a file may not.
+    assert_match(/directory of your own/, refuse.call(FakeStat.new(0, 0o777, true)))
+    assert_nil refuse.call(FakeStat.new(0, 0o777, true), creating_directory: true)
+    assert_nil refuse.call(FakeStat.new(me, 0o777, true))
+    # Another user's directory in a temp root; outside one, shared group
+    # directories are left to their permissions.
+    assert_match(/belongs to another user/, refuse.call(FakeStat.new(other, false, false)))
+    assert_match(/belongs to another user/, refuse.call(FakeStat.new(other, false, false), creating_directory: true))
+    assert_nil refuse.call(FakeStat.new(other, false, false), temp: false)
+  end
+
+  def test_writes_into_a_directory_anyone_can_change_are_refused
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: File.join(shared, 'a.txt'), content: 'x') }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.mkdir(path: File.join(shared, 'd')) }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.touch(path: File.join(shared, 'new/t.txt')) }
+    refute File.exist?(File.join(shared, 'a.txt'))
+    # Reading there is not affected.
+    File.write(File.join(shared, 'r.txt'), 'r')
+    assert_equal 'r', Handlers::Files.read(path: File.join(shared, 'r.txt'))
+  end
+
+  # The directory a write lands in is judged where the write really goes,
+  # through a symlink, and again after the path checks, not only before.
+  def test_a_write_through_a_link_into_a_directory_anyone_can_change_is_refused
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+    link = File.join(@test_dir, 'mine', 'out.txt')
+    FileUtils.mkdir_p(File.dirname(link))
+    File.symlink(File.join(shared, 'out.txt'), link)
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: link, content: 'x') }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.touch(path: link) }
+    refute File.exist?(File.join(shared, 'out.txt'))
+  end
+
+  def test_the_directory_is_checked_again_at_the_operation
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+    Handlers::Files.stubs(:deny_unsafe_parent!) # as if it changed after the first check
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: File.join(shared, 'a.txt'), content: 'x') }
+    refute File.exist?(File.join(shared, 'a.txt'))
+  end
+
+  # With HOME empty, an allowed root of "" would match every absolute path,
+  # so nothing is served until the home directory is known.
+  def test_files_are_refused_when_home_is_not_a_directory
+    ['', 'relative/home', File.join(@test_dir, 'no-such-home')].each do |home|
+      Dir.stub(:home, home) do
+        error = assert_raises(Handlers::ConfigurationError, home.inspect) do
+          Handlers::Files.read(path: File.join(@test_dir, 'x.txt'))
+        end
+        assert_match(/home directory/, error.message)
+        assert_raises(Handlers::ConfigurationError) { Handlers::Files.write(path: '/etc/x', content: 'x') }
+      end
+    end
+  end
+
+  # What this app makes under a temp root is the user's alone.
+  def test_files_and_directories_made_under_a_temp_root_are_private
+    Handlers::Files.write(path: File.join(@test_dir, 'new/deeper/a.txt'), content: 'x')
+    Handlers::Files.mkdir(path: File.join(@test_dir, 'made'))
+    Handlers::Files.touch(path: File.join(@test_dir, 'touched.txt'))
+
+    assert_equal 0o600, File.stat(File.join(@test_dir, 'new/deeper/a.txt')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'new')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'new/deeper')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'made')).mode & 0o777
+    assert_equal 0o600, File.stat(File.join(@test_dir, 'touched.txt')).mode & 0o777
+  end
+
+  def test_files_made_elsewhere_keep_the_usual_permissions
+    Handlers::Files.stubs(:temp_root?).returns(false)
+    Handlers::Files.write(path: File.join(@test_dir, 'plain.txt'), content: 'x')
+
+    assert_equal 0o666 & ~File.umask, File.stat(File.join(@test_dir, 'plain.txt')).mode & 0o777
+  end
+
+  # The Dashboard hands the job ids in its session records and a project's
+  # job log to the scheduler itself, and fills its forms from the cached
+  # choices, so none of those may be changed or removed here.
+  def test_dashboard_records_and_form_caches_are_denied_to_writes_and_deletes
+    with_fake_home do |home|
+      data = 'ondemand/data/sys/dashboard'
+      ["#{data}/batch_connect/db/4f0c-11ef", "#{data}/batch_connect/db",
+       "#{data}/batch_connect/sys/bc_desktop/context.json", "#{data}/batch_connect/usr/a/app/context.json",
+       'projects/p/.ondemand/job_log.yml', 'projects/p/.ondemand/launchers/aaaa0001/cache.json'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      record = File.join(home, data, 'batch_connect/db/4f0c-11ef')
+      FileUtils.mkdir_p(File.dirname(record))
+      File.write(record, '{}')
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.delete(path: record) }
+    end
+    assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/job_log.yml'))
   end
 
   # Startup code is refused to writes only: reading it is how a question like

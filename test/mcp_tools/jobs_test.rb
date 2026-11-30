@@ -157,6 +157,8 @@ class GetJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests describe are testuser's, mock_job_info's owner.
+    OodApi::ProcessUser.stubs(:name).returns('testuser')
   end
 
   def test_gets_job
@@ -172,6 +174,24 @@ class GetJobToolTest < Minitest::Test
     assert_includes text, '123'
     assert_includes text, 'sim1'
     assert_includes text, 'drew'
+  end
+
+  # Another user's job, which a scheduler may show to anyone, is described
+  # from the scheduler alone: its script and output aren't opened.
+  def test_another_users_job_is_described_without_reading_its_files
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
+    job = mock_job_info(id: '31', job_owner: 'alice', status: :completed,
+                        native: { state: 'FAILED', work_dir: '/home/alice/p', command: '/home/alice/p/run.sh' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    Handlers::Files.expects(:read).never
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '31').content.first[:text]
+
+    assert_includes text, 'Owner: alice'
+    refute_includes text, 'Last lines'
+    assert_includes text, "This job belongs to alice, so its script and output files aren't read."
   end
 
   def test_error_on_missing_job
@@ -505,6 +525,18 @@ class ListHistoricJobsToolTest < Minitest::Test
                           'A shorter range of days shows them.'
   end
 
+  def test_says_when_accounting_held_more_jobs_than_are_read
+    rows = Array.new(5002) { |i| mock_job_info(id: (1000 + i).to_s, job_owner: OodApi::ProcessUser.name) }
+    adapter = mock('adapter')
+    adapter.stubs(:info_historic).returns(rows)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    @cluster.stubs(:job_config).returns({ adapter: 'pbspro' })
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+    assert_includes text, 'Found 5000 job(s)'
+    assert_includes text, 'the list stops at the 5000 most recent; 2 earlier job(s) were not read'
+  end
+
   def test_looks_back_as_many_days_as_asked
     adapter = mock('adapter')
     adapter.expects(:info_historic).with(has_entry(:opts, has_key(:from))).returns([])
@@ -515,7 +547,7 @@ class ListHistoricJobsToolTest < Minitest::Test
 
     bad = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1', days: 0).to_h
     assert bad[:isError]
-    assert_includes bad[:content].first[:text], 'days must be between 1 and 366'
+    assert_includes bad[:content].first[:text], 'days must be between 1 and 90'
   end
 
   def test_shows_how_each_job_exited_from_accounting
@@ -647,6 +679,8 @@ class CancelJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_cancels_job
@@ -680,6 +714,8 @@ class HoldJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_holds_job
@@ -727,6 +763,8 @@ class ReleaseJobToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'cluster1')
     @clusters = [@cluster]
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    # The jobs these tests act on are drew's.
+    OodApi::ProcessUser.stubs(:name).returns('drew')
   end
 
   def test_releases_job
@@ -766,6 +804,27 @@ class ReleaseJobToolTest < Minitest::Test
   end
 end
 
+# Every job tool holds a job id to the shapes schedulers give out before
+# any scheduler command runs.
+class JobIdToolsTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+
+  def test_a_job_id_that_is_not_one_is_a_tool_error_and_runs_nothing
+    adapter = mock('adapter')
+    ['info', 'info_historic', 'delete', 'hold', 'release'].each { |m| adapter.expects(m).never }
+    cluster = mock_cluster(id: 'cluster1')
+    cluster.stubs(:job_adapter).returns(adapter)
+    OodApi::SiteClusters.stubs(:all).returns([cluster])
+
+    [GetJobTool, CancelJobTool, HoldJobTool, ReleaseJobTool].each do |tool|
+      result = tool.call(server_context: nil, cluster_id: 'cluster1', job_id: '1$(id)')
+      assert result.error?, "#{tool} must refuse the id"
+      assert_match(/not a job id/, result.to_h[:content].first[:text])
+    end
+  end
+end
+
 # What a finished job used against what it asked for, and what to change,
 # from the demo cluster's captured sacct output. The jobs are jesse's, and
 # ood-api runs as jesse.
@@ -801,7 +860,8 @@ class JobEfficiencyToolsTest < Minitest::Test
 
   def get_job_text(job, rows: nil)
     Handlers::Jobs.stubs(:get).returns([job, @cluster])
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, [job.id]).returns(rows || fixture_usage_rows([job.id]))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, [job.id], user: 'jesse')
+                          .returns(rows || fixture_usage_rows([job.id]))
     GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: job.id).to_h[:content].first[:text]
   end
 
@@ -1031,7 +1091,7 @@ class JobEfficiencyToolsTest < Minitest::Test
   def history_text
     @adapter.stubs(:info_historic).returns(history_jobs)
     ids = sacct_job_rows.keys
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, ids).returns(fixture_usage_rows(ids))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, ids, user: 'jesse').returns(fixture_usage_rows(ids))
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
     Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
     ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
@@ -1059,7 +1119,8 @@ class JobEfficiencyToolsTest < Minitest::Test
     jobs = [demo_job('4300073'), demo_job('4300074', owner: 'whimb'), demo_job('4300075', status: :running)]
     @adapter.stubs(:info_historic).returns(jobs)
     Handlers::Jobs.stubs(:historic).returns([jobs, @cluster])
-    Handlers::SlurmCommand.expects(:usage_rows).with(@adapter, ['4300073']).returns(fixture_usage_rows(['4300073']))
+    Handlers::SlurmCommand.expects(:usage_rows).with(@adapter, ['4300073'], user: 'jesse')
+                          .returns(fixture_usage_rows(['4300073']))
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
 

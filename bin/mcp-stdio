@@ -6,10 +6,24 @@
 #
 # Usage: bin/mcp-stdio
 
-# The path this file was started by, with any link in it kept: the name the
-# app is installed under is the name in that path.
+# Before anything else, including starting again with this app's gems:
+# never serve as root or with a borrowed user or group.
+require_relative '../lib/privilege_check'
+OodApi::PrivilegeCheck.refuse!
+
+# The path this file was started by, and the app's real directory.
 script = File.expand_path(__FILE__)
 root = File.expand_path('..', __dir__)
+
+# The name the app is installed under. Passenger names an app after the
+# directory it is served from, which may be a link to the real one, so that
+# name is kept. Any other link, such as one to this script or to its bin
+# directory put somewhere else, does not name the app: its real directory
+# does.
+given = File.dirname(script, 2)
+served_through_link = File.symlink?(given) && !File.symlink?(File.dirname(script)) && !File.symlink?(script) &&
+                      File.realpath(given) == File.realpath(root)
+installed_as = File.basename(served_through_link ? given : File.realpath(root))
 
 # Start once more with this app's own gems. A Passenger app passes its
 # children RUBYOPT, which loads Bundler for the wrong directory before this
@@ -34,7 +48,7 @@ ENV['RACK_ENV'] = 'production' if ENV['RACK_ENV'].to_s.strip.empty?
 require 'bundler/setup'
 require_relative '../lib/site_config'
 
-OodApi::SiteConfig.installed_as!(File.basename(File.dirname(script, 2)))
+OodApi::SiteConfig.installed_as!(installed_as)
 OodApi::SiteConfig.load_app_env!
 
 require_relative '../app/mcp_stdio'
