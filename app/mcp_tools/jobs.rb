@@ -75,7 +75,10 @@ module OodApi
                   'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
                   'its output and errors were written to, with their last lines for a job that is running ' \
                   'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
-                  'they used against what they asked for, with suggested changes'
+                  'they used against what they asked for, with suggested changes. When a finding says a resubmit ' \
+                  'with a change is the next step, or that the script can be edited, say in one sentence that you ' \
+                  'can do it; when the user agrees, call submit_job or the file tools, which show an approval ' \
+                  'card. Sessions are never resubmitted or edited'
       input_schema({
         type:       'object',
         properties: {
@@ -302,7 +305,7 @@ module OodApi
         left_out = jobs.size - shown.size
         note = if left_out.positive?
                  "\nShowing the #{shown.size} most recently submitted; #{left_out} earlier job(s) left out. " \
-                   'Ask for fewer days to see them.'
+                   'A shorter range of days shows them.'
                end
         summary = Efficiency.list_summary(judged)
         "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \

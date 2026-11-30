@@ -235,3 +235,16 @@ class DeleteFileToolTest < Minitest::Test
     assert_includes result[:content].first[:text], 'No space left'
   end
 end
+
+class FindFilesToolNoteTest < Minitest::Test
+  include OodApi::Tools
+
+  def test_a_truncated_search_says_what_would_show_more
+    Handlers::Files.stubs(:find).returns({ matches: [], truncated: true, skipped: 0 })
+
+    text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*.out').to_h[:content].first[:text]
+
+    assert_includes text, 'The search stopped at its limit. A narrower directory would show more.'
+    refute_match(/search a narrower/, text)
+  end
+end

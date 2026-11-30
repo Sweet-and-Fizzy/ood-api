@@ -97,7 +97,7 @@ module OodApi
           "  #{kind}  #{McpText.safe_text(entry.path.to_s)}"
         end
         notes = []
-        notes << 'The search stopped at its limit; search a narrower directory to see more.' if result[:truncated]
+        notes << 'The search stopped at its limit. A narrower directory would show more.' if result[:truncated]
         notes << "#{result[:skipped]} directories could not be searched." if result[:skipped].positive?
         header = "Found #{result[:matches].size} match(es) for #{McpText.safe_text(name)} " \
                  "under #{McpText.safe_text(path)}"

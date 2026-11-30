@@ -44,8 +44,8 @@ module Handlers
     # The failure rules and the session cores note have no threshold a site
     # sets; they are ood-api's own.
     OWN_CREDIT = "(ood-api's rule)"
-    EDIT_OFFER = 'Offer to edit the script.'
-    REPLACE_LINE = "Replace the script's existing memory line rather than adding another."
+    EDIT_NOTE = 'The script can be edited for that.'
+    REPLACE_LINE = "The script's existing memory line should be replaced, not added to."
 
     module_function
 
@@ -305,7 +305,7 @@ module Handlers
 
         with = 'with --mem-per-cpu ' if directive_unknown?
         ", but #{with}the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), " \
-          'so also ask for more CPUs or use a partition with more memory per CPU'
+          'so more CPUs, or a partition with more memory per CPU, are needed'
       end
 
       # A job that completed despite a step running out of memory is told
@@ -328,12 +328,25 @@ module Handlers
 
         "#{oom_lead}#{usage.completed ? 'For next time, it' : 'It'} would ask for about " \
           "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
-          "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
+          "(#{@node_memory_mb}M), so a partition with more memory per node is needed#{oom_offer(' there')}"
       end
 
       def interactive_step(size)
-        "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
-          "form if it has a memory field#{cpu_cap_note}, or choose an option with more memory per node."
+        ask = "#{oom_lead}Next time, #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
+              'form if it has a memory field'
+        cap = session_cap_note
+        return "#{ask}. #{cap}, or an option with more memory per node, would fit." if cap
+
+        "#{ask}, or an option with more memory per node, would fit."
+      end
+
+      # The cap sentence for a session, in what its form offers: CPUs and options.
+      def session_cap_note
+        note = cpu_cap_note
+        return if note.empty?
+
+        need = per_cpu? ? oom_need : oom_cpu_need
+        "The partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so more CPUs on the form"
       end
 
       def cap_fact(cap)
@@ -348,12 +361,12 @@ module Handlers
         what = usage.interactive ? 'session' : 'job'
         lead = "#{usage.completed ? 'For next time, the' : "#{oom_lead}The"} #{what} #{cap_fact(size)}"
         if usage.interactive
-          return "#{lead}; ask for at least #{cpus} CPUs on the session form, or choose an option with more " \
-                 'memory per CPU.'
+          return "#{lead}; at least #{cpus} CPUs on the session form, or an option with more " \
+                 'memory per CPU, would fit.'
         end
 
-        "#{lead}, so ask for --mem-per-cpu=#{size} with --ntasks/--cpus-per-task giving at least #{cpus} CPUs, " \
-          "or use a partition with more memory per CPU#{oom_offer}"
+        "#{lead}, so the request needs --mem-per-cpu=#{size} with --ntasks/--cpus-per-task giving at least " \
+          "#{cpus} CPUs, or a partition with more memory per CPU#{oom_offer}"
       end
 
       def oom_ask(size)
@@ -363,7 +376,9 @@ module Handlers
       end
 
       def ask_next(what)
-        usage.completed ? "For next time, ask for #{what}" : "#{oom_lead}Ask for #{what} next"
+        return "For next time, #{what} is the request to make" if usage.completed
+
+        "#{oom_lead}The next request should be #{what}"
       end
 
       def oom_lead
@@ -374,8 +389,8 @@ module Handlers
 
       def oom_offer(where = '')
         if usage.interactive then '.'
-        elsif usage.completed then ". #{EDIT_OFFER}"
-        else ". Offer to resubmit it#{where} with that change."
+        elsif usage.completed then ". #{EDIT_NOTE}"
+        else ". A resubmit#{where} with that change is the next step."
         end
       end
 
@@ -395,16 +410,19 @@ module Handlers
       # A job that already had the partition's longest limit is not offered
       # a longer one; any other is offered no more than that limit.
       def time_next_step
-        checkpoints = 'have the program save checkpoints so a rerun picks up where it stopped'
-        return "Ask for more time, or #{checkpoints}. Offer to resubmit it with a longer limit." unless @max_time
+        checkpoints = 'the program could save checkpoints so a rerun picks up where it stopped'
+        unless @max_time
+          return "It needs more time, or #{checkpoints}. A resubmit with a longer limit is the next step."
+        end
 
         longest = Findings.clock(@max_time)
         if usage.limit_seconds && usage.limit_seconds >= @max_time
           "It already had the partition's longest limit (#{longest}), so more time isn't available here. " \
-            "#{checkpoints.capitalize}, or use a partition with a longer limit."
+            'A partition with a longer limit, or checkpoints saved by the program so a rerun picks up where it ' \
+            'stopped, is the way forward.'
         else
-          "Ask for more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
-            "Offer to resubmit it with a longer limit, no longer than #{longest}."
+          "It needs more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
+            "A resubmit with a longer limit, no longer than #{longest}, is the next step."
         end
       end
 
@@ -439,8 +457,8 @@ module Handlers
         finding('did_not_run', :strong,
                 summary: no_work_words(idle_nodes),
                 evidence: cpu_evidence, unused: cpu_unused,
-                next_step: "For next time, check the script and the program's settings, such as its input paths " \
-                           "and that it starts work on every node. #{EDIT_OFFER}",
+                next_step: "For next time, the script and the program's settings are worth checking, such as its " \
+                           "input paths and that it starts work on every node. #{EDIT_NOTE}",
                 rule_text: "Didn't run: CPU under #{NO_WORK_PERCENT}%, or a node with no CPU time #{DEFAULTS_CREDIT}.")
       end
 
@@ -473,10 +491,10 @@ module Handlers
 
       def cores_next_step(serial)
         if serial
-          "For next time, it looks like a serial program, so asking for 1 core should be enough. #{EDIT_OFFER}"
+          "For next time, it looks like a serial program, so asking for 1 core should be enough. #{EDIT_NOTE}"
         else
-          "For next time, check the program is told to use all #{usage.cores_asked} cores, such as its thread " \
-            "count or MPI ranks. #{EDIT_OFFER}"
+          "For next time, it is worth checking that the program is told to use all #{usage.cores_asked} " \
+            "cores, such as its thread count or MPI ranks. #{EDIT_NOTE}"
         end
       end
 
@@ -525,8 +543,8 @@ module Handlers
                 summary: gpu_summary, unused: gpu_unused_hours,
                 evidence: "GPU utilization #{Findings.percent(usage.gpu_percent)} across " \
                           "#{Findings.plural(usage.gpus, 'GPU')}#{idle_gpu_words}, from #{usage.source}.",
-                next_step: 'For next time, check the code uses the GPU, for example that it finds the GPU when it ' \
-                           "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_OFFER}",
+                next_step: 'For next time, it is worth checking that the code uses the GPU, for example that it ' \
+                           "finds the GPU when it starts. A smaller GPU or a CPU partition would also do. #{EDIT_NOTE}",
                 rule_text: "GPU unused: any GPU at 0%, or GPU use at or under #{Findings.number(rules.gpu_strong)}%, " \
                            "ranks higher; GPU use at or under #{Findings.number(rules.gpu_plain)}% also counts " \
                            "#{credit(:gpu_strong, :gpu_plain)}.")
@@ -576,7 +594,7 @@ module Handlers
 
       def unused_next_step(size)
         replace = " #{REPLACE_LINE}" if directive_unknown?
-        "For next time, #{memory_ask(size, unused_cpu_size)} still leaves room above the peak.#{replace} #{EDIT_OFFER}"
+        "For next time, #{memory_ask(size, unused_cpu_size)} still leaves room above the peak.#{replace} #{EDIT_NOTE}"
       end
 
       def memory_unused_words(used)
@@ -622,7 +640,7 @@ module Handlers
                       "#{Findings.limit_words(usage.limit_seconds)} limit. A shorter limit can help it start sooner.",
           evidence:   "Ran #{run_clock} of a #{limit} limit (#{Findings.percent(used)}), from #{usage.source}.",
           suggestion: { time: time },
-          next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
+          next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_NOTE}",
           rule_text:  "Time unused: at or under #{Findings.number(rules.time_plain)}% of the limit counts, and at " \
                       "or under #{Findings.number(rules.time_strong)}% ranks higher " \
                       "#{credit(:time_strong, :time_plain)}; the suggestion is the run time × " \
@@ -654,8 +672,8 @@ module Handlers
                 evidence:  "GPU utilization #{Findings.percent(usage.gpu_percent)} over #{run_clock}, " \
                            "from #{usage.source}.",
                 unused:    gpu_unused_hours,
-                next_step: "Next time, start the session without a GPU when the work doesn't need one, or end " \
-                           'the session once the GPU work is done.',
+                next_step: "Next time, a session without a GPU when the work doesn't need one, or one ended " \
+                           'once the GPU work is done, would use less.',
                 rule_text: "Idle session: GPU at or under #{Findings.number(rules.idle_session_gpu)}% over more " \
                            "than #{Findings.number(rules.idle_session_hours)} hours " \
                            "#{credit(:idle_session_gpu, :idle_session_hours)}.")
