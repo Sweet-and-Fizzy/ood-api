@@ -213,20 +213,50 @@ module Handlers
       # what that run completed with, and a script edit rather than a resubmit.
       def for_next_time(finding)
         used = runs.first.usage
-        what = finding.rule == 'out_of_time' ? limit_setting(used) : memory_setting(used)
+        time = finding.rule == 'out_of_time'
         run = used.interactive ? 'session' : 'run'
-        step = "The latest #{run}#{what}, completed; make sure the #{used.interactive ? 'session form' : 'script'} " \
-               'asks for at least that.'
+        step = "The latest #{run}#{time ? limit_setting(used) : memory_setting(used)}"
+        step += setting?(used, time) ? " completed; #{ask_at_least(used)}" : ' completed; keep the setting it used.'
         step += " #{Findings::EDIT_OFFER}" unless used.interactive
-        Findings::Finding.new(**finding.to_h, next_step: step)
+        Findings::Finding.new(**finding.to_h, next_step: step, suggestion: latest_suggestion(used, time))
+      end
+
+      def ask_at_least(used)
+        used.interactive ? 'ask for at least that on the session form.' : 'make sure the script asks for at least that.'
+      end
+
+      def setting?(used, time)
+        time ? used.limit_seconds : used.memory_per_node
+      end
+
+      # What the latest run asked for, in the form the job wrote it: never
+      # less than that, and empty when it isn't known.
+      def latest_suggestion(used, time)
+        return {} unless setting?(used, time)
+        return { time: Findings.clock(used.limit_seconds) } if time
+
+        per_node = Findings.size(used.memory_per_node)
+        per_cpu = per_unit(used, used.cores_asked)
+        case used.memory_directive
+        when 'mem-per-cpu' then per_cpu ? { mem_per_cpu: per_cpu } : {}
+        when 'mem-per-gpu' then (per_gpu = per_unit(used, used.gpus)) ? { mem_per_gpu: per_gpu } : {}
+        when nil then { mem: per_node, mem_per_cpu: per_cpu }.compact
+        else { mem: per_node }
+        end
+      end
+
+      def per_unit(used, count)
+        return unless count.to_i.positive? && used.nodes.to_i.positive?
+
+        Findings.size(used.memory_per_node.to_f * used.nodes / count)
       end
 
       def memory_setting(used)
-        used.memory_per_node ? ", at #{request_words(used)}" : ''
+        used.memory_per_node ? ", at #{request_words(used)}," : ''
       end
 
       def limit_setting(used)
-        used.limit_seconds ? ", with a #{Findings.limit_words(used.limit_seconds)} limit" : ''
+        used.limit_seconds ? ", with a #{Findings.limit_words(used.limit_seconds)} limit," : ''
       end
 
       # A copy of the finding, saying at what request the job got through,

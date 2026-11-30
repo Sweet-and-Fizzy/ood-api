@@ -120,8 +120,9 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     step = check.items.first[:findings].first.next_step
 
-    assert_match(/The latest run, with a 4-hour limit, completed; make sure the script asks for at least that\./, step)
-    assert_match(/Offer to edit the script\.\z/, step)
+    assert_equal 'The latest run, with a 4-hour limit, completed; make sure the script asks for at least that. ' \
+                 'Offer to edit the script.', step
+    assert_equal({ time: '4:00:00' }, check.items.first[:findings].first.suggestion)
     refute_match(/resubmit/i, step)
   end
 
@@ -132,7 +133,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     step = check.items.first[:findings].first.next_step
 
     assert_match(/Offer to resubmit it with that change\.\z/, step)
-    assert_match(/runs at 1G completed|run at 1G completed/, step)
+    assert_match(/The runs at 1G completed\./, step)
   end
 
   def test_a_session_failure_a_later_run_fixed_gets_neither_offer
@@ -143,6 +144,28 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
     refute_match(/resubmit|Offer to edit/i, step)
     assert_match(/The latest session, at 1G, completed/, step)
+  end
+
+  # The failed run's grow figure (512M x 1.5 or peak x 2) is below what the
+  # latest run asked for; the suggestion must not push back under it.
+  def test_a_failure_a_later_run_fixed_suggests_no_less_than_the_latest_request
+    history(usage('103', name: 'sim', request: 2 * GIB, peak: 700 * MIB),
+            usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB))
+
+    finding = check.items.first[:findings].first
+
+    assert_equal({ mem: '2G' }, finding.suggestion)
+    assert_match(/The latest run, at 2G, completed/, finding.next_step)
+  end
+
+  def test_a_fixed_failure_with_no_figure_for_the_latest_run_keeps_its_setting
+    history(usage('103', name: 'sim', request: GIB, peak: 700 * MIB, memory_per_node: nil),
+            usage('102', name: 'sim', state: 'OUT_OF_MEMORY', request: 256 * MIB, peak: 256 * MIB))
+
+    finding = check.items.first[:findings].first
+
+    assert_equal 'The latest run completed; keep the setting it used. Offer to edit the script.', finding.next_step
+    assert_empty finding.suggestion
   end
 
   def test_recent_job_ids_are_plain_ids_most_recent_first
