@@ -423,12 +423,41 @@ class HandlersFindingsTest < Minitest::Test
                  'Offer to resubmit it with a longer limit.', f.next_step
   end
 
-  def test_per_cpu_oom_is_capped_at_the_partitions_memory_per_cpu
-    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
-                   directive: 'mem-per-cpu'), max_mem_per_cpu: gib(4))
-    assert_equal({ mem_per_cpu: '4G' }, f.suggestion)
-    assert_match(/the partition allows at most 4G per CPU \(this needs 8G\)/, f.next_step)
+  def per_cpu_oom(max_mem_per_cpu:, **given)
+    only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
+               directive: 'mem-per-cpu', **given), max_mem_per_cpu: max_mem_per_cpu)
+  end
+
+  def test_per_cpu_oom_with_a_cap_above_the_request_is_capped
+    f = per_cpu_oom(max_mem_per_cpu: gib(6))
+    assert_equal({ mem_per_cpu: '6G' }, f.suggestion)
+    assert_match(/Ask for --mem-per-cpu=6G next/, f.next_step)
+    assert_match(/the partition allows at most 6G per CPU \(this needs 8G\)/, f.next_step)
     assert_match(/more CPUs/, f.next_step)
+  end
+
+  def test_per_cpu_oom_already_at_the_cap_asks_for_more_cpus
+    f = per_cpu_oom(max_mem_per_cpu: gib(4))
+    assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
+    refute_match(/Ask for --mem-per-cpu=4G next/, f.next_step)
+    assert_match(/already asks for the partition's most memory per CPU \(4G\)/, f.next_step)
+    assert_match(/--mem-per-cpu=4G with --ntasks\/--cpus-per-task giving at least 4 CPUs, or use a partition with more/,
+                 f.next_step)
+    assert_match(/Offer to resubmit it with that change\.\z/, f.next_step)
+  end
+
+  def test_per_cpu_oom_with_a_cap_below_the_request_never_suggests_less_than_the_request
+    f = per_cpu_oom(max_mem_per_cpu: gib(3))
+    assert_equal 4, f.suggestion[:mem_per_cpu].to_i
+    assert_operator f.suggestion[:cpus], :>=, 4
+    refute_match(/--mem-per-cpu=3G/, f.next_step)
+  end
+
+  def test_a_completed_per_cpu_oom_at_the_cap_offers_the_edit
+    f = per_cpu_oom(max_mem_per_cpu: gib(4), state: 'COMPLETED', step_states: ['COMPLETED', 'OUT_OF_MEMORY'])
+    assert_equal({ mem_per_cpu: '4G', cpus: 4 }, f.suggestion)
+    assert_match(/\AFor next time, /, f.next_step)
+    assert_includes f.next_step, Handlers::Findings::EDIT_OFFER
   end
 
   def test_per_cpu_oom_under_the_cap_is_unchanged
@@ -440,10 +469,24 @@ class HandlersFindingsTest < Minitest::Test
 
   def test_unknown_directive_oom_caps_the_per_cpu_form_only
     f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
-                   directive: nil), max_mem_per_cpu: gib(4))
-    assert_equal({ mem: '16G', mem_per_cpu: '4G' }, f.suggestion)
-    assert_match(/--mem=16G \(or --mem-per-cpu=4G/, f.next_step)
-    assert_match(/allows at most 4G per CPU \(this needs 8G\)/, f.next_step)
+                   directive: nil), max_mem_per_cpu: gib(6))
+    assert_equal({ mem: '16G', mem_per_cpu: '6G' }, f.suggestion)
+    assert_match(/--mem=16G \(or --mem-per-cpu=6G/, f.next_step)
+    assert_match(/allows at most 6G per CPU \(this needs 8G\)/, f.next_step)
+    assert_operator f.next_step.index('allows at most'), :<, f.next_step.index('Replace the script')
+  end
+
+  def test_unknown_directive_oom_at_the_cap_offers_no_per_cpu_size_that_died
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2, directive: nil),
+             max_mem_per_cpu: gib(4))
+    assert_equal({ mem: '16G' }, f.suggestion)
+    refute_match(/--mem-per-cpu=4G/, f.next_step)
+  end
+
+  def test_unknown_directive_evidence_names_no_flag
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(10), peak: gib(10), run: 60, cores_asked: 2, directive: nil))
+    assert_match(/requested 10G, peak/, f.evidence)
+    refute_match(/\(--mem\)/, f.evidence)
   end
 
   def test_a_job_that_never_started_gets_no_findings

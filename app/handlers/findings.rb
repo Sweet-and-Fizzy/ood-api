@@ -200,7 +200,7 @@ module Handlers
         size = oom_size
         finding('out_of_memory', :strong,
                 failure: true, summary: oom_summary, evidence: "#{reason}. #{memory_evidence}",
-                next_step: oom_next_step(size), suggestion: size ? memory_suggestion(size, oom_cpu_size) : {},
+                next_step: oom_next_step(size), suggestion: size ? oom_suggestion(size) : {},
                 rule_text: 'Out of memory: the job or a step ended OUT_OF_MEMORY, a step was stopped by Slurm ' \
                            "at or above its memory request, or slurmstepd reported a memory kill #{OWN_CREDIT}; " \
                            'the next request is the larger of the request × 1.5 and the peak × 2, rounded up ' \
@@ -263,11 +263,28 @@ module Handlers
       end
 
       # A per-CPU size cut to the partition's MaxMemPerCPU, which Slurm
-      # would not give more than.
+      # would not give more than; never below the request per CPU that died.
       def cap_per_cpu(size)
         return size unless over_cpu_cap?(size)
 
-        cpu_cap_text
+        at_cap? ? Findings.memory_request(request_unit) : cpu_cap_text
+      end
+
+      # A per-CPU job whose request is already at the partition's most per
+      # CPU, with a need above it: more memory can only come from more CPUs.
+      def at_cap?
+        need = per_cpu? && oom_need
+        !!(need && request_unit && over_cpu_cap?(need) && @max_mem_per_cpu <= request_unit)
+      end
+
+      def cpus_for_need(size)
+        (Jobs.memory_bytes(oom_need) * usage.cores_asked / Jobs.memory_bytes(size)).ceil
+      end
+
+      def oom_suggestion(size)
+        return memory_suggestion(size, oom_cpu_size) unless at_cap?
+
+        { mem_per_cpu: size, cpus: cpus_for_need(size) }
       end
 
       def over_cpu_cap?(size)
@@ -284,7 +301,7 @@ module Handlers
         need = per_cpu? ? oom_need : oom_cpu_need
         return '' unless need && over_cpu_cap?(need)
 
-        ", but the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so also ask for " \
+        ", but #{'with --mem-per-cpu ' if directive_unknown?}the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so also ask for " \
           'more CPUs or use a partition with more memory per CPU'
       end
 
@@ -292,7 +309,9 @@ module Handlers
       # what to change for next time and offered a script edit, since only
       # a failed job is offered a resubmit.
       def oom_next_step(size)
-        if size && beyond_node?(size)
+        if size && at_cap?
+          at_cap_step(size)
+        elsif size && beyond_node?(size)
           "#{oom_lead}#{usage.completed ? 'For next time, it' : 'It'} would ask for about " \
             "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
             "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
@@ -306,10 +325,24 @@ module Handlers
         end
       end
 
+      def at_cap_step(size)
+        cpus = cpus_for_need(size)
+        what = usage.interactive ? 'session' : 'job'
+        lead = usage.completed ? 'For next time, the' : "#{oom_lead}The"
+        if usage.interactive
+          return "#{lead} #{what} already asks for the partition's most memory per CPU (#{size}); ask for at " \
+                 "least #{cpus} CPUs on the session form, or choose an option with more memory per CPU."
+        end
+
+        "#{lead} #{what} already asks for the partition's most memory per CPU (#{size}), so ask for " \
+          "--mem-per-cpu=#{size} with --ntasks/--cpus-per-task giving at least #{cpus} CPUs, or use a " \
+          "partition with more memory per CPU#{oom_offer}"
+      end
+
       def oom_ask(size)
         replace = ". #{REPLACE_LINE.chomp('.')}" if directive_unknown?
         "#{ask_next(memory_ask(size, oom_cpu_size))}, the larger of the request × 1.5 and the peak × 2" \
-          "#{replace}#{cpu_cap_note}"
+          "#{cpu_cap_note}#{replace}"
       end
 
       def ask_next(what)
@@ -660,9 +693,14 @@ module Handlers
         size if Jobs.memory_bytes(size) < request_cpu
       end
 
+      # Never a per-CPU size at or below the request per CPU that died, which
+      # the partition's cap would otherwise give.
       def oom_cpu_size
         need = oom_cpu_need
-        need && cap_per_cpu(need)
+        return unless need
+        return if over_cpu_cap?(need) && @max_mem_per_cpu <= request_cpu
+
+        cap_per_cpu(need)
       end
 
       def oom_cpu_need
@@ -757,7 +795,7 @@ module Handlers
       end
 
       def request_evidence
-        if request_unit then "requested #{request_words} (#{memory_flag})"
+        if request_unit then "requested #{request_words}#{" (#{memory_flag})" unless directive_unknown?}"
         elsif no_gpu_count? && usage.memory_per_node
           "requested #{Findings.size(usage.memory_per_node)} per node (--mem-per-gpu), with no GPU count recorded"
         else
