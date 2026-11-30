@@ -589,10 +589,11 @@ module Handlers
       raise ValidationError, 'script.content must be a string' unless script_content.is_a?(String)
       raise ValidationError, 'script.content cannot be empty' if script_content.strip.empty?
 
-      # /tmp unless the site's file allowlist excludes it.
+      # The user's home when none is given, as for sbatch run from a login
+      # shell, not /tmp, where anyone can make a file of the same name first.
       # An empty workdir means the same as none given.
       workdir = nil if workdir.to_s.scrub.strip.empty?
-      workdir ||= Files.path_allowed?('/tmp') ? '/tmp' : Dir.home
+      workdir ||= Dir.home
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
 
       # The scheduler writes to these paths as the user, so they are subject to
@@ -605,7 +606,9 @@ module Handlers
       # the link's target to the kernel, so passing the raw string on would
       # submit a path the check never saw.
       workdir = job_path!(workdir)
+      shared_directory_check!(workdir)
       options = with_checked_paths(cluster, workdir, options)
+      [:output_path, :error_path].each { |key| Files.deny_unsafe_parent!(Pathname.new(options[key])) if options[key] }
 
       script = build_script(script_content, workdir, options)
       job_id = Handlers.with_adapter(cluster, 'submit job') do
@@ -613,6 +616,16 @@ module Handlers
       end
 
       [info_after_submit(cluster, job_id), cluster]
+    end
+
+    # The working directory is where the job writes, so it is held to the
+    # rules for a directory something is written in: if it exists here, it
+    # is checked itself, and otherwise the one it would be made in.
+    def self.shared_directory_check!(workdir)
+      path = Pathname.new(workdir)
+      return Files.deny_unsafe_directory!(path) if path.directory?
+
+      Files.deny_unsafe_parent!(path, creating_directory: true)
     end
 
     SUBMIT_DIRECTORY = Mutex.new

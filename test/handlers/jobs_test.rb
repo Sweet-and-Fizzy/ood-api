@@ -1089,6 +1089,37 @@ class HandlersJobsTest < Minitest::Test
     Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash', workdir: '')
   end
 
+  # A job with no working directory runs in the user's home, not in /tmp,
+  # where anyone can put a file of the same name first.
+  def test_a_job_with_no_workdir_runs_in_home
+    with_fake_home do |home|
+      seen = nil
+      @adapter.expects(:submit).with { |script| seen = [script.workdir.to_s, script.output_path.to_s] }.returns('300')
+      @adapter.stubs(:info).returns(mock_job_info(id: '300'))
+
+      Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash')
+
+      assert_equal [home, File.join(home, 'slurm-%j.out')], seen
+    end
+  end
+
+  # Anyone can replace what is in a directory that is writable by everyone
+  # without the sticky bit, so a job isn't run from one.
+  def test_a_workdir_anyone_can_change_is_refused
+    with_fake_home do |home|
+      shared = File.join(home, 'shared')
+      FileUtils.mkdir_p(shared)
+      File.chmod(0o777, shared)
+      @adapter.expects(:submit).never
+
+      error = assert_raises(Handlers::ForbiddenError) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                              workdir: shared)
+      end
+      assert_match(/writable by everyone/, error.message)
+    end
+  end
+
   def test_a_workdir_that_is_not_utf8_is_refused_not_crashed_on
     assert_raises(Handlers::ValidationError) do
       Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',

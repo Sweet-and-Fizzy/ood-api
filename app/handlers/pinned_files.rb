@@ -34,12 +34,12 @@ module Handlers
     end
 
     def self.write(path, content, append:)
-      with_target(path, create_parents: true) do |dir, name, _real, stat|
+      with_target(path, create_parents: true) do |dir, name, real, stat|
         raise ValidationError, 'Cannot write to directory' if stat&.directory?
         raise ValidationError, 'Not a regular file' if stat && !stat.file?
 
         flags = File::WRONLY | File::CREAT | OPEN_SAFELY | (append ? File::APPEND : 0)
-        File.open(dir.entry(name), flags) do |file|
+        File.open(dir.entry(name), flags, Files.creation_modes(real).first) do |file|
           raise ValidationError, 'Not a regular file' unless file.stat.file?
 
           Files.deny_inode!(file.stat)
@@ -60,10 +60,10 @@ module Handlers
     end
 
     def self.mkdir(path)
-      pin(path, create_parents: true) do |dir, name, _real|
+      pin(path, create_parents: true) do |dir, name, real|
         raise ValidationError, 'Path already exists' if dir.lstat(name)
 
-        Dir.mkdir(dir.entry(name))
+        Dir.mkdir(dir.entry(name), Files.creation_modes(real).last)
       end
     end
 
@@ -72,8 +72,11 @@ module Handlers
     # but cannot open is still touched, and an entry swapped for a symlink
     # after it was looked at changes nothing but the link.
     def self.touch(path)
-      with_target(path) do |dir, name, _real, stat|
-        next File.open(dir.entry(name), File::WRONLY | File::CREAT | OPEN_SAFELY, &:close) if stat.nil?
+      with_target(path) do |dir, name, real, stat|
+        if stat.nil?
+          next File.open(dir.entry(name), File::WRONLY | File::CREAT | OPEN_SAFELY, Files.creation_modes(real).first,
+                         &:close)
+        end
         raise ValidationError, 'Not a regular file' unless stat.file? || stat.directory?
 
         Files.deny_inode!(stat) if stat.file?
@@ -164,7 +167,7 @@ module Handlers
         # Checked before it is created, so a refused request leaves no
         # directory behind.
         Files.validate_real!(dir.real + part)
-        deeper = dir.descend(part, create: true)
+        deeper = dir.descend(part, create: true, mode: Files.creation_modes(dir.real + part).last)
         dir.close
         dir = deeper
       end

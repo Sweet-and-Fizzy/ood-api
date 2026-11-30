@@ -719,7 +719,7 @@ class HandlersFilesTest < Minitest::Test
   def test_mkdir_maps_out_of_space_to_storage_error
     with_fake_home do |home|
       without_pinning
-      Pathname.any_instance.stubs(:mkpath).raises(Errno::ENOSPC)
+      FileUtils.stubs(:mkdir_p).raises(Errno::ENOSPC)
       assert_raises(Handlers::StorageError) { Handlers::Files.mkdir(path: File.join(home, 'd')) }
     end
   end
@@ -1206,6 +1206,69 @@ class HandlersFilesTest < Minitest::Test
        'projects/p/.ondemand/launchers/aaaa0001/notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
     end
     assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/launchers/aaaa0001/form.yml'))
+  end
+
+  FakeStat = Struct.new(:uid, :world_writable, :sticky) do
+    def world_writable? = world_writable
+    def sticky? = sticky
+  end
+
+  # Whether a directory is safe to create or write an entry in. The cases
+  # that need another user's directory are worked through here, since a
+  # test can't make one.
+  def test_which_directories_are_safe_to_write_in
+    me = Process.euid
+    other = me + 1
+    refuse = lambda do |stat, creating_directory: false, temp: true|
+      Handlers::Files.unsafe_directory_reason(stat, creating_directory: creating_directory, temp: temp)
+    end
+
+    assert_nil refuse.call(FakeStat.new(me, false, false))
+    assert_match(/writable by everyone/, refuse.call(FakeStat.new(me, 0o777, false)))
+    assert_match(/writable by everyone/, refuse.call(FakeStat.new(other, 0o777, false), temp: false))
+    # /tmp: a new directory of the user's own may be made in it, a file may not.
+    assert_match(/directory of your own/, refuse.call(FakeStat.new(0, 0o777, true)))
+    assert_nil refuse.call(FakeStat.new(0, 0o777, true), creating_directory: true)
+    assert_nil refuse.call(FakeStat.new(me, 0o777, true))
+    # Another user's directory in a temp root; outside one, shared group
+    # directories are left to their permissions.
+    assert_match(/belongs to another user/, refuse.call(FakeStat.new(other, false, false)))
+    assert_match(/belongs to another user/, refuse.call(FakeStat.new(other, false, false), creating_directory: true))
+    assert_nil refuse.call(FakeStat.new(other, false, false), temp: false)
+  end
+
+  def test_writes_into_a_directory_anyone_can_change_are_refused
+    shared = File.join(@test_dir, 'shared')
+    FileUtils.mkdir_p(shared)
+    File.chmod(0o777, shared)
+
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: File.join(shared, 'a.txt'), content: 'x') }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.mkdir(path: File.join(shared, 'd')) }
+    assert_raises(Handlers::ForbiddenError) { Handlers::Files.touch(path: File.join(shared, 'new/t.txt')) }
+    refute File.exist?(File.join(shared, 'a.txt'))
+    # Reading there is not affected.
+    File.write(File.join(shared, 'r.txt'), 'r')
+    assert_equal 'r', Handlers::Files.read(path: File.join(shared, 'r.txt'))
+  end
+
+  # What this app makes under a temp root is the user's alone.
+  def test_files_and_directories_made_under_a_temp_root_are_private
+    Handlers::Files.write(path: File.join(@test_dir, 'new/deeper/a.txt'), content: 'x')
+    Handlers::Files.mkdir(path: File.join(@test_dir, 'made'))
+    Handlers::Files.touch(path: File.join(@test_dir, 'touched.txt'))
+
+    assert_equal 0o600, File.stat(File.join(@test_dir, 'new/deeper/a.txt')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'new')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'new/deeper')).mode & 0o777
+    assert_equal 0o700, File.stat(File.join(@test_dir, 'made')).mode & 0o777
+    assert_equal 0o600, File.stat(File.join(@test_dir, 'touched.txt')).mode & 0o777
+  end
+
+  def test_files_made_elsewhere_keep_the_usual_permissions
+    Handlers::Files.stubs(:temp_root?).returns(false)
+    Handlers::Files.write(path: File.join(@test_dir, 'plain.txt'), content: 'x')
+
+    assert_equal 0o666 & ~File.umask, File.stat(File.join(@test_dir, 'plain.txt')).mode & 0o777
   end
 
   # Startup code is refused to writes only: reading it is how a question like

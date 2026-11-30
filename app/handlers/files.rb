@@ -327,20 +327,86 @@ module Handlers
       raise PayloadTooLargeError, "Content too large (max #{MAX_FILE_WRITE} bytes)" if content.bytesize > MAX_FILE_WRITE
 
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.write(p, content, append: append) }
+        inside_root(writable_path(path)).tap { |p| backend.write(p, content, append: append) }
       end
     end
 
     def self.mkdir(path:)
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.mkdir(p) }
+        inside_root(writable_path(path, directory: true)).tap { |p| backend.mkdir(p) }
       end
     end
 
     def self.touch(path:)
       translating_errors do
-        inside_root(checked_path(path)).tap { |p| backend.touch(p) }
+        inside_root(writable_path(path)).tap { |p| backend.touch(p) }
       end
+    end
+
+    # A checked path whose directory is also safe to create or change an
+    # entry in.
+    def self.writable_path(path, directory: false)
+      checked_path(path).tap { |p| deny_unsafe_parent!(p, creating_directory: directory) }
+    end
+
+    # --- shared directories ---
+
+    # The temp roots, where every user can create files.
+    def self.temp_roots
+      [Pathname.new('/tmp'), Pathname.new(Dir.tmpdir)].map { |root| root.exist? ? root.realpath : root }.uniq
+    end
+
+    def self.temp_root?(path)
+      real = resolved_destination(Pathname.new(path.to_s))
+      temp_roots.any? { |root| path_under?(real, root) }
+    end
+
+    # Why an entry should not be made or changed in a directory, or nil when
+    # it may. Anyone can replace what is in a directory writable by everyone
+    # without the sticky bit. In one with the sticky bit, such as /tmp,
+    # anyone can make a name first, so only a new directory, which is then
+    # the user's own, may be made there and files go in a directory of the
+    # user's own. In a temp root, another user's directory is refused too.
+    # Elsewhere, such as a project directory a group shares, a directory
+    # owned by someone else is left to its permissions.
+    #
+    # @param stat [File::Stat] the directory's
+    # @param creating_directory [Boolean] whether the entry made in it is a new directory
+    # @param temp [Boolean] whether the directory is in a temp root
+    def self.unsafe_directory_reason(stat, creating_directory:, temp:)
+      if stat.world_writable?
+        return 'is writable by everyone without the sticky bit' unless stat.sticky?
+        return nil if stat.uid == Process.euid || creating_directory
+
+        return 'is shared by every user; put the file in a directory of your own inside it'
+      end
+      return nil if stat.uid == Process.euid || !temp
+
+      'belongs to another user'
+    end
+
+    # Refuses a change in the directory `path` would be made in: its parent,
+    # or the nearest one that exists, under which a directory is made first.
+    def self.deny_unsafe_parent!(path, creating_directory: false)
+      parent = path.parent
+      existing = parent
+      existing = existing.parent until existing.exist? || existing.root?
+      deny_unsafe_directory!(existing, creating_directory: creating_directory || existing != parent)
+    end
+
+    def self.deny_unsafe_directory!(dir, creating_directory: false)
+      real = dir.realpath
+      reason = unsafe_directory_reason(real.stat, creating_directory: creating_directory, temp: temp_root?(real))
+      raise ForbiddenError, "Access denied: #{real} #{reason}" if reason
+    end
+
+    # Permissions for what this app creates: private in a temp root, where
+    # other users could otherwise read it, and the usual ones elsewhere,
+    # which the umask then narrows.
+    #
+    # @return [Array(Integer, Integer)] the file mode and the directory mode
+    def self.creation_modes(path)
+      temp_root?(path) ? [0o600, 0o700] : [0o666, 0o777]
     end
 
     def self.delete(path:, recursive: false)

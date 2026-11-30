@@ -77,10 +77,10 @@ module Handlers
     # in that position is refused rather than followed.
     #
     # @return [PinnedDir]
-    def descend(name, create: false)
+    def descend(name, create: false, mode: 0o777)
       if create
         begin
-          Dir.mkdir(entry(name))
+          Dir.mkdir(entry(name), mode)
         rescue Errno::EEXIST
           nil
         end
