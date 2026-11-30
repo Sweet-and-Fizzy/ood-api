@@ -950,6 +950,26 @@ module Handlers
         raise ForbiddenError, "Access denied: #{rel} is not accessible through this API"
       end
       deny_session_files!(requested, resolved)
+      deny_credential_caches!(requested, resolved)
+    end
+
+    # Kerberos ticket caches (krb5cc_*, and the older tkt<uid>) and grid
+    # proxy certificates (x509up_u*), which sit in /tmp by default and act
+    # as the user's login to other hosts. Refused by name anywhere, in any
+    # component of the path. `tkt` counts only alone or followed by a digit
+    # or `_`, so a file such as tktools.py is not caught. Only the part of
+    # the path below its allowed root is looked at, so an account or home
+    # directory whose name happens to match doesn't shut everything off.
+    CREDENTIAL_CACHE = /\A(?:krb5cc_|x509up_u|tkt(?:[0-9_]|\z))/i
+
+    def self.deny_credential_caches!(*paths)
+      roots = allowed_path_roots
+      paths.uniq.each do |path|
+        root = roots.select { |candidate| path_under?(path, candidate) }.max_by { |candidate| candidate.to_s.length }
+        parts = root ? path.relative_path_from(root).each_filename.to_a : [path.basename.to_s]
+        name = parts.find { |part| CREDENTIAL_CACHE.match?(part) }
+        raise ForbiddenError, "Access denied: #{name} is a credential cache and not accessible through this API" if name
+      end
     end
 
     # A Batch Connect session's directory under the Dashboard's data root:

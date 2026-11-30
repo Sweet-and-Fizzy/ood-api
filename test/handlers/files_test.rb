@@ -1084,6 +1084,22 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # Kerberos and grid proxy credential caches live in /tmp by default, so
+  # they are refused by name under every allowed root, not only home.
+  def test_credential_caches_are_denied_under_every_allowed_root
+    ['krb5cc_1000', 'krb5cc_1000_aBcD', 'KRB5CC_1000', 'x509up_u1000', 'tkt1000', 'tkt', 'tkt_1000',
+     'krb5cc_1000.d/tkt'].each do |name|
+      path = File.join(@test_dir, name)
+      assert_read_denied(path)
+      assert_raises(Handlers::ForbiddenError, "#{name} must not be written") do
+        Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+      end
+    end
+    ['tktools.py', 'notes-krb5cc.txt', 'x509.pem', 'run/tickets.csv'].each do |name|
+      assert_read_allowed(File.join(@test_dir, name))
+    end
+  end
+
   # Startup code is refused to writes only: reading it is how a question like
   # "why won't my package import" gets answered.
   def test_startup_code_can_be_read_but_not_written
