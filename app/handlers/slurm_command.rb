@@ -59,33 +59,40 @@ module Handlers
     # refuses the whole request when asked for it, so a call that gives
     # nothing is asked again without it. A failed call gives no rows.
     #
+    # Only `user`'s jobs are kept; with no user, nothing is asked for.
+    #
     # @return [Hash] { jobs: { id => row }, steps: { job id => [step rows] } }
-    def usage_rows(adapter, job_ids, user: nil)
+    def usage_rows(adapter, job_ids, user:)
       jobs = {}
       steps = {}
+      return { jobs: jobs, steps: steps } if user.to_s.empty?
+
       job_ids.map(&:to_s).grep(JOB_ID).uniq.each_slice(BATCH) do |ids|
         found = usage_jobs(adapter, ids, user)
-        sacct_rows(adapter, ids, STEP_FIELDS).each do |row|
-          job, part = row['JobID'].split('.', 2)
-          if part
-            (steps[job] ||= []) << row
-          elsif found[job]
-            found[job]['TotalCPU'] = row['TotalCPU']
-          end
-        end
+        sacct_rows(adapter, ids, STEP_FIELDS).each { |row| merge_step(row, found, steps) }
         jobs.merge!(found)
       end
       { jobs: jobs, steps: steps }
     end
 
+    # A step row goes with its job's steps; the job's own row gives the job
+    # its TotalCPU.
+    def merge_step(row, found, steps)
+      job, part = row['JobID'].split('.', 2)
+      if part
+        (steps[job] ||= []) << row
+      elsif found[job]
+        found[job]['TotalCPU'] = row['TotalCPU']
+      end
+    end
+
     # Requeued jobs can list one id more than once; the last row stands.
-    # Given a user, only that user's rows are kept, before the last is
-    # chosen, so another user's row for the same id can't push theirs out.
-    def usage_jobs(adapter, ids, user = nil)
+    # Only the user's rows are kept, before the last is chosen, so another
+    # user's row for the same id can't push theirs out.
+    def usage_jobs(adapter, ids, user)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS, jobs_only: true)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS - ['SubmitLine'], jobs_only: true) if rows.empty?
-      rows = rows.select { |row| row['User'] == user.to_s } if user
-      rows.to_h { |row| [row['JobID'], row] }
+      rows.select { |row| row['User'] == user.to_s }.to_h { |row| [row['JobID'], row] }
     end
 
     # Rows as Hashes of field name to value. The last field takes any

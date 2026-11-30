@@ -208,7 +208,7 @@ class HandlersJobUsageTest < Minitest::Test
   def test_failing_sacct_gives_no_usage_and_no_error
     Handlers::SlurmCommand.stubs(:run).returns(nil)
     assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['1', '2']))
-    assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['1']))
+    assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['1'], user: 'jesse'))
   end
 
   def test_pending_and_running_rows_are_skipped
@@ -277,7 +277,7 @@ class HandlersJobUsageTest < Minitest::Test
       sizes << args[1].split(',').size if args.include?('-X')
       true
     end.returns(nil)
-    Handlers::SlurmCommand.usage_rows(@adapter, ids)
+    Handlers::SlurmCommand.usage_rows(@adapter, ids, user: 'jesse')
     # Each batch is asked with SubmitLine, then again without it when that gave nothing.
     assert_equal [200, 200, 200, 200, 50, 50], sizes
   end
@@ -301,6 +301,18 @@ class HandlersJobUsageTest < Minitest::Test
 
     assert_equal ['8'], usage.keys
     assert_equal 'COMPLETED', usage['8'].state
+  end
+
+  # With no user to keep rows for, every row would be kept, so none are
+  # asked for.
+  def test_no_usage_is_looked_up_without_a_user
+    Handlers::SlurmCommand.expects(:run).never
+    Handlers::Files.expects(:read).never
+
+    [nil, ''].each do |user|
+      assert_equal({}, Handlers::Jobs.usage_for(@cluster, ['6'], user: user))
+      assert_equal({ jobs: {}, steps: {} }, Handlers::SlurmCommand.usage_rows(@adapter, ['6'], user: user))
+    end
   end
 
   def test_multi_node_memory_is_one_tasks_peak

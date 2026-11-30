@@ -284,6 +284,8 @@ module Handlers
     # another user's job for an id, such as one reused after the counter
     # wrapped.
     def self.usage_for(cluster, job_ids, interactive_ids: Set.new, user: OodApi::ProcessUser.name)
+      return {} if user.to_s.empty?
+
       require_relative 'job_usage'
       rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids, user: user)
       scripts = {}
