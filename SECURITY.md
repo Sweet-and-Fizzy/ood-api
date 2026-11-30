@@ -36,16 +36,27 @@ the first paragraph is why.
 
 Reported plainly, because a deployer should know what they are installing.
 
-It reads, writes, deletes and lists files in the user's space; creates
+It reads, writes, deletes, finds and lists files in the user's space; creates
 directories; submits, cancels, holds and releases scheduler jobs through
-`ood_core`; reads an allowlisted slice of the process environment; and serves
-site policy fragments from `/etc/ood/config/agents.d`. The same operations are
-available over REST and as MCP tools: 12 on a fresh install, 19 with everything
-enabled.
+`ood_core`, and reads their accounting records; reads an allowlisted slice of
+the process environment; and serves site policy fragments from
+`/etc/ood/config/agents.d`. It also reads, as the user, what the Dashboard
+keeps or reads for them: their interactive app sessions and the site's
+interactive app forms, the site's Lmod spider files for the software list, the
+quota and balance files named in `OOD_QUOTA_PATH` and `OOD_BALANCE_PATH`, and
+the Project Manager's files for the user's projects. It never reads a
+session's connection details, which hold its password. The same operations are
+available over REST and as MCP tools: 21 on a fresh install, 28 with
+everything enabled.
 
-The app itself makes no outbound network calls, spawns no background processes,
-and runs no shell. Its own settings file is plain YAML and nothing in it is
-evaluated. To follow the Dashboard's file allowlist it reads the site's
+The app runs no shell, and its own settings file is plain YAML that nothing
+evaluates. It makes one kind of outbound network call: when `OOD_QUOTA_PATH`
+or `OOD_BALANCE_PATH` names an `http` or `https` URL, as the Dashboard
+allows, the quota and balance tool fetches that URL with a GET request, with
+connect and read time limits and a cap on the response size. With only file
+paths there, it makes none. To list software it parses each cluster's spider
+file in a short-lived child process, which exits once it has returned the
+module list. To follow the Dashboard's file allowlist it reads the site's
 `/etc/ood/config/ondemand.d` files as the Dashboard does, which means running
 the ERB in them; in production only root-owned files there are read. Scheduler interaction goes through
 `ood_core`'s adapters, which use argv-form process spawning rather than a shell.
@@ -95,10 +106,7 @@ Julia's `~/.julia/config`. These are matched at their real location too when
 `~/.local` or `~/R` is a symlink, as it often is to get around home quotas.
 
 The list covers the common persistence and credential paths and is not
-exhaustive. Other files can run code or hold secrets (editor and application
-config, `~/ondemand/dev`, shell history, packages in conda environments and
-virtualenvs), and a list of names cannot keep up with them. It is a backstop,
-not a boundary.
+exhaustive. It is a backstop, not a boundary.
 
 If a denied name is itself a symlink, as when dotfiles are kept in a
 repository and linked into place, the file or directory it points at is
@@ -107,11 +115,9 @@ denied too.
 It is enforced against the requested path, its resolved form, and the
 destination a symlink chain actually reaches — following the chain to its end
 rather than one hop. Names are compared case-folded, because on macOS and
-Windows filesystems `~/.SSH` and `~/.ssh` are the same directory. Hardlinks are
-caught by device and inode, since a second name for a denied file resolves to
-itself; this covers the paths refused to reads and writes and the startup
-files among those refused to writes, but not whole package trees, which would
-be slow to walk on every request. A recursive delete is refused outright if a denied home path lies
+Windows filesystems `~/.SSH` and `~/.ssh` are the same directory. Hardlinks to
+denied files are caught by device and inode, since a second name for a file
+resolves to itself. A recursive delete is refused outright if a denied home path lies
 anywhere in the tree. The rule for git is by name and shape, which cannot be complete: it covers
 `.git` anywhere, a directory git would accept as a repository, and the entry
 that would turn a directory into one, including the `commondir` form. A git
@@ -163,10 +169,12 @@ without restarting them. `test/capabilities_test.rb` covers each of these.
 
 A site can also let another app in the portal start the MCP server as a
 child process (`bin/mcp-stdio`, `local: true`, off by default). That path has
-no application token and no cross-site check, because nothing reaches it
-over the network: the caller is a process already running as the user. The
-tool settings, the request checks and the audit log are the same as for
-`/mcp`. `test/mcp_stdio_test.rb` covers it. The switch governs what a
+no application token and no cross-site check of its own: the caller is a
+process already running as the user, and the tools reach the network only
+through that program, such as ood-agent's chat page. That program's own
+authentication and cross-site protections are the boundary, so turn `local`
+on only for programs the site trusts with that. The tool settings, the
+request checks and the audit log are the same as for `/mcp`. `test/mcp_stdio_test.rb` covers it. The switch governs what a
 site-installed app is offered. It is not a barrier against the user, who
 starts the process, sets its environment, and has a shell.
 

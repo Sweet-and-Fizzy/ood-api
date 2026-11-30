@@ -6,7 +6,7 @@ expects of a change.
 
 ## Ways to help that aren't code
 
-- **Test on your cluster.** ood-api is verified on Slurm and OOD 4.2.3; reports
+- **Test on your cluster.** ood-api is verified on Slurm and OOD 4.2.5; reports
   from PBS Pro, LSF, Torque, or SGE sites are the single most useful thing right
   now. Even "it worked" is worth an issue.
 - **Expand scheduler coverage upstream.** Account discovery, queue listing,
