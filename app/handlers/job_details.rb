@@ -397,41 +397,42 @@ module Handlers
     # neither is read as an option. A job whose script came on standard
     # input, as the Dashboard sends it, has no script here.
     def submission(native)
-      words = submit_words(value(native[:submit_line]))
+      found = command_line(value(native[:submit_line]))
       options = {}
-      script = nil
+      found[:options].each { |word, following| option(word, following, options) }
+      { options: options, script: found[:script] }
+    end
+
+    # The options sbatch read from a submit line, each with the word it took
+    # as its value (nil for one with no separate value), and the script.
+    def command_line(line)
+      words = submit_words(line)
+      options = []
       index = 0
       while index < words.size
         word = words[index]
         break if word.start_with?('--wrap')
+        return { options: options, script: word } unless word.start_with?('-') && word != '-'
 
-        unless word.start_with?('-') && word != '-'
-          script = word
-          break
-        end
-        index += option(word, takes_value?(word) ? words[index + 1] : nil, options)
+        following = takes_value?(word) ? words[index + 1] : nil
+        options << [word, following]
+        index += following ? 2 : 1
       end
-      { options: options, script: script }
+      { options: options, script: nil }
     end
 
-    # Records an --output or --error option; the number of words it used.
+    # Records an --output or --error option.
     def option(word, following, options)
       FLAGS.each do |key, (long, short)|
         given = flag_value(word, following, long, short)
         options[key] = given if given
       end
-      following ? 2 : 1
     end
 
     def submit_words(line)
       return [] unless line
 
-      words = begin
-        Shellwords.split(line)
-      rescue ArgumentError
-        line.split
-      end
-      words.drop(1)
+      split_words(line).drop(1)
     end
 
     def takes_value?(word)
@@ -454,32 +455,41 @@ module Handlers
       work_dir && !moved ? File.join(work_dir, script) : nil
     end
 
-    # The --output and --error a batch script names. sbatch reads #SBATCH
-    # lines only until the first command, and so does this.
+    # The --output and --error a batch script names.
     def directives(script)
       text = Handlers::Files.read(path: script, max_size: SCRIPT_LIMIT)
       found = {}
+      sbatch_lines(text).each { |words| options(words, found) }
+      found
+    rescue StandardError
+      {}
+    end
+
+    # The words of each #SBATCH line in a script's text, one Array per line.
+    # sbatch reads #SBATCH lines only until the first command, and so does
+    # this.
+    def sbatch_lines(text)
+      lines = []
       text.each_line.with_index do |line, index|
         line = line.strip
         next if index.zero? && line.start_with?('#!')
         break unless line.empty? || line.start_with?('#')
         next unless line.start_with?('#SBATCH')
 
-        options(line.delete_prefix('#SBATCH'), found)
+        lines << split_words(line.delete_prefix('#SBATCH'))
       end
-      found
-    rescue StandardError
-      {}
+      lines
+    end
+
+    def split_words(text)
+      Shellwords.split(text)
+    rescue ArgumentError
+      text.split
     end
 
     FLAGS = { output: ['--output', '-o'], error: ['--error', '-e'] }.freeze
 
-    def options(rest, found)
-      words = begin
-        Shellwords.split(rest)
-      rescue ArgumentError
-        rest.split
-      end
+    def options(words, found)
       words.each_with_index do |word, i|
         FLAGS.each do |key, (long, short)|
           given = flag_value(word, words[i + 1], long, short)

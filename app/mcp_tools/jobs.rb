@@ -5,6 +5,7 @@ require_relative 'base'
 require_relative '../../lib/site_clusters'
 require_relative '../handlers/jobs'
 require_relative '../handlers/job_details'
+require_relative 'efficiency'
 
 module OodApi
   module Tools
@@ -73,7 +74,8 @@ module OodApi
       description 'Get details for a specific job on a cluster: its status and the scheduler\'s own state, ' \
                   'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
                   'its output and errors were written to, with their last lines for a job that is running ' \
-                  'or suspended (its progress so far) or failed'
+                  'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
+                  'they used against what they asked for, with suggested changes'
       input_schema({
         type:       'object',
         properties: {
@@ -93,7 +95,26 @@ module OodApi
           )
         end
         details = Handlers::JobDetails.of(job, cluster.job_config[:adapter])
-        text_response([describe(job, cluster, details), *recent_output(job, details)].join("\n\n"))
+        tails = {}
+        output = recent_output(job, details, tails)
+        rows = [describe(job, cluster, details), *usage_lines(job, cluster, tails[details[:error_path]])]
+        text_response([rows.join("\n"), *output].join("\n\n"))
+      end
+
+      # What the user's own finished job used and what to change, after its
+      # rows. The error file's end, already read for a failed job, can show a
+      # memory kill Slurm didn't record in the job's state.
+      def self.usage_lines(job, cluster, error_tail)
+        user = scheduler_user
+        return [] unless Efficiency.slurm?(cluster) && Efficiency.own_finished_ids([job], user).any?
+
+        Efficiency.safely([]) do
+          id = job.id.to_s
+          judged = Efficiency.judge(cluster, [id], user: user, error_tails: { id => error_tail })[id]
+          next [Efficiency::NOT_YET] unless judged
+
+          Efficiency.usage_lines(judged.usage) + Efficiency.finding_lines(judged.findings)
+        end
       end
 
       # The last lines of a job's output and error files: for a running or
@@ -104,13 +125,14 @@ module OodApi
       # settings as JobLaunchFailure). A running job's path still holding a
       # pattern this can't fill in (%N, %t) is left out, not reported missing;
       # a literal % in a filename, written %% in the script, is kept.
-      def self.recent_output(job, details)
+      # Each tail read is kept in `tails` by its path.
+      def self.recent_output(job, details, tails = {})
         going = going?(job)
         return [] unless going || failed?(job, details)
 
         paths = [[:output, details[:output_path]], [:error, details[:error_path]]].select(&:last)
         paths = paths.reject { |_kind, path| path.match?(/%\d*[A-Za-z]/) } if going
-        paths.uniq(&:last).map { |kind, path| file_tail_text(kind, path, going: going) }
+        paths.uniq(&:last).map { |kind, path| file_tail_text(kind, path, going: going, tails: tails) }
       end
 
       def self.going?(job)
@@ -122,8 +144,8 @@ module OodApi
         job.status.completed? && state && state != 'completed'
       end
 
-      def self.file_tail_text(kind, path, going: false)
-        tail = Handlers::JobDetails.file_tail(path)
+      def self.file_tail_text(kind, path, going: false, tails: {})
+        tail = tails[path] = Handlers::JobDetails.file_tail(path)
         return "The #{kind} file is empty." if tail.strip.empty?
 
         # The marker carries a random tag, so text the job wrote can't close
@@ -231,8 +253,9 @@ module OodApi
       description "List the user's jobs from a cluster's job accounting over the last few days, finished " \
                   "ones and any still queued or running, with each one's state in the scheduler's own words " \
                   '(such as OUT_OF_MEMORY or TIMEOUT), the memory it asked for and the most it used, how long ' \
-                  'it ran and when it ended, where the scheduler reports them. Needs the cluster to keep ' \
-                  'job accounting.'
+                  'it ran and when it ended, where the scheduler reports them, and, for the user\'s own ' \
+                  'finished jobs, what they used against what they asked for, with suggested changes. Needs ' \
+                  'the cluster to keep job accounting.'
       input_schema({
         type:       'object',
         properties: {
@@ -274,14 +297,26 @@ module OodApi
 
         shown = jobs.last(HISTORY_LINES)
         Handlers::Jobs.with_accounting(cluster.job_adapter, shown.select { |j| j.status.completed? })
-        lines = shown.map { |j| historic_line(j, now) }
+        judged = judge(shown, cluster)
+        lines = shown.map { |j| historic_line(j, now) + Efficiency.list_note(judged[j.id.to_s]) }
         left_out = jobs.size - shown.size
         note = if left_out.positive?
                  "\nShowing the #{shown.size} most recently submitted; #{left_out} earlier job(s) left out. " \
                    'Ask for fewer days to see them.'
                end
+        summary = Efficiency.list_summary(judged)
         "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \
-          "Checked at: #{Handlers::JobDetails.clock_text(now)}"
+          "#{"#{summary}\n" if summary}Checked at: #{Handlers::JobDetails.clock_text(now)}"
+      end
+
+      # Usage and findings for the shown jobs the user owns that have
+      # finished, from one look at accounting.
+      def self.judge(shown, cluster)
+        user = scheduler_user
+        return {} unless Efficiency.slurm?(cluster)
+
+        ids = Efficiency.own_finished_ids(shown, user)
+        Efficiency.safely({}) { Efficiency.judge(cluster, ids, user: user) }
       end
 
       # One job: its id and name, then how it ended in the scheduler's own

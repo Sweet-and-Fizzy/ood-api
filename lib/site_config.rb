@@ -25,7 +25,8 @@ module OodApi
     # when the app is installed under another name.
     USUAL_NAME = 'ood-api'
     # The settings this app reads from its config.yml.
-    OWN_NAMES = [:capabilities, :disable, :rest, :mcp, :local, :app_tokens, :token_max_days, :token_allow_never].freeze
+    OWN_NAMES = [:capabilities, :disable, :rest, :mcp, :local, :app_tokens, :token_max_days, :token_allow_never,
+                 :efficiency].freeze
     # A file in ondemand.d that names one of these holds a setting this app
     # follows, so it matters here if that file cannot be read.
     FOLLOWED_SETTINGS = /(?:^|[\s{,])["']?

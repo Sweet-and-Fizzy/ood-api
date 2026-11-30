@@ -23,7 +23,8 @@ module OodApi
   module Capabilities
     GROUPS = {
       'read'        => ['list_clusters', 'get_cluster', 'list_accounts', 'list_queues', 'get_cluster_info',
-                        'list_jobs', 'get_job', 'list_historic_jobs', 'list_files', 'find_files', 'read_file',
+                        'list_jobs', 'get_job', 'list_historic_jobs', 'check_my_jobs', 'list_files', 'find_files',
+                        'read_file',
                         'list_env', 'get_env', 'list_interactive_sessions', 'list_interactive_apps',
                         'list_software', 'get_quota_and_balance', 'list_projects', 'get_project', 'open_launcher'],
       'jobs'        => ['submit_job', 'cancel_job', 'hold_job', 'release_job'],
@@ -34,6 +35,8 @@ module OodApi
     DEFAULT_GROUPS = ['read'].freeze
 
     SETTINGS = SiteConfig::OWN_NAMES
+    # Settings with their own checks, whose problems must not turn the tools off.
+    CHECKED_ELSEWHERE = [:efficiency].freeze
     ON = ['true', '1', 'yes', 'on'].freeze
     OFF = ['false', '0', 'no', 'off'].freeze
     # What is served while the settings cannot be understood.
@@ -150,7 +153,11 @@ module OodApi
     def unknown_settings
       settings = SiteConfig.settings
       (settings.keys - SETTINGS).map { |key| "unknown setting #{key}" } +
-        settings.select { |key, value| SETTINGS.include?(key) && value.nil? }.keys.map { |key| "#{key} has no value" }
+        empty_settings(settings).map { |key| "#{key} has no value" }
+    end
+
+    def empty_settings(settings)
+      settings.select { |key, value| value.nil? && (SETTINGS - CHECKED_ELSEWHERE).include?(key) }.keys
     end
 
     # A comma-separated environment variable, or a list (or comma-separated

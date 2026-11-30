@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'errors'
+
 module Handlers
   # Runs a Slurm command through a cluster's ood_core Slurm adapter, for
   # fields ood_core's own calls leave out: a finished job's exit code,
@@ -35,6 +37,97 @@ module Handlers
         id, *values = line.chomp.split(SEPARATOR, fields.size + 1)
         [id, fields.zip(values).to_h]
       end
+    end
+
+    # The ids sacct is asked about: plain job ids only, since a pending
+    # array's range such as 123_[1-50] would make it refuse the list.
+    JOB_ID = /\A[\w.+]+\z/
+    # sacct is given a bounded list at a time, so a long history doesn't
+    # build a command line past the system's limit.
+    BATCH = 200
+    USAGE_FIELDS = ['JobID', 'State', 'ReqMem', 'ReqCPUS', 'AllocCPUS', 'NNodes', 'Elapsed', 'Timelimit', 'ReqTRES',
+                    'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'WorkDir', 'SubmitLine'].freeze
+    STEP_FIELDS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU'].freeze
+
+    # What finished jobs asked for and used, from two sacct calls with
+    # memory unscaled (--noconvert). The first gives one row per job; with
+    # -X, sacct 22.05 reports TotalCPU as 00:00:00, so the second, which
+    # lists each job's own row and its steps, supplies it: the job's row
+    # carries TotalCPU summed over its steps, and is merged into the job's
+    # row here. Slurm keeps SubmitLine from 21.08 on and an older sacct
+    # refuses the whole request when asked for it, so a call that gives
+    # nothing is asked again without it. A failed call gives no rows.
+    #
+    # @return [Hash] { jobs: { id => row }, steps: { job id => [step rows] } }
+    def usage_rows(adapter, job_ids)
+      jobs = {}
+      steps = {}
+      job_ids.map(&:to_s).grep(JOB_ID).uniq.each_slice(BATCH) do |ids|
+        found = usage_jobs(adapter, ids)
+        sacct_rows(adapter, ids, STEP_FIELDS).each do |row|
+          job, part = row['JobID'].split('.', 2)
+          if part
+            (steps[job] ||= []) << row
+          elsif found[job]
+            found[job]['TotalCPU'] = row['TotalCPU']
+          end
+        end
+        jobs.merge!(found)
+      end
+      { jobs: jobs, steps: steps }
+    end
+
+    # Requeued jobs can list one id more than once; the last row stands.
+    def usage_jobs(adapter, ids)
+      rows = sacct_rows(adapter, ids, USAGE_FIELDS, jobs_only: true)
+      rows = sacct_rows(adapter, ids, USAGE_FIELDS - ['SubmitLine'], jobs_only: true) if rows.empty?
+      rows.to_h { |row| [row['JobID'], row] }
+    end
+
+    # Rows as Hashes of field name to value. The last field takes any
+    # separators left on the line.
+    def sacct_rows(adapter, ids, fields, jobs_only: false)
+      out = run(adapter, 'sacct', '-j', ids.join(','), *(jobs_only ? ['-X'] : []), '-n', '-P', '--noconvert',
+                '--delimiter', SEPARATOR, '-o', fields.join(','))
+      out.to_s.lines.filter_map do |line|
+        values = line.chomp.split(SEPARATOR, fields.size)
+        fields.zip(values).to_h unless values.first.to_s.empty?
+      end
+    end
+
+    # The ids of the user's jobs submitted in the last `days` days, most
+    # recently submitted first; jobs submitted in the same second keep
+    # sacct's order. One call with no steps, so a long history costs
+    # nothing beyond the jobs that are then looked at. A call that fails
+    # raises, since an empty list would read as no jobs at all.
+    #
+    # @return [Array<String>]
+    # @raise [AdapterError] when sacct gave no answer
+    def recent_job_ids(adapter, user, days)
+      # jobs.rb loads this file, so it is loaded here, when first used.
+      require_relative 'jobs'
+      Jobs.require_user!(user)
+      out = run(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
+                '-S', "now-#{days.to_i}days", '-o', 'JobID,Submit')
+      raise AdapterError, 'sacct gave no answer' unless out
+
+      rows = out.lines.filter_map do |line|
+        id, submit = line.chomp.split(SEPARATOR, 2)
+        [id, submit.to_s] if JOB_ID.match?(id.to_s)
+      end
+      rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
+    end
+
+    PARTITION = /\A[\w.-]+\z/
+
+    # The memory, in MB, of the partition's smallest node: the most a job
+    # there can be sure of getting on a node. sinfo marks a partition whose
+    # nodes differ with a trailing "+".
+    def node_memory_mb(adapter, partition)
+      return nil unless PARTITION.match?(partition.to_s)
+
+      out = run(adapter, 'sinfo', '-h', '-p', partition.to_s, '-o', '%m')
+      out.to_s.lines.filter_map { |line| line[/\A\s*(\d+)/, 1]&.to_i }.min
     end
   end
 end

@@ -157,7 +157,10 @@ where noted.
 - **Clusters** — list configured clusters and their details, plus queues,
   accounts, and current utilization.
 - **Jobs** — submit (optionally with dependencies), list, get, cancel, hold,
-  release, and query history.
+  release, and query history. On Slurm, `get_job` and `list_historic_jobs`
+  also say what a finished job used against what it asked for, and
+  `check_my_jobs` summarizes the few things most worth changing across recent
+  jobs; see [job efficiency findings](docs/efficiency.md).
 - **Files** — list, read, write, append, make directories, and delete,
   confined to allowed roots. `touch` is REST-only; there is no MCP tool for it.
 - **Environment** — list and read allowlisted variables.

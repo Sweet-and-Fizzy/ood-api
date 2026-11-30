@@ -3,6 +3,7 @@
 require_relative '../test_helper'
 require 'tmpdir'
 require_relative '../../app/mcp_tools/jobs'
+require_relative '../support/sacct_fixtures'
 
 class ListJobsToolTest < Minitest::Test
   include OodApi::Tools
@@ -761,5 +762,300 @@ class ReleaseJobToolTest < Minitest::Test
       result = tool.call(server_context: nil, cluster_id: 'cluster1', job_id: bad)
       assert result.error?, "#{tool} must return a tool error, not raise"
     end
+  end
+end
+
+# What a finished job used against what it asked for, and what to change,
+# from the demo cluster's captured sacct output. The jobs are jesse's, and
+# ood-api runs as jesse.
+class JobEfficiencyToolsTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+  include SacctFixtures
+
+  def setup
+    @cluster = mock_cluster(id: 'hpc')
+    @adapter = mock('adapter')
+    @cluster.stubs(:job_adapter).returns(@adapter)
+    OodApi::SiteClusters.stubs(:all).returns([@cluster])
+    OodApi::ProcessUser.stubs(:name).returns('jesse')
+    Handlers::Sessions.stubs(:records).returns([])
+    Handlers::Jobs.stubs(:script_text).returns(nil)
+    @dir = Dir.mktmpdir('ood-efficiency')
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  # A demo job as get_job finds it in accounting once it has left the queue.
+  def demo_job(id, owner: 'jesse', status: :completed)
+    row = sacct_job_rows.fetch(id)
+    run = Handlers::JobUsage.duration(row['Elapsed']).to_i
+    mock_job_info(id: id, job_name: row['JobName'], job_owner: owner, status: status, queue_name: row['Partition'],
+                  procs: row['ReqCPUS'].to_i, wallclock_time: run,
+                  wallclock_limit: Handlers::JobUsage.duration(row['Timelimit']).to_i,
+                  native: { state: row['State'], req_mem: row['ReqMem'], work_dir: @dir, elapsed: row['Elapsed'] })
+  end
+
+  def get_job_text(job, rows: nil)
+    Handlers::Jobs.stubs(:get).returns([job, @cluster])
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, [job.id]).returns(rows || fixture_usage_rows([job.id]))
+    GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: job.id).to_h[:content].first[:text]
+  end
+
+  def test_get_job_shows_usage_and_a_memory_finding_for_demo_align_reads
+    Handlers::Clusters.expects(:partition_limits).never
+    Handlers::SlurmCommand.expects(:node_memory_mb).never
+
+    text = get_job_text(demo_job('4300073'))
+
+    assert_match(/^Cores: used about 1 of the 1 core it asked for \(CPU efficiency 100(\.\d)?%\)$/, text)
+    assert_match(/^Memory: most used \d+M of 500M requested \(1\d%\), from Jobstats$/, text)
+    assert_match(/^Time: ran 6m 20s of a 30m limit \(21%\)$/, text)
+    refute_includes text, 'GPUs:'
+    assert_match(/^Findings:\n- \[plain\] memory_unused: It used about 15% of the memory it asked for/, text)
+    assert_includes text, 'the defaults, from Jobstats'
+    assert_includes text, 'For next time, --mem=100M still leaves room above the peak.'
+    assert_match(/^- \[plain\] time_unused: It ran about 6 minutes of its 30-minute limit\./, text)
+    assert_includes text, 'Numbers from Jobstats.'
+    # The usage follows the job's own rows.
+    assert_operator text.index('Error file:'), :<, text.index('Cores:')
+  end
+
+  def test_get_job_shows_gpu_use_from_jobstats
+    text = get_job_text(demo_job('4300072'))
+
+    assert_match(/^GPUs: 1, utilization 0% \(from Jobstats\)$/, text)
+    assert_match(/^- \[strong\] gpu_unused: It held 1 GPU and didn't use it\./, text)
+  end
+
+  def test_get_job_says_gpu_use_is_not_measured_without_jobstats
+    rows = fixture_usage_rows(['4300072'])
+    rows[:jobs]['4300072'] = rows[:jobs]['4300072'].merge('AdminComment' => '')
+
+    text = get_job_text(demo_job('4300072'), rows: rows)
+
+    assert_match(/^GPUs: 1, utilization not measured on this cluster$/, text)
+    refute_includes text, 'gpu_unused'
+  end
+
+  def test_get_job_demo_oom_says_resubmit
+    File.write(File.join(@dir, 'slurm-4300019.out'), "Loading plate data\nKilled\n")
+    Handlers::Clusters.expects(:partition_limits).once.returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
+    Handlers::SlurmCommand.expects(:node_memory_mb).with(@adapter, 'cpu').once.returns(3800)
+
+    text = get_job_text(demo_job('4300019'))
+
+    assert_match(/^Memory: most used 489M of 256M requested \(191%\), from Slurm accounting$/, text)
+    assert_match(/^Findings:\n- \[strong\] out_of_memory: It ran out of memory/, text)
+    assert_includes text, 'Ask for --mem=1G (or --mem-per-cpu=1G if the script asks per CPU) next'
+    assert_includes text, "Replace the script's existing memory line rather than adding another. Offer to resubmit"
+    assert_includes text, 'resubmit'
+    assert_includes text, 'Numbers from Slurm accounting.'
+    # The job's own output still follows.
+    assert_includes text, "Loading plate data\nKilled\n--- end of output file text"
+  end
+
+  # Slurm doesn't always record a memory kill in the job's state; slurmstepd's
+  # line in the error file says it.
+  def test_get_job_reads_a_memory_kill_from_the_error_file
+    File.write(File.join(@dir, 'slurm-4300019.out'),
+               "slurmstepd: error: Detected 1 oom_kill event in StepId=4300019.batch.\n")
+    rows = fixture_usage_rows(['4300019'])
+    rows[:steps]['4300019'] = rows[:steps]['4300019'].map { |step| step.merge('State' => 'FAILED') }
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => '3800' } })
+    Handlers::SlurmCommand.expects(:node_memory_mb).never
+
+    text = get_job_text(demo_job('4300019'), rows: rows)
+
+    assert_includes text, "The job's error output has slurmstepd's out-of-memory message"
+  end
+
+  def test_get_job_another_users_job_gets_no_usage
+    Handlers::Jobs.stubs(:get).returns([demo_job('4300073', owner: 'whimb'), @cluster])
+    Handlers::SlurmCommand.expects(:usage_rows).never
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: '4300073').to_h[:content].first[:text]
+
+    assert_includes text, 'Owner: whimb'
+    refute_includes text, 'Findings:'
+    refute_match(/^(Cores|Memory|Time):/, text)
+    refute_includes text, "isn't recorded yet"
+  end
+
+  def test_get_job_running_job_has_no_usage_lines
+    job = mock_job_info(id: '4300300', job_name: 'align-reads', job_owner: 'jesse', status: :running,
+                        native: { state: 'RUNNING' })
+    Handlers::Jobs.stubs(:get).returns([job, @cluster])
+    Handlers::SlurmCommand.expects(:usage_rows).never
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: '4300300').to_h[:content].first[:text]
+
+    refute_includes text, 'Cores: used'
+    refute_includes text, "isn't recorded yet"
+  end
+
+  def test_get_job_just_ended_job_says_not_recorded_yet
+    job = mock_job_info(id: '4300301', job_name: 'align-reads', job_owner: 'jesse', status: :completed,
+                        native: { state: 'COMPLETED' })
+
+    text = get_job_text(job, rows: { jobs: {}, steps: {} })
+
+    assert_match(/^What it used isn't recorded yet; ask again in a minute\.$/, text)
+    refute_includes text, 'Cores:'
+  end
+
+  # A value Slurm didn't record is said to be missing, never shown as 0.
+  def test_get_job_says_what_was_not_recorded
+    rows = fixture_usage_rows(['4300021'])
+    rows[:jobs]['4300021'] = rows[:jobs]['4300021'].merge('Timelimit' => '', 'TotalCPU' => '')
+    rows[:steps]['4300021'] = rows[:steps]['4300021'].map { |step| step.merge('MaxRSS' => '') }
+
+    text = get_job_text(demo_job('4300021'), rows: rows)
+
+    assert_match(/^Cores: asked for 1 core; CPU time not recorded$/, text)
+    assert_match(/^Memory: most used not recorded of 1G requested, from Slurm accounting$/, text)
+    assert_match(/^Time: ran 31s; time limit not recorded$/, text)
+    refute_includes text, 'Findings:'
+  end
+
+  # Slurm recorded that the job had no limit, which is not a missing value.
+  def test_get_job_says_when_a_job_had_no_time_limit
+    rows = fixture_usage_rows(['4300021'])
+    rows[:jobs]['4300021'] = rows[:jobs]['4300021'].merge('Timelimit' => 'UNLIMITED')
+
+    assert_match(/^Time: ran 31s; no time limit$/, get_job_text(demo_job('4300021'), rows: rows))
+  end
+
+  def test_get_job_on_another_scheduler_adds_nothing
+    @cluster.stubs(:job_config).returns({ adapter: 'pbspro' })
+    Handlers::Jobs.stubs(:get).returns([demo_job('4300073'), @cluster])
+    Handlers::SlurmCommand.expects(:usage_rows).never
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: '4300073').to_h[:content].first[:text]
+
+    refute_match(/^Cores:|isn't recorded yet/, text)
+  end
+
+  # Usage is an addition: a fault in it leaves the job's own answer whole.
+  def test_a_fault_in_usage_leaves_the_rest_of_the_answer
+    Handlers::Findings.stubs(:for).raises(NoMethodError, 'broken')
+    OodApi::Log.expects(:line).with('op=efficiency status=error error=NoMethodError')
+
+    text = get_job_text(demo_job('4300073'))
+
+    assert_includes text, 'Name: align-reads'
+    refute_includes text, 'Cores:'
+  end
+
+  def test_usage_survives_unreadable_session_records
+    Handlers::Sessions.stubs(:records).raises(RuntimeError, 'unreadable')
+    Handlers::Sessions.expects(:list).never
+
+    text = get_job_text(demo_job('4300073'))
+
+    assert_includes text, 'Cores:'
+  end
+
+  # Only the Dashboard's own records are read, never the scheduler, and a
+  # session counts only on the cluster it ran on.
+  def test_interactive_ids_are_this_clusters_sessions
+    Handlers::Sessions.stubs(:records).returns([{ 'cluster_id' => 'hpc', 'job_id' => '4300073' },
+                                                { 'cluster_id' => 'other', 'job_id' => '4300074' },
+                                                { 'cluster_id' => 'hpc' }])
+    Handlers::Sessions.expects(:list).never
+
+    assert_equal Set['4300073'], Efficiency.interactive_ids(:hpc)
+  end
+
+  def test_a_session_job_is_judged_as_a_session
+    Handlers::Sessions.stubs(:records).returns([{ 'cluster_id' => 'hpc', 'job_id' => '4300073' }])
+
+    text = get_job_text(demo_job('4300073'))
+
+    assert_includes text, 'Cores:'
+    refute_includes text, 'memory_unused'
+  end
+
+  def usage_of(**fields)
+    Handlers::JobUsage.new(source: 'Slurm accounting', cores_asked: 4, cpu_percent: 50, run_seconds: 3600,
+                           limit_seconds: 7200, gpus: 0, **fields)
+  end
+
+  # On several nodes the memory is the busiest node's against the request
+  # per node; sacct's figure for one task, or an estimate, says it is one.
+  def test_memory_on_several_nodes_and_from_one_task
+    gib = 1024**3
+    several = usage_of(source: 'Jobstats', nodes: 2, memory_requested: 8 * gib, memory_per_node: 4 * gib,
+                       memory_peak: 3 * gib, memory_peak_node: 2 * gib)
+    one_task = usage_of(nodes: 2, memory_requested: 8 * gib, memory_per_node: 4 * gib, memory_peak: gib,
+                        memory_peak_node: gib, memory_note: 'one task')
+    estimate = usage_of(nodes: 1, memory_requested: 8 * gib, memory_per_node: 8 * gib, memory_peak: 4 * gib,
+                        memory_note: 'estimate')
+
+    assert_includes Efficiency.usage_lines(several),
+                    'Memory: most used 2G on its busiest node, of 4G requested per node (50%), from Jobstats'
+    assert_includes Efficiency.usage_lines(one_task),
+                    "Memory: most used 1G (one task's peak) of 8G requested (13%), from Slurm accounting"
+    assert_includes Efficiency.usage_lines(estimate),
+                    'Memory: most used 4G (an estimate) of 8G requested (50%), from Slurm accounting'
+    assert_includes Efficiency.usage_lines(several),
+                    'Cores: used about 2 of the 4 cores it asked for (CPU efficiency 50%)'
+    assert_includes Efficiency.usage_lines(several), 'Time: ran 1h of a 2h limit (50%)'
+  end
+
+  def history_jobs
+    sacct_job_rows.keys.map { |id| demo_job(id) }
+  end
+
+  def history_text
+    @adapter.stubs(:info_historic).returns(history_jobs)
+    ids = sacct_job_rows.keys
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, ids).returns(fixture_usage_rows(ids))
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
+    Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
+    ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
+  end
+
+  def test_list_historic_jobs_marks_jobs_with_findings
+    text = history_text
+
+    assert_match(/^- 4300072: train-model \[COMPLETED.*\] finding: gpu_unused \(strong\)$/, text)
+    assert_match(/^- 4300073: align-reads \[COMPLETED.*\] finding: memory_unused \(plain\)$/, text)
+    assert_match(/^- 4300019: fit-curves \[FAILED.*\] finding: out_of_memory \(strong\)$/, text)
+    refute_match(/^- 4300021: .*finding:/, text)
+    assert_includes text, "\n8 of the 11 finished jobs checked have findings; " \
+                          "get_job on one gives what it used and what to change.\nChecked at:"
+  end
+
+  def test_list_historic_jobs_judges_only_the_users_own_finished_jobs
+    jobs = [demo_job('4300073'), demo_job('4300074', owner: 'whimb'), demo_job('4300075', status: :running)]
+    @adapter.stubs(:info_historic).returns(jobs)
+    Handlers::Jobs.stubs(:historic).returns([jobs, @cluster])
+    Handlers::SlurmCommand.expects(:usage_rows).with(@adapter, ['4300073']).returns(fixture_usage_rows(['4300073']))
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
+
+    assert_match(/^- 4300073: .*finding: memory_unused \(plain\)$/, text)
+    refute_match(/^- 4300074: .*finding:/, text)
+    assert_includes text, '1 of the 1 finished job checked has findings'
+  end
+
+  def test_list_historic_jobs_with_no_findings_says_so
+    @adapter.stubs(:info_historic).returns([demo_job('4300021')])
+    Handlers::SlurmCommand.stubs(:usage_rows).returns(fixture_usage_rows(['4300021']))
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
+
+    assert_includes text, 'None of the 1 finished job checked has findings.'
+    refute_includes text, 'finding:'
+  end
+
+  def test_the_tool_descriptions_say_what_they_add
+    phrase = "and, for the user's own finished jobs, what they used against what they asked for, " \
+             'with suggested changes'
+    assert_includes GetJobTool.description, phrase
+    assert_includes ListHistoricJobsTool.description, phrase
   end
 end

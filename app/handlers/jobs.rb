@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'pathname'
+require 'set'
 require 'ood_core'
 require_relative 'errors'
 require_relative 'clusters'
@@ -238,6 +239,42 @@ module Handlers
     rescue AdapterError => e
       raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
 
+      nil
+    end
+
+    # Usage of finished jobs, keyed by job id, for the jobs accounting knows;
+    # a job still pending or running has used nothing to judge yet. Ids in
+    # `interactive_ids` are the Dashboard's sessions on this cluster. A job's
+    # script is read, through the same checks as read_file, for #SBATCH
+    # memory lines; one that can't be read leaves its submit line alone to
+    # say how memory was asked for. job_usage.rb loads this file, so it is
+    # loaded here, when first used, rather than at the top.
+    def self.usage_for(cluster, job_ids, interactive_ids: Set.new)
+      require_relative 'job_usage'
+      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids)
+      scripts = {}
+      rows[:jobs].each_with_object({}) do |(id, row), usage|
+        next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
+
+        usage[id] = JobUsage.of(row, rows[:steps].fetch(id, []), interactive: interactive_ids.include?(id),
+                                                                 script_text: script_text(row, scripts))
+      end
+    end
+
+    # A relative script is found from WorkDir, where sbatch ran, unless the
+    # submit line moved it with -D or --chdir.
+    # `scripts` is the one call's memo by path, so the tasks of an array job
+    # read their shared script once.
+    def self.script_text(row, scripts = {})
+      return nil if row['SubmitLine'].to_s.strip.empty?
+
+      require_relative 'job_details'
+
+      path = JobDetails.submitted_script({ submit_line: row['SubmitLine'], work_dir: row['WorkDir'] })
+      return nil unless path
+
+      scripts.fetch(path) { scripts[path] = Files.read(path: path, max_size: JobDetails::SCRIPT_LIMIT) }
+    rescue StandardError
       nil
     end
 

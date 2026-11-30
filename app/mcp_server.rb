@@ -63,7 +63,7 @@ module OodApi
   MCP_TOOLS = [
     Tools::ListClustersTool, Tools::GetClusterTool, Tools::ListAccountsTool, Tools::ListQueuesTool,
     Tools::GetClusterInfoTool,
-    Tools::ListJobsTool, Tools::GetJobTool, Tools::ListHistoricJobsTool, Tools::SubmitJobTool,
+    Tools::ListJobsTool, Tools::GetJobTool, Tools::ListHistoricJobsTool, Tools::CheckMyJobsTool, Tools::SubmitJobTool,
     Tools::CancelJobTool, Tools::HoldJobTool, Tools::ReleaseJobTool,
     Tools::ListFilesTool, Tools::FindFilesTool, Tools::ReadFileTool, Tools::WriteFileTool, Tools::CreateDirectoryTool,
     Tools::DeleteFileTool,

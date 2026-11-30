@@ -92,6 +92,7 @@ class McpServerTest < Minitest::Test
     'list_jobs'                 => [true,  false, true],
     'get_job'                   => [true,  false, true],
     'list_historic_jobs'        => [true,  false, true],
+    'check_my_jobs'             => [true,  false, true],
     'list_files'                => [true,  false, true],
     'find_files'                => [true,  false, true],
     'list_interactive_sessions' => [true, false, true],

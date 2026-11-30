@@ -49,6 +49,7 @@ class CapabilitiesTest < Minitest::Test
 
   def test_a_fresh_install_is_read_only
     assert_equal caps::GROUPS['read'].sort, caps.enabled_tools.to_a.sort
+    assert_includes caps.enabled_tools, 'check_my_jobs'
     assert caps.rest?
     assert caps.mcp?
   end
