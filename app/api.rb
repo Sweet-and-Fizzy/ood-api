@@ -62,6 +62,13 @@ module OodApi
     # is what a dev app under /pun/dev runs as.
     set :show_exceptions, false
 
+    # Rack::Protection replaces the JSON 403 for a cross-site request with a
+    # plain "Forbidden". The filter below refuses those requests first, so the
+    # protection steps aside for them and the JSON error is kept.
+    set :protection, allow_if: lambda { |env|
+      env['PATH_INFO'].to_s.start_with?('/api/v1/') && OodApi::OriginCheck.cross_site?(env)
+    }
+
     # Sinatra would print every error and its backtrace to the log before
     # the handlers below run, including the ones they turn into an ordinary
     # 4xx. It also formats the message itself, and one that is not valid

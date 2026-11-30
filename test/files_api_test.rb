@@ -609,6 +609,18 @@ class FilesApiTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  def test_find_from_a_same_site_page_is_refused_with_a_json_body
+    Handlers::Files.expects(:find).never
+    headers = auth_header(create_test_token)
+
+    ['same-site', 'cross-site'].each do |site|
+      get '/api/v1/files/find', { path: @test_dir, name: '*' }, headers.merge('HTTP_SEC_FETCH_SITE' => site)
+
+      assert_equal 403, last_response.status
+      assert_equal 'forbidden', json_response['error']
+    end
+  end
+
   def test_find_from_the_portals_own_pages_or_a_direct_visit_runs
     token = create_test_token
 
