@@ -1162,6 +1162,22 @@ class HandlersJobsTest < Minitest::Test
     end
   end
 
+  # A site that allows native arguments gets the same rule for the paths in
+  # them.
+  def test_native_paths_in_a_temp_directory_are_refused
+    tmp = File.realpath(Dir.mktmpdir('job-tmp', '/tmp'))
+    with_fake_home do |home|
+      [['-o', File.join(tmp, 'o.txt')], ["--error=#{tmp}/e.txt"], ['-D', tmp], ["--chdir=#{tmp}"],
+       ["-o#{tmp}/o.txt"]].each do |native|
+        error = assert_raises(Handlers::ForbiddenError, native.inspect) { Handlers::Jobs.validate_native_paths!(native) }
+        assert_match(/compute node/, error.message)
+      end
+      Handlers::Jobs.validate_native_paths!(['-o', File.join(home, 'o.txt'), '--nodes=2'])
+    end
+  ensure
+    FileUtils.rm_rf(tmp) if tmp
+  end
+
   # Anyone can replace what is in a directory that is writable by everyone
   # without the sticky bit, so a job isn't run from one.
   def test_a_workdir_anyone_can_change_is_refused

@@ -504,7 +504,7 @@ module Handlers
       index = 0
       while index < args.length
         path, consumed = native_path_at(args, index)
-        job_path!(path) if path
+        refuse_node_local!(Pathname.new(job_path!(path)), 'paths in options.native') if path && !path.empty?
         index += consumed
       end
     end
