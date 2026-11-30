@@ -311,17 +311,23 @@ module Handlers
       # what to change for next time and offered a script edit, since only
       # a failed job is offered a resubmit.
       def oom_next_step(size)
-        if size && at_cap?
-          at_cap_step(size)
-        elsif size && beyond_node?(size)
-          "#{oom_lead}#{usage.completed ? 'For next time, it' : 'It'} would ask for about " \
-            "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
-            "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
+        if size && (at_cap? || beyond_node?(size))
+          limit_step(size)
         elsif usage.interactive
           interactive_step(size)
         else
           "#{size ? oom_ask(size) : ask_next('more memory')}#{oom_offer}"
         end
+      end
+
+      # The size this needs is more than the partition can give: per CPU, or
+      # per node.
+      def limit_step(size)
+        return at_cap_step(size) if at_cap?
+
+        "#{oom_lead}#{usage.completed ? 'For next time, it' : 'It'} would ask for about " \
+          "#{"#{size} #{unit_words}".strip}, more than one node on this partition can give " \
+          "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
       end
 
       def interactive_step(size)
