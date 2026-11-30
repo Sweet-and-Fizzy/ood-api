@@ -146,56 +146,85 @@ module Handlers
       Search.new(expand_braces(pattern)).run(path.to_s)
     end
 
+    # The most nodes of a name's brace structure that expanding it may visit.
+    FIND_MAX_EXPANSION_STEPS = 4096
+
     # The plain patterns a name stands for once its {a,b} groups, which may
-    # nest, are expanded; an escaped brace or comma is literal. Stops, and refuses, as soon
-    # as more than FIND_MAX_PATTERNS are produced.
-    def self.expand_braces(pattern, found = [])
-      open, close, alternatives = brace_group(pattern)
-      if open
-        alternatives.each { |alt| expand_braces("#{pattern[0...open]}#{alt}#{pattern[(close + 1)..]}", found) }
-      else
-        found << pattern
-        if found.size > FIND_MAX_PATTERNS
-          raise ValidationError, "name expands to more than #{FIND_MAX_PATTERNS} patterns"
-        end
-      end
-      found.uniq
+    # nest, are expanded; an escaped brace or comma is literal, as is a brace
+    # with no partner. The braces are paired once, in a single pass, and the
+    # patterns are built from that structure without rescanning the name. It
+    # refuses as soon as more than FIND_MAX_PATTERNS are produced, or if the
+    # structure is larger than FIND_MAX_EXPANSION_STEPS.
+    def self.expand_braces(pattern)
+      steps = [0]
+      expand_sequence(parse_braces(pattern), steps).uniq
     end
 
-    # The first {...} group with a closing brace: where it opens and closes,
-    # and its alternatives split at the commas that are not nested or escaped.
-    # An unmatched { is an ordinary character.
-    def self.brace_group(pattern)
+    # A sequence is an array of literal strings and groups; a group is an array
+    # of alternatives, each a sequence.
+    def self.parse_braces(pattern)
+      frames = [[[], []]] # [alternatives so far, current sequence]
       chars = pattern.chars
-      chars.each_index do |open|
-        next unless chars[open] == '{' && !escaped?(chars, open)
-
-        close, alternatives = group_end(chars, open)
-        return [open, close, alternatives] if close
-      end
-      nil
-    end
-
-    # Whether the character at `index` follows an odd number of backslashes.
-    def self.escaped?(chars, index)
-      slashes = 0
-      slashes += 1 while index > slashes && chars[index - slashes - 1] == '\\'
-      slashes.odd?
-    end
-
-    def self.group_end(chars, open)
-      depth = 0
-      alternatives = [+'']
-      index = open + 1
+      index = 0
       while index < chars.size
         token = chars[index] == '\\' ? chars[index, 2].join : chars[index]
         index += token.length
-        return [index - 1, alternatives] if token == '}' && depth.zero?
-
-        depth += { '{' => 1, '}' => -1 }.fetch(token, 0)
-        token == ',' && depth.zero? ? alternatives << +'' : alternatives.last << token
+        case token
+        when '{' then frames.push([[], []])
+        when ',' then frames.size > 1 ? close_alternative(frames.last) : append_literal(frames.last[1], token)
+        when '}' then frames.size > 1 ? append_group(frames) : append_literal(frames.last[1], token)
+        else append_literal(frames.last[1], token)
+        end
       end
-      nil
+      unwind_all(frames)
+    end
+
+    def self.append_literal(sequence, text)
+      sequence.last.is_a?(String) ? sequence.last << text : sequence << +text
+    end
+
+    def self.close_alternative(frame)
+      frame[0] << frame[1]
+      frame[1] = []
+    end
+
+    def self.append_group(frames)
+      alternatives, sequence = frames.pop
+      group = [*alternatives, sequence]
+      frames.last[1] << group
+    end
+
+    # Braces still open at the end have no partner: each becomes a literal
+    # brace followed by what it held, its commas literal too.
+    def self.unwind_all(frames)
+      while frames.size > 1
+        alternatives, sequence = frames.pop
+        literal = ['{']
+        alternatives.each { |alt| literal.concat(alt).push(',') }
+        literal.concat(sequence)
+        literal.each { |item| item.is_a?(String) ? append_literal(frames.last[1], item) : frames.last[1] << item }
+      end
+      frames.first[1]
+    end
+
+    def self.expand_sequence(sequence, steps)
+      sequence.reduce(['']) do |results, item|
+        count_step(steps)
+        options = item.is_a?(String) ? [item] : item.flat_map { |alternative| expand_sequence(alternative, steps) }
+        refuse_too_many(results.size * options.size)
+        results.product(options).map(&:join)
+      end
+    end
+
+    def self.count_step(steps)
+      steps[0] += 1
+      raise ValidationError, 'name has too many {...} groups' if steps[0] > FIND_MAX_EXPANSION_STEPS
+    end
+
+    def self.refuse_too_many(count)
+      return if count <= FIND_MAX_PATTERNS
+
+      raise ValidationError, "name expands to more than #{FIND_MAX_PATTERNS} patterns"
     end
 
     # One run of #find, breadth first.

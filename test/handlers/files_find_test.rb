@@ -135,6 +135,36 @@ class HandlersFilesFindTest < Minitest::Test
     refused_quickly(name)
   end
 
+  def finishes_quickly(name)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    begin
+      Handlers::Files.expand_braces(name)
+    rescue Handlers::ValidationError
+      nil
+    end
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.1, name[0, 40]
+  end
+
+  def test_unmatched_braces_mixed_with_groups_are_expanded_quickly
+    finishes_quickly("#{'{' * 100}#{'{a,b}' * 6}#{'{}' * 60}")
+    finishes_quickly("#{'{a,b}' * 6}#{'{}' * 60}#{'{' * 100}")
+    finishes_quickly("#{'{' * 200}#{'{a,b}' * 6}")
+    [[150, 35], [120, 50], [80, 70], [60, 80]].each do |open, empty|
+      finishes_quickly("#{'{' * open}#{'{a,b}' * 6}#{'{}' * empty}"[0, 255])
+    end
+    finishes_quickly("#{'\\' * 120}#{'{a,b}' * 6}#{'{}' * 20}")
+  end
+
+  def test_a_name_with_unmatched_braces_before_groups_still_expands
+    patterns = Handlers::Files.expand_braces('{{a,b}')
+
+    assert_equal ['{a', '{b'], patterns.sort
+    assert_equal ['a}b'], Handlers::Files.expand_braces('a}b')
+    assert_equal ['{a,b'], Handlers::Files.expand_braces('{a,b')
+  end
+
   def test_a_run_of_stars_stays_cheap
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
