@@ -1228,6 +1228,48 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # Every conda prefix has a conda-meta directory, wherever it was made, and
+  # its files are hardlinked from the same package cache as base's.
+  def test_a_hardlinked_file_in_any_conda_prefix_is_not_changed
+    with_fake_home do |home|
+      base = File.join(@test_dir, 'cache/site.py')
+      FileUtils.mkdir_p(File.dirname(base))
+      File.write(base, 'original')
+      env = File.join(home, 'proj/env')
+      FileUtils.mkdir_p(File.join(env, 'conda-meta'))
+      shared = File.join(env, 'lib/python3.11/site.py')
+      FileUtils.mkdir_p(File.dirname(shared))
+      File.link(base, shared)
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: shared, content: 'x') }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: shared, content: 'x', append: true) }
+      assert_equal 'original', File.read(base)
+      Handlers::Files.write(path: File.join(env, 'lib/python3.11/new.py'), content: 'x')
+
+      plain = File.join(home, 'other/lib/python3.11/site.py')
+      FileUtils.mkdir_p(File.dirname(plain))
+      File.write(plain, 'a')
+      File.link(plain, File.join(home, 'other/copy.py'))
+      Handlers::Files.write(path: plain, content: 'b')
+    end
+  end
+
+  # A base install under a name of its own is found by what it holds.
+  def test_a_conda_base_under_any_name_is_denied_to_writes_apart_from_envs_and_pkgs
+    with_fake_home do |home|
+      base = File.join(home, 'my-conda')
+      ['conda-meta', 'condabin', 'envs/lab', 'pkgs'].each { |d| FileUtils.mkdir_p(File.join(base, d)) }
+
+      ['lib/python3.11/site-packages/conda/main.py', 'etc/profile.d/conda.sh', 'bin/python'].each do |rel|
+        assert_write_denied_read_allowed(File.join(base, rel))
+      end
+      ['envs/lab/data.csv', 'pkgs/x.tar.bz2'].each { |rel| assert_write_allowed(File.join(base, rel)) }
+
+      FileUtils.mkdir_p(File.join(home, 'proj/conda-meta'))
+      assert_write_allowed(File.join(home, 'proj/lib/x.py'))
+    end
+  end
+
   # Conda is often moved off a small home quota and linked back.
   def test_a_linked_conda_install_is_denied_where_it_really_is
     with_fake_home do |home|

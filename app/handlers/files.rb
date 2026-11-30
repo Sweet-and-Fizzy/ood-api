@@ -661,19 +661,71 @@ module Handlers
     # can be the same file as one in the base install, whose code runs at
     # every login. A file under a conda root with more than one link is
     # refused to writes; checked on the open file, so it is that file.
+    #
+    # A conda prefix can be anywhere (`conda create -p`, envs_dirs in project
+    # space, a base under a name of its own), and every one has a
+    # conda-meta directory, so a file with one above it counts too.
     def self.deny_shared_conda_file!(real, stat)
       return unless stat.file? && stat.nlink > 1
+      return unless named_conda_path?(real) || conda_ancestor(real) { |dir| entry_directory?(dir, 'conda-meta') }
 
+      raise ForbiddenError, 'Access denied: this file is shared with other conda installs or environments through ' \
+                            'a hard link, so changing it here would change them too; change it from a shell'
+    end
+
+    # Whether a path is in one of the conda installs named in home, or ~/.conda.
+    def self.named_conda_path?(real)
       home = Pathname.new(Dir.home)
       homes = home.exist? ? [home, home.realpath].uniq : [home]
       roots = homes.product([*CONDA_ROOTS, '.conda']).flat_map do |base, name|
         root = base + name
         root.exist? ? [root, root.realpath] : [root]
       end
-      return unless roots.any? { |root| path_under?(real, root) }
+      roots.any? { |root| path_under?(real, root) }
+    end
 
-      raise ForbiddenError, 'Access denied: this file is shared with other conda installs or environments through ' \
-                            'a hard link, so changing it here would change them too; change it from a shell'
+    # How many directories above a path are looked at for a conda prefix.
+    CONDA_ANCESTOR_LIMIT = 32
+
+    # The nearest directory above `path`, below its allowed root and at most
+    # CONDA_ANCESTOR_LIMIT levels up, for which the block is true. Each
+    # entry is looked at with lstat, so no link is followed on the way.
+    #
+    # @return [Pathname, nil]
+    def self.conda_ancestor(path)
+      root = allowed_path_roots.select { |candidate| path_under?(path, candidate) }.max_by { |r| r.to_s.length }
+      return nil unless root
+
+      dir = path.parent
+      CONDA_ANCESTOR_LIMIT.times do
+        return nil unless path_under?(dir, root)
+        return dir if yield(dir)
+        return nil if dir == root
+
+        dir = dir.parent
+      end
+      nil
+    end
+
+    def self.entry_directory?(dir, name)
+      File.lstat(dir.join(name).to_s).directory?
+    rescue SystemCallError
+      false
+    end
+
+    # A conda base under a name of its own, found by what it holds: refused
+    # to writes like the named installs, apart from its envs and pkgs.
+    def self.deny_unnamed_conda_base!(*paths)
+      return if reading?
+
+      paths.uniq.each do |path|
+        base = conda_ancestor(path) { |dir| entry_directory?(dir, 'conda-meta') && entry_directory?(dir, 'condabin') }
+        next unless base
+        next if path.relative_path_from(base).each_filename.first.to_s.match?(/\A(envs|pkgs)\z/i)
+
+        raise ForbiddenError, "Access denied: #{path.relative_path_from(base)} in the conda install " \
+                              "#{base.basename} is not writable through this API"
+      end
     end
 
     # device+inode of every currently-existing denied file, mapped to the
@@ -1123,6 +1175,7 @@ module Handlers
       deny_session_files!(requested, resolved)
       deny_credential_caches!(requested, resolved)
       deny_write_anywhere!(requested, resolved)
+      deny_unnamed_conda_base!(requested, resolved)
     end
 
     # Kerberos ticket caches (krb5cc_*) and grid proxy certificates
