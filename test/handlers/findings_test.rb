@@ -550,8 +550,29 @@ class HandlersFindingsTest < Minitest::Test
     assert_match(/70% of the request \(the defaults, from Jobstats\)/, memory)
     assert_match(/headroom × 1\.3 \(this site's setting\)/, memory)
     time = found.find { |f| f.rule == 'time_unused' }.rule_text
-    assert_match(/60% plain \(the defaults, from Jobstats\)/, time)
+    assert_match(/10% ranks higher \(the defaults, from Jobstats\)/, time)
     assert_match(/run time × 1\.3 \(this site's setting\)/, time)
+  end
+
+  # Strength orders findings; written in the rule text, the model turned it
+  # into headings such as "Unused time (Plain)".
+  def test_rule_texts_never_name_a_strength
+    found = findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 5, run: 3600, requested: gib(32),
+                           peak: gib(1), trusted: true, limit: 48 * 3600))
+    found += findings(usage(state: 'COMPLETED', gpus: 1, gpu_percent: 0, run: 3600, limit: 2 * 3600))
+    found << only(usage(state: 'TIMEOUT', interactive: true, gpus: 1, gpu_percent: 0, run: 10 * 3600,
+                        limit: 10 * 3600))
+    assert_equal ['cores_unused', 'gpu_unused', 'idle_session', 'memory_unused', 'time_unused'],
+                 found.map(&:rule).uniq.sort
+    found.each { |f| refute_match(/\b(strong|plain)\b/i, f.rule_text, f.rule) }
+  end
+
+  # One idle GPU is flagged whatever the average, so the rule says so first.
+  def test_gpu_rule_text_puts_an_idle_gpu_before_the_average_bar
+    f = only(usage(state: 'COMPLETED', gpus: 4, gpu_percent: 50, gpu_idle_count: 1, run: 3600, limit: 4000))
+    assert_equal 'gpu_unused', f.rule
+    assert f.rule_text.start_with?('GPU unused: any GPU at 0%, or GPU use at or under 15%, ranks higher; ' \
+                                   'GPU use at or under 25% also counts'), f.rule_text
   end
 
   def test_wording_says_unused_never_wasted

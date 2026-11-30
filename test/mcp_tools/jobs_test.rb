@@ -814,10 +814,13 @@ class JobEfficiencyToolsTest < Minitest::Test
     assert_match(/^Memory: most used \d+M of 500M requested \(1\d%\), from Jobstats$/, text)
     assert_match(/^Time: ran 6m 20s of a 30m limit \(21%\)$/, text)
     refute_includes text, 'GPUs:'
-    assert_match(/^Findings:\n- \[plain\] memory_unused: It used about 15% of the memory it asked for/, text)
+    assert_match(/^Findings:\n- It used about 15% of the memory it asked for/, text)
+    assert_includes text, 'Rule: a peak under 70%'
     assert_includes text, 'the defaults, from Jobstats'
     assert_includes text, 'For next time, --mem=100M still leaves room above the peak.'
-    assert_match(/^- \[plain\] time_unused: It ran about 6 minutes of its 30-minute limit\./, text)
+    assert_match(/^- It ran about 6 minutes of its 30-minute limit\./, text)
+    refute_match(/\b(strong|plain)\b/i, text)
+    refute_match(/\b(memory|time|gpu|cores)_unused\b|\bout_of_(memory|time)\b/, text)
     assert_includes text, 'Numbers from Jobstats.'
     # The usage follows the job's own rows.
     assert_operator text.index('Error file:'), :<, text.index('Cores:')
@@ -827,7 +830,9 @@ class JobEfficiencyToolsTest < Minitest::Test
     text = get_job_text(demo_job('4300072'))
 
     assert_match(/^GPUs: 1, utilization 0% \(from Jobstats\)$/, text)
-    assert_match(/^- \[strong\] gpu_unused: It held 1 GPU and didn't use it\./, text)
+    assert_match(/^- It held 1 GPU and didn't use it\./, text)
+    assert_includes text, 'Rule: any GPU at 0%, or GPU use at or under 15%, ranks higher'
+    refute_match(/\b(strong|plain)\b/i, text)
   end
 
   def test_get_job_says_gpu_use_is_not_measured_without_jobstats
@@ -848,7 +853,7 @@ class JobEfficiencyToolsTest < Minitest::Test
     text = get_job_text(demo_job('4300019'))
 
     assert_match(/^Memory: most used 489M of 256M requested \(191%\), from Slurm accounting$/, text)
-    assert_match(/^Findings:\n- \[strong\] out_of_memory: It ran out of memory/, text)
+    assert_match(/^Findings:\n- It ran out of memory/, text)
     assert_includes text, 'Ask for --mem=1G (or --mem-per-cpu=1G if the script asks per CPU) next'
     assert_includes text, "Replace the script's existing memory line rather than adding another. Offer to resubmit"
     assert_includes text, 'resubmit'
@@ -1018,12 +1023,19 @@ class JobEfficiencyToolsTest < Minitest::Test
     ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
   end
 
+  # A rule without words would show as "finding: see get_job".
+  def test_every_rule_has_words_for_the_job_list
+    source = File.read(File.expand_path('../../app/handlers/findings.rb', __dir__))
+    rules = source.scan(/finding\('([a-z_]+)'/).flatten.uniq.sort
+    assert_equal rules, OodApi::Tools::Efficiency::LIST_WORDS.keys.sort
+  end
+
   def test_list_historic_jobs_marks_jobs_with_findings
     text = history_text
 
-    assert_match(/^- 4300072: train-model \[COMPLETED.*\] finding: gpu_unused \(strong\)$/, text)
-    assert_match(/^- 4300073: align-reads \[COMPLETED.*\] finding: memory_unused \(plain\)$/, text)
-    assert_match(/^- 4300019: fit-curves \[FAILED.*\] finding: out_of_memory \(strong\)$/, text)
+    assert_match(/^- 4300072: train-model \[COMPLETED.*\] finding: held a GPU it didn't use$/, text)
+    assert_match(/^- 4300073: align-reads \[COMPLETED.*\] finding: used much less memory than it asked for$/, text)
+    assert_match(/^- 4300019: fit-curves \[FAILED.*\] finding: ran out of memory$/, text)
     refute_match(/^- 4300021: .*finding:/, text)
     assert_includes text, "\n8 of the 11 finished jobs checked have findings; " \
                           "get_job on one gives what it used and what to change.\nChecked at:"
@@ -1037,7 +1049,7 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
 
-    assert_match(/^- 4300073: .*finding: memory_unused \(plain\)$/, text)
+    assert_match(/^- 4300073: .*finding: used much less memory than it asked for$/, text)
     refute_match(/^- 4300074: .*finding:/, text)
     assert_includes text, '1 of the 1 finished job checked has findings'
   end

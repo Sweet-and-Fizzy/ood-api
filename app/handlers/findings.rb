@@ -460,8 +460,9 @@ module Handlers
         finding('cores_unused', strength,
                 summary: "It used #{cores_used_words}.", evidence: cpu_evidence, unused: cpu_unused,
                 suggestion: serial ? { cpus: 1 } : {}, next_step: cores_next_step(serial),
-                rule_text: "Cores unused: CPU under #{Findings.number(rules.cpu_strong)}% is strong, under " \
-                           "#{Findings.number(rules.cpu_plain)}% plain #{credit(:cpu_strong, :cpu_plain)}.")
+                rule_text: "Cores unused: CPU efficiency under #{Findings.number(rules.cpu_plain)}% counts, and " \
+                           "under #{Findings.number(rules.cpu_strong)}% ranks higher " \
+                           "#{credit(:cpu_strong, :cpu_plain)}.")
       end
 
       def cpu_strength
@@ -526,8 +527,8 @@ module Handlers
                           "#{Findings.plural(usage.gpus, 'GPU')}#{idle_gpu_words}, from #{usage.source}.",
                 next_step: 'For next time, check the code uses the GPU, for example that it finds the GPU when it ' \
                            "starts, or run it on a smaller GPU or a CPU partition. #{EDIT_OFFER}",
-                rule_text: "GPU unused: any GPU at 0%, or GPU at or under #{Findings.number(rules.gpu_strong)}%, " \
-                           "is strong, at or under #{Findings.number(rules.gpu_plain)}% plain " \
+                rule_text: "GPU unused: any GPU at 0%, or GPU use at or under #{Findings.number(rules.gpu_strong)}%, " \
+                           "ranks higher; GPU use at or under #{Findings.number(rules.gpu_plain)}% also counts " \
                            "#{credit(:gpu_strong, :gpu_plain)}.")
       end
 
@@ -622,8 +623,8 @@ module Handlers
           evidence:   "Ran #{run_clock} of a #{limit} limit (#{Findings.percent(used)}), from #{usage.source}.",
           suggestion: { time: time },
           next_step:  "For next time, a limit of #{time} still leaves room. #{EDIT_OFFER}",
-          rule_text:  "Time unused: at or under #{Findings.number(rules.time_strong)}% of the limit is strong, at " \
-                      "or under #{Findings.number(rules.time_plain)}% plain " \
+          rule_text:  "Time unused: at or under #{Findings.number(rules.time_plain)}% of the limit counts, and at " \
+                      "or under #{Findings.number(rules.time_strong)}% ranks higher " \
                       "#{credit(:time_strong, :time_plain)}; the suggestion is the run time × " \
                       "#{Findings.number(rules.time_headroom)}#{time_headroom_credit}, rounded up to 15 minutes " \
                       "(Caltech's rule)."
