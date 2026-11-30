@@ -68,7 +68,8 @@ class ReadToolsApiTest < Minitest::Test
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
     Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
     Handlers::SlurmCommand.stubs(:recent_job_ids).with(@adapter, 'jesse', days).returns(demo_ids)
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids).returns(fixture_usage_rows(demo_ids))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, demo_ids, user: 'jesse')
+                          .returns(fixture_usage_rows(demo_ids))
   end
 
   def test_check_my_jobs_returns_the_items_and_their_findings

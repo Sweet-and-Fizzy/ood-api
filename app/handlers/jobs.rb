@@ -277,9 +277,12 @@ module Handlers
     # memory lines; one that can't be read leaves its submit line alone to
     # say how memory was asked for. job_usage.rb loads this file, so it is
     # loaded here, when first used, rather than at the top.
-    def self.usage_for(cluster, job_ids, interactive_ids: Set.new)
+    # Only `user`'s rows are kept, before any script is read: sacct can give
+    # another user's job for an id, such as one reused after the counter
+    # wrapped.
+    def self.usage_for(cluster, job_ids, interactive_ids: Set.new, user: OodApi::ProcessUser.name)
       require_relative 'job_usage'
-      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids)
+      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids, user: user)
       scripts = {}
       rows[:jobs].each_with_object({}) do |(id, row), usage|
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')

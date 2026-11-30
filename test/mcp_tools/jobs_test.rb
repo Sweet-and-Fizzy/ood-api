@@ -860,7 +860,8 @@ class JobEfficiencyToolsTest < Minitest::Test
 
   def get_job_text(job, rows: nil)
     Handlers::Jobs.stubs(:get).returns([job, @cluster])
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, [job.id]).returns(rows || fixture_usage_rows([job.id]))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, [job.id], user: 'jesse')
+                          .returns(rows || fixture_usage_rows([job.id]))
     GetJobTool.call(server_context: nil, cluster_id: 'hpc', job_id: job.id).to_h[:content].first[:text]
   end
 
@@ -1090,7 +1091,7 @@ class JobEfficiencyToolsTest < Minitest::Test
   def history_text
     @adapter.stubs(:info_historic).returns(history_jobs)
     ids = sacct_job_rows.keys
-    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, ids).returns(fixture_usage_rows(ids))
+    Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, ids, user: 'jesse').returns(fixture_usage_rows(ids))
     Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED' } })
     Handlers::SlurmCommand.stubs(:node_memory_mb).returns(3800)
     ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
@@ -1118,7 +1119,8 @@ class JobEfficiencyToolsTest < Minitest::Test
     jobs = [demo_job('4300073'), demo_job('4300074', owner: 'whimb'), demo_job('4300075', status: :running)]
     @adapter.stubs(:info_historic).returns(jobs)
     Handlers::Jobs.stubs(:historic).returns([jobs, @cluster])
-    Handlers::SlurmCommand.expects(:usage_rows).with(@adapter, ['4300073']).returns(fixture_usage_rows(['4300073']))
+    Handlers::SlurmCommand.expects(:usage_rows).with(@adapter, ['4300073'], user: 'jesse')
+                          .returns(fixture_usage_rows(['4300073']))
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
 

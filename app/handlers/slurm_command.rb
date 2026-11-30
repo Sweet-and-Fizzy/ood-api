@@ -60,11 +60,11 @@ module Handlers
     # nothing is asked again without it. A failed call gives no rows.
     #
     # @return [Hash] { jobs: { id => row }, steps: { job id => [step rows] } }
-    def usage_rows(adapter, job_ids)
+    def usage_rows(adapter, job_ids, user: nil)
       jobs = {}
       steps = {}
       job_ids.map(&:to_s).grep(JOB_ID).uniq.each_slice(BATCH) do |ids|
-        found = usage_jobs(adapter, ids)
+        found = usage_jobs(adapter, ids, user)
         sacct_rows(adapter, ids, STEP_FIELDS).each do |row|
           job, part = row['JobID'].split('.', 2)
           if part
@@ -79,9 +79,12 @@ module Handlers
     end
 
     # Requeued jobs can list one id more than once; the last row stands.
-    def usage_jobs(adapter, ids)
+    # Given a user, only that user's rows are kept, before the last is
+    # chosen, so another user's row for the same id can't push theirs out.
+    def usage_jobs(adapter, ids, user = nil)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS, jobs_only: true)
       rows = sacct_rows(adapter, ids, USAGE_FIELDS - ['SubmitLine'], jobs_only: true) if rows.empty?
+      rows = rows.select { |row| row['User'] == user.to_s } if user
       rows.to_h { |row| [row['JobID'], row] }
     end
 

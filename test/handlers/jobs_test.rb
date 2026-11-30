@@ -1265,7 +1265,7 @@ class HandlersJobsTest < Minitest::Test
   def test_usage_for_works_with_only_jobs_loaded
     script = <<~RUBY
       require File.expand_path('app/handlers/jobs', ARGV[0])
-      Handlers::SlurmCommand.define_singleton_method(:usage_rows) do |_adapter, _ids|
+      Handlers::SlurmCommand.define_singleton_method(:usage_rows) do |_adapter, _ids, **|
         { jobs:  { '1' => { 'JobID' => '1', 'State' => 'COMPLETED', 'User' => 'u',
                             'SubmitLine' => 'sbatch run.sh', 'WorkDir' => '/tmp/job' } },
           steps: {} }
