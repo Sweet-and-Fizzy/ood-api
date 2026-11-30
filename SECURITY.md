@@ -100,9 +100,9 @@ Within `$HOME`, a deny-list refuses:
 - the app's own token store.
 
 In every allowed location, not only `$HOME`, it also refuses Kerberos ticket
-caches and grid proxies (`krb5cc_*`, `tkt<uid>`, `x509up_u*`), and a Batch
-Connect session's `connection.yml` and `*.passwd` files under the Dashboard's
-data root.
+caches and grid proxies by file name (`krb5cc_*` and `x509up_u*` anywhere,
+`tkt<n>` in a temp directory), and a Batch Connect session's `connection.yml`
+and `*.passwd` files under the Dashboard's data root.
 
 Code that runs when a program starts is refused to writes but can be read,
 since reading it is how an assistant answers why a package will not import or
@@ -110,14 +110,19 @@ a kernel will not start: the user's own Python packages
 (`~/.local/lib/python*/site-packages` and PyPy's, which come ahead of the
 system's), R's user library (`~/R/*-library`), IPython profiles
 (`~/.ipython`), Jupyter's kernel specs (`~/.local/share/jupyter`), Julia's
-`~/.julia/config`, conda's and mamba's activation scripts and `bin`
-directories in home, `.pth` files in any `site-packages` and `sitecustomize`
-or `usercustomize` anywhere in home, the startup files of cargo, nvm, vim,
+`~/.julia/config`, a conda, mamba or miniforge install in home apart from
+its `envs` and `pkgs`, any conda environment's `etc/conda/activate.d` and
+`deactivate.d`, `.pth` files in any `site-packages` and `sitecustomize` or
+`usercustomize` anywhere in home, the startup files of cargo, nvm, vim,
 neovim, emacs, tmux, screen, Mercurial, curl and wget, module system, Spack,
-mamba, matplotlib and code-server config, any `.vscode/tasks.json`, sandbox
-apps in `~/ondemand/dev`, everything in a Batch Connect session's output
-directory, and Project Manager launchers' `form.yml`. These are matched at their real location too when
-`~/.local` or `~/R` is a symlink, as it often is to get around home quotas.
+mamba, matplotlib and code-server config, VS Code's tasks, launch
+configurations, settings and workspace files, sandbox and shared apps in
+`~/ondemand/dev` and `~/ondemand/share`, and the files the Dashboard acts on:
+its session records and apps' `context.json`, everything in a Batch Connect
+session's output directory, and a project's `.ondemand/job_log.yml` and its
+launchers' `form.yml` and `cache.json`. These are matched at their real
+location too when `~/.local`, `~/R` or a conda install is a symlink, as it
+often is to get around home quotas.
 
 The list covers the common persistence and credential paths and is not
 exhaustive. It is a backstop, not a boundary.
@@ -125,8 +130,10 @@ exhaustive. It is a backstop, not a boundary.
 Writes are also refused in a directory everyone can write to without the
 sticky bit. In a shared directory with the sticky bit, such as `/tmp`, a new
 directory may be made but files go in a directory of the user's own, and in a
-temp root another user's directory is refused. What the app creates under a
-temp root is created `0600` or `0700`.
+temp root another user's directory is refused. On Linux the directory is
+judged again on the open directory when the write happens. What the app
+creates under a temp root is created `0600` or `0700`. Nothing is served
+when the home directory is empty, relative or missing.
 
 If a denied name is itself a symlink, as when dotfiles are kept in a
 repository and linked into place, the file or directory it points at is
@@ -195,7 +202,8 @@ through that program, such as ood-agent's chat page. That program's own
 authentication and cross-site protections are the boundary, so turn `local`
 on only for programs the site trusts with that. The tool settings, the
 request checks and the audit log are the same as for `/mcp`. The script
-refuses to start as root or when its real and effective user ids differ.
+refuses to start, before it loads anything, as root or when its real and
+effective user or group ids differ.
 `test/mcp_stdio_test.rb` covers it. The switch governs what a
 site-installed app is offered. It is not a barrier against the user, who
 starts the process, sets its environment, and has a shell.
@@ -228,7 +236,9 @@ files as the user. An output path is always supplied, and on Slurm an error
 path too, so a `#SBATCH --output=` or `--error=` directive inside a submitted
 script cannot redirect the scheduler's own output past that check. This
 constrains where the scheduler writes, not what the script does when it runs.
-A job with no `workdir` runs in the user's home. Job ids, job names, queue and
+A job with no `workdir` runs in the user's home, and a `workdir` or output
+path in `/tmp` or another temp directory is refused, since the job runs on a
+compute node with a `/tmp` of its own. Job ids, job names, queue and
 account names, dependency ids and the filename patterns in output paths are
 held to fixed character sets before any scheduler command runs, and cancel,
 hold and release act only on the user's own jobs. `get_job` reads the script

@@ -319,7 +319,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 **Errors:**
 - 400 - Missing `cluster` parameter, or an `id` that is not a job id (it must
-  start with a letter or digit and hold only letters, digits and `_.[]%,+-`,
+  start with a letter or digit and hold only letters, digits and `_.[]%+-`,
+  with commas only inside `[]`,
   up to 128 characters)
 - 404 - Cluster not found, or no such job (see note above)
 - 501 - Not supported by this cluster's scheduler adapter
@@ -365,8 +366,8 @@ Content-Type: application/json
 | `cluster` | string | Yes | Target cluster ID |
 | `script.content` | string | Yes | Job script content |
 | `script.workdir` | string | No | Working directory for the job (default: your home directory) |
-| `options.job_name` | string | No | Name for the job: letters, digits and `._+@:=-`, up to 128 characters, not starting with `-` |
-| `options.queue_name` | string | No | Queue/partition to submit to: letters, digits and `._+@:-`, up to 128 characters, not starting with `-` |
+| `options.job_name` | string | No | Name for the job: letters, digits and `._+@:=-`, up to 128 characters, not starting with `-` or `=` |
+| `options.queue_name` | string | No | Queue/partition to submit to: letters, digits and `._+@:-`, up to 128 characters, not starting with `-`; a comma-separated list of partitions is accepted |
 | `options.accounting_id` | string | No | Account/project to charge, with the same characters as `queue_name` |
 | `options.wall_time` | integer | No | Wall time limit in seconds |
 | `options.output_path` | string | No | Path for stdout. Of the scheduler's filename patterns, only `%j %J %A %a %s %t %n %b %I` and `%%` may be used |
@@ -440,10 +441,10 @@ curl -X POST \
   characters above, or an output or error path with a filename pattern other
   than those listed
 - 403 - `script.workdir`, `options.output_path`, or `options.error_path` is
-  outside the allowed roots or on the sensitive-path deny-list, or is in a
-  directory everyone can write to without the sticky bit, directly in a
-  shared directory such as `/tmp`, or in another user's directory in a temp
-  root. The scheduler writes those paths as you, so they are validated like
+  outside the allowed roots or on the sensitive-path deny-list, is in `/tmp`
+  or another temp directory (the job runs on a compute node with a `/tmp` of
+  its own), or is in a directory everyone can write to without the sticky
+  bit. The scheduler writes those paths as you, so they are validated like
   any other write
 - 404 - Cluster not found
 - 413 - The request body exceeds `OOD_API_MAX_FILE_WRITE`; a large job script
@@ -748,7 +749,7 @@ The Files API provides access to files on the cluster. Access is restricted to t
 | `.bash_history`, `.zsh_history`, `.python_history`, `.psql_history`, `.mysql_history`, `.lesshst`, `.node_repl_history` | Histories, which hold passwords and tokens typed on a command line |
 | `~/.irods`, `~/.globus`, `.globus-native-apps.cfg`, `.s3cfg`, `.boto`, `~/.config/hub`, `~/.kaggle`, `~/.cargo/credentials*`, `~/.gem/credentials`, `~/.m2/settings.xml`, `~/.terraform.d/credentials.tfrc.json`, `~/.mc`, `~/.oci`, `~/.claude`, `~/.codex`, `~/.local/share/keyrings`, `~/.password-store` | Credentials for data transfer, object stores, package registries, coding assistants and the desktop keyring |
 | `connection.yml` and `*.passwd` in a Batch Connect session's output directory under the Dashboard's data root | The password to the running desktop or notebook |
-| `krb5cc_*`, `tkt<uid>`, `x509up_u*`, in every allowed location | Kerberos ticket caches and grid proxies, which sit in `/tmp` by default |
+| Files named `krb5cc_*` or `x509up_u*` in every allowed location, and `tkt<n>` in a temp directory | Kerberos ticket caches and grid proxies, which sit in `/tmp` by default |
 | The inside of any `.git` directory or bare repository, anywhere | Hooks and config are code git runs later |
 
 Those in the second table run as code when a program starts. They can be listed
@@ -762,12 +763,15 @@ will not start, but not written, created or deleted:
 | `~/.ipython` | Every profile's config and startup files run when IPython or a kernel starts |
 | `~/.local/share/jupyter` | Kernel specs, whose command starts a kernel |
 | `~/.julia/config` | Run at every Julia start |
-| `bin`, `condabin` and `etc/profile.d` in `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `~/micromamba` | Put on `PATH` or sourced at login by conda's init |
+| `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `~/micromamba`, apart from their `envs` and `pkgs` | Put on `PATH`, sourced and run at login by conda's init |
+| `etc/conda/activate.d` and `etc/conda/deactivate.d` anywhere in home | Run whenever a conda environment is activated or deactivated |
 | `.pth` files in any `site-packages` in home, and `sitecustomize` or `usercustomize` anywhere in home | Run by Python at start in any environment |
 | `~/.cargo/env`, `~/.nvm`, `.vimrc`, `~/.vim`, `~/.config/nvim`, `.emacs`, `~/.emacs.d`, `.tmux.conf`, `.screenrc`, `.hgrc`, `.curlrc`, `.wgetrc` | Read when the shell, an editor or a common tool starts, and can run commands |
 | `.modulerc`, `.modulerc.lua`, `~/.lmod.d`, `~/.config/lmod`, `~/.spack`, `.mambarc`, `~/.config/matplotlib`, `~/.config/code-server`, `~/.local/share/code-server` | Read by module systems, Spack, mamba, matplotlib and code-server at start |
-| Any `.vscode/tasks.json`, and any Project Manager launcher's `.ondemand/launchers/*/form.yml` | A task is a command the editor runs; a launcher's form says what a launch submits |
-| `~/ondemand/dev`, and everything in a Batch Connect session's output directory | Sandbox apps run as the user; a session's staged scripts run when it starts |
+| Any `.vscode/tasks.json`, `.vscode/launch.json`, `.vscode/settings.json` or `*.code-workspace` | Commands and interpreters VS Code runs |
+| Any project's `.ondemand/job_log.yml`, and its launchers' `.ondemand/launchers/*/form.yml` and `cache.json` | The Dashboard passes the logged job ids to the scheduler; a launcher's form and cache say what a launch submits |
+| `~/ondemand/dev`, `~/ondemand/share` | Sandbox apps run as the user; shared apps are launched by other users |
+| Under the Dashboard's data root, `batch_connect/db`, any `context.json` under `batch_connect`, and everything in a Batch Connect session's output directory | Session records hold job ids the Dashboard passes to the scheduler; `context.json` fills an app's form; a session's staged scripts run when it starts |
 
 A write, a new file or a new directory is also refused in a directory everyone
 can write to without the sticky bit. In a shared directory with the sticky
