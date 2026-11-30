@@ -319,10 +319,8 @@ module Handlers
             "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
         elsif usage.interactive
           interactive_step(size)
-        elsif size
-          "#{oom_ask(size)}#{oom_offer}"
         else
-          "#{ask_next('more memory')}#{oom_offer}"
+          "#{size ? oom_ask(size) : ask_next('more memory')}#{oom_offer}"
         end
       end
 
