@@ -1140,6 +1140,15 @@ class HandlersJobsTest < Minitest::Test
     FileUtils.rm_rf(tmp) if tmp
   end
 
+  def test_a_job_is_not_submitted_when_home_is_not_a_directory
+    @adapter.expects(:submit).never
+    Dir.stub(:home, '') do
+      assert_raises(Handlers::ConfigurationError) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash')
+      end
+    end
+  end
+
   # Anyone can replace what is in a directory that is writable by everyone
   # without the sticky bit, so a job isn't run from one.
   def test_a_workdir_anyone_can_change_is_refused

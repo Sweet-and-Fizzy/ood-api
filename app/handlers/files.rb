@@ -6,6 +6,7 @@ require 'etc'
 require 'tmpdir'
 require_relative 'errors'
 require_relative '../../lib/site_config'
+require_relative '../../lib/log'
 require_relative 'pinned_dir'
 
 module Handlers
@@ -1238,10 +1239,32 @@ module Handlers
     # and keeps to the home and temp directories. The project tools read
     # within the same roots.
     def self.allowed_path_roots
+      home_directory!
       configured = OodApi::SiteConfig.allowlist_paths
       roots = configured.empty? ? [Pathname.new(Dir.home), Pathname.new('/tmp'), Pathname.new(Dir.tmpdir)] : configured
 
       roots.map { |root| root.exist? ? root.realpath : root }.uniq
+    end
+
+    # The user's home, which the allowed roots and the deny-list are worked
+    # out from. With HOME empty or relative, a root of "" would match every
+    # absolute path, so nothing is served until it is an existing absolute
+    # directory, and the site is told once.
+    #
+    # @return [Pathname]
+    # @raise [ConfigurationError]
+    def self.home_directory!
+      home = Dir.home.to_s
+      return Pathname.new(home) if home.start_with?('/') && File.directory?(home)
+
+      unless @home_problem_logged == home
+        @home_problem_logged = home
+        OodApi::Log.line 'op=file_access status=error error="the home directory is empty, relative or missing"'
+      end
+      raise ConfigurationError, "This app can't find the user's home directory (HOME is empty, relative or not a " \
+                                'directory), so files and jobs are not served.'
+    rescue ArgumentError
+      raise ConfigurationError, "This app can't find the user's home directory, so files and jobs are not served."
     end
 
     def self.path_allowed?(path)

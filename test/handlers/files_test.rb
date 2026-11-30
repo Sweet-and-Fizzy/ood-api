@@ -1320,6 +1320,20 @@ class HandlersFilesTest < Minitest::Test
     refute File.exist?(File.join(shared, 'a.txt'))
   end
 
+  # With HOME empty, an allowed root of "" would match every absolute path,
+  # so nothing is served until the home directory is known.
+  def test_files_are_refused_when_home_is_not_a_directory
+    ['', 'relative/home', File.join(@test_dir, 'no-such-home')].each do |home|
+      Dir.stub(:home, home) do
+        error = assert_raises(Handlers::ConfigurationError, home.inspect) do
+          Handlers::Files.read(path: File.join(@test_dir, 'x.txt'))
+        end
+        assert_match(/home directory/, error.message)
+        assert_raises(Handlers::ConfigurationError) { Handlers::Files.write(path: '/etc/x', content: 'x') }
+      end
+    end
+  end
+
   # What this app makes under a temp root is the user's alone.
   def test_files_and_directories_made_under_a_temp_root_are_private
     Handlers::Files.write(path: File.join(@test_dir, 'new/deeper/a.txt'), content: 'x')

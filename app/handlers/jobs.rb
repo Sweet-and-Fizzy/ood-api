@@ -593,7 +593,7 @@ module Handlers
       # shell, not /tmp, where anyone can make a file of the same name first.
       # An empty workdir means the same as none given.
       workdir = nil if workdir.to_s.scrub.strip.empty?
-      workdir ||= Dir.home
+      workdir ||= Files.home_directory!.to_s
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
 
       # The scheduler writes to these paths as the user, so they are subject to
