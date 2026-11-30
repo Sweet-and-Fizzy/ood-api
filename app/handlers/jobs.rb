@@ -555,10 +555,13 @@ module Handlers
     # The submit fields that go on the scheduler's command line, which a
     # submit host's shell reads, each held to the characters its values
     # need. None may start with `-`, where it would be read as an option.
+    # A queue may be a comma-separated list of partitions, as Slurm takes,
+    # each held to the same rule; a job name may not start with `=` either.
     SUBMIT_FIELDS = {
-      job_name:      [/\A[A-Za-z0-9_.+@:=][\w.+@:=-]{0,127}\z/, '._+@:=-'],
-      queue_name:    [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-'],
-      accounting_id: [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-']
+      job_name:      [/\A[A-Za-z0-9_.+@:][\w.+@:=-]{0,127}\z/, '._+@:=-', 'not starting with - or ='],
+      queue_name:    [/\A(?=.{1,128}\z)[A-Za-z0-9_.+@:][\w.+@:-]*(?:,[A-Za-z0-9_.+@:][\w.+@:-]*)*\z/m,
+                      '._+@:-, with commas between partitions', 'none starting with -'],
+      accounting_id: [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-', 'not starting with -']
     }.freeze
 
     # The field as the scheduler is given it; nil for one not given.
@@ -566,14 +569,14 @@ module Handlers
       value = options[field]
       return nil if value.nil? || value.to_s.empty?
 
-      format, punctuation = SUBMIT_FIELDS.fetch(field)
+      format, punctuation, start = SUBMIT_FIELDS.fetch(field)
       raise ValidationError, "options.#{field} must be a string" unless value.is_a?(String) || value.is_a?(Integer)
 
       text = value.to_s
       return text if text.valid_encoding? && format.match?(text)
 
       raise ValidationError, "options.#{field} may hold only letters, digits and #{punctuation} (at most 128 " \
-                             'characters, not starting with -)'
+                             "characters, #{start})"
     end
 
     def self.build_script(content, workdir, options)

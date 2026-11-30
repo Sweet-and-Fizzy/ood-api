@@ -1007,8 +1007,8 @@ class HandlersJobsTest < Minitest::Test
   def test_submit_fields_outside_their_characters_are_refused_by_name
     @adapter.expects(:submit).never
     refused = {
-      job_name:      ['fit;id', 'fit curves', '-J', 'a/b', '$(id)', 'x' * 129, 'a`b`', "a\nb", 'a|b'],
-      queue_name:    ['batch;id', 'a=b', '-p', 'a b', 'q' * 129, 'a/b', 'a,b'],
+      job_name:      ['fit;id', 'fit curves', '-J', 'a/b', '$(id)', 'x' * 129, 'a`b`', "a\nb", 'a|b', '=x'],
+      queue_name:    ['batch;id', 'a=b', '-p', 'a b', 'q' * 129, 'a/b', 'a,', ',a', 'a,,b', 'gpu,-p'],
       accounting_id: ['acct&id', 'a=b', '--account', 'a b', 'a' * 129, 'a/b'],
       afterok:       [['100', '1;id'], ['-1'], '1 2'],
       after:         [['$(id)']],
@@ -1034,10 +1034,10 @@ class HandlersJobsTest < Minitest::Test
     @adapter.stubs(:info).returns(mock_job_info(id: '100'))
 
     Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
-                          job_name: 'fit-curves_v2.1+run=3@lab:a', queue_name: 'gpu-a100.short',
+                          job_name: 'fit-curves_v2.1+run=3@lab:a', queue_name: 'gpu-a100.short,cpu',
                           accounting_id: 'PZS0001@site:x', afterok: ['4300052', '4300053_[1-5]'])
 
-    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short', 'PZS0001@site:x', ['4300052', '4300053_[1-5]']],
+    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short,cpu', 'PZS0001@site:x', ['4300052', '4300053_[1-5]']],
                  seen
   end
 
