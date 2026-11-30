@@ -140,6 +140,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The file tools refuse more credential files to reads and writes: `.npmrc`,
+  `.pypirc`, `.vault-token`, the Hugging Face token, pip's, uv's and conda's
+  config, Jupyter's other config directories, running kernels' connection
+  keys and notebook-trust key, ipyparallel's connection keys, and the
+  registry logins and keys of Apptainer, Singularity and Podman. Code that
+  runs when a program starts can be read but not written: the user's own
+  Python and PyPy site-packages and R library, IPython profiles, Jupyter
+  kernel specs and Julia's startup config.
+- Site policy files in `agents.d` are served only when the directory and the
+  file are owned by root and writable by neither group nor everyone. Others
+  are replaced with a note saying they were omitted, and logged once.
+
 - Job times in `get_job`, `list_jobs` and `list_historic_jobs` read as a
   person writes them, with the zone and its UTC offset named, such as "Sat
   28 Nov 2026, 5:12 PM EST (UTC-05:00), 9h 31m ago", rather than as ISO 8601.
