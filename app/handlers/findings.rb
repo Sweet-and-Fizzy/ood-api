@@ -52,10 +52,12 @@ module Handlers
     # @param usage [JobUsage]
     # @param rules [OodApi::EfficiencySettings::Rules] the thresholds for the job's cluster and partition
     # @param node_memory_mb [Integer, nil] the most memory a node on the partition can give a job
+    # @param limits [Hash] the partition's `max_time` (longest time limit in seconds; nil when unlimited or
+    #   unknown) and `max_mem_per_cpu` (the most memory per CPU, in bytes)
     # @param error_tail [String, nil] the end of the job's error file
     # @return [Array<Finding>] failures first, then strong, then plain
-    def for(usage, rules:, node_memory_mb: nil, error_tail: nil)
-      found = Check.new(usage, rules, node_memory_mb, error_tail).findings
+    def for(usage, rules:, node_memory_mb: nil, error_tail: nil, **limits)
+      found = Check.new(usage, rules, error_tail, limits.merge(node_memory_mb: node_memory_mb)).findings
       found.each_with_index.sort_by { |finding, index| [rank(finding), index] }.map(&:first).first(LIMIT)
     end
 
@@ -130,10 +132,12 @@ module Handlers
     class Check
       attr_reader :usage, :rules
 
-      def initialize(usage, rules, node_memory_mb, error_tail)
+      def initialize(usage, rules, error_tail, limits)
         @usage = usage
         @rules = rules
-        @node_memory_mb = node_memory_mb
+        @node_memory_mb = limits[:node_memory_mb]
+        @max_time = limits[:max_time]
+        @max_mem_per_cpu = limits[:max_mem_per_cpu]
         @error_tail = error_tail
       end
 
@@ -241,8 +245,39 @@ module Handlers
       # The larger of the request × 1.5 and the peak × 2, in the job's own
       # unit. Rounding up keeps it strictly above the request that died.
       def oom_size
+        need = oom_need
+        need && (per_cpu? ? cap_per_cpu(need) : need)
+      end
+
+      def oom_need
         figures = [request_unit&.*(1.5), peak_unit&.*(2)].compact
         figures.empty? ? nil : Findings.memory_request(figures.max)
+      end
+
+      # A per-CPU size cut to the partition's MaxMemPerCPU, which Slurm
+      # would not give more than.
+      def cap_per_cpu(size)
+        return size unless over_cpu_cap?(size)
+
+        cpu_cap_text
+      end
+
+      def over_cpu_cap?(size)
+        @max_mem_per_cpu && Jobs.memory_bytes(size) > @max_mem_per_cpu
+      end
+
+      def cpu_cap_text
+        mib = @max_mem_per_cpu / MIB
+        (mib % 1024).zero? ? "#{mib / 1024}G" : "#{mib}M"
+      end
+
+      # Said when the per-CPU size this needs is more than the partition gives.
+      def cpu_cap_note
+        need = per_cpu? ? oom_need : oom_cpu_need
+        return '' unless need && over_cpu_cap?(need)
+
+        ", but the partition allows at most #{cpu_cap_text} per CPU (this needs #{need}), so also ask for " \
+          'more CPUs or use a partition with more memory per CPU'
       end
 
       # A job that completed despite a step running out of memory is told
@@ -255,7 +290,7 @@ module Handlers
             "(#{@node_memory_mb}M), so ask on a partition with more memory per node#{oom_offer(' there')}"
         elsif usage.interactive
           "#{oom_lead}Next time, ask for #{size ? "#{size} #{unit_words}".strip : 'more memory'} on the session " \
-            'form if it has a memory field, or choose an option with more memory per node.'
+            "form if it has a memory field#{cpu_cap_note}, or choose an option with more memory per node."
         elsif size
           "#{oom_ask(size)}#{oom_offer}"
         else
@@ -265,7 +300,8 @@ module Handlers
 
       def oom_ask(size)
         replace = ". #{REPLACE_LINE.chomp('.')}" if directive_unknown?
-        "#{ask_next(memory_ask(size, oom_cpu_size))}, the larger of the request × 1.5 and the peak × 2#{replace}"
+        "#{ask_next(memory_ask(size, oom_cpu_size))}, the larger of the request × 1.5 and the peak × 2" \
+          "#{replace}#{cpu_cap_note}"
       end
 
       def ask_next(what)
@@ -294,9 +330,24 @@ module Handlers
                 failure:   true,
                 summary:   "It ran out of time: it reached its #{spoken}limit before finishing.",
                 evidence:  "State TIMEOUT. Ran #{run_clock}#{" of a #{limit} limit" if limit}.",
-                next_step: 'Ask for more time, or have the program save checkpoints so a rerun picks up where it ' \
-                           'stopped. Offer to resubmit it with a longer limit.',
+                next_step: time_next_step,
                 rule_text: "Out of time: the job ended TIMEOUT #{OWN_CREDIT}.")
+      end
+
+      # A job that already had the partition's longest limit is not offered
+      # a longer one; any other is offered no more than that limit.
+      def time_next_step
+        checkpoints = 'have the program save checkpoints so a rerun picks up where it stopped'
+        return "Ask for more time, or #{checkpoints}. Offer to resubmit it with a longer limit." unless @max_time
+
+        longest = Findings.clock(@max_time)
+        if usage.limit_seconds && usage.limit_seconds >= @max_time
+          "It already had the partition's longest limit (#{longest}), so more time isn't available here. " \
+            "#{checkpoints.capitalize}, or use a partition with a longer limit."
+        else
+          "Ask for more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
+            "Offer to resubmit it with a longer limit, no longer than #{longest}."
+        end
       end
 
       # ---- for next time ----
@@ -602,6 +653,11 @@ module Handlers
       end
 
       def oom_cpu_size
+        need = oom_cpu_need
+        need && cap_per_cpu(need)
+      end
+
+      def oom_cpu_need
         return unless directive_unknown? && request_cpu
 
         figures = [request_cpu * 1.5, usage.memory_peak_cpu&.*(2)].compact

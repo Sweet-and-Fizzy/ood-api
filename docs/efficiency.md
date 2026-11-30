@@ -39,7 +39,15 @@ about a GPU or the program's own limit. The next request suggested is the
 larger of the old request times 1.5 and the peak times 2, rounded up as below,
 and always above the request that died. When that is more than one node on the
 partition can give, the finding says so and suggests a partition with more
-memory per node.
+memory per node. A per-CPU suggestion is held to the partition's `MaxMemPerCPU`;
+when the job needs more than that, the finding says so and suggests more CPUs or
+a partition with more memory per CPU.
+
+A job that ends `TIMEOUT` is told to ask for more time or save checkpoints, up to
+the partition's `MaxTime`. A job whose limit was already `MaxTime` is not offered a
+longer one: the finding says it had the longest limit and suggests checkpoints or a
+partition with a longer limit. When Slurm gives no `MaxTime` (`UNLIMITED`, or the
+lookup fails) the advice is as without it.
 
 A job can end `COMPLETED` even though one of its steps ran out of memory, as
 when an `srun` step is killed and the script carries on. It still gets the
@@ -227,7 +235,8 @@ Findings add Slurm calls, all made as the user. For up to 200 jobs examined,
 two `sacct` calls: one for the jobs' own rows, and one with their steps, which
 supplies CPU time that `sacct` leaves out of the first on Slurm 22.05. Slurm
 is asked for 200 jobs at a time. `check_my_jobs` adds one `sacct` call per
-cluster for the job list. An out-of-memory finding adds one `sinfo` call per
+cluster for the job list. An out-of-memory or out-of-time finding adds one `scontrol show partition`
+call per answer for the partition limits, and an out-of-memory finding one `sinfo` call per
 partition to learn the memory of a node, only for partitions whose limits don't
 already give it. `get_job` on a job that is still running or that isn't yours
 makes none of these calls.

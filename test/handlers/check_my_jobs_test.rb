@@ -126,6 +126,61 @@ class HandlersCheckMyJobsTest < Minitest::Test
     refute_match(/resubmit/i, step)
   end
 
+  def test_a_timeout_at_the_partitions_longest_limit_is_not_offered_more_time
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxMemPerNode' => 'UNLIMITED',
+                                                                     'MaxTime'       => '2-00:00:00' } })
+    history(usage('102', name: 'sim', state: 'TIMEOUT', run: 2 * 86_400, limit: 2 * 86_400))
+
+    step = check.items.first[:findings].first.next_step
+
+    assert_match(/longest limit \(48:00:00\)/, step)
+    refute_match(/resubmit/i, step)
+  end
+
+  def test_a_timeout_is_offered_no_more_than_the_partitions_longest_limit
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => '1-00:00:00' } })
+    history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
+
+    assert_match(/no longer than 24:00:00/, check.items.first[:findings].first.next_step)
+  end
+
+  def test_an_unlimited_partition_leaves_the_timeout_advice_alone
+    Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => 'UNLIMITED' } })
+    history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
+
+    assert_includes check.items.first[:findings].first.next_step, 'Offer to resubmit it with a longer limit.'
+  end
+
+  def test_the_partitions_longest_limit_is_read_in_each_slurm_format
+    { '2880' => '48:00:00', '48:00:00' => '48:00:00', '1-12' => '36:00:00', '10:30' => '0:10:30' }.each do |text, clock|
+      Handlers::Clusters.stubs(:partition_limits).returns({ 'cpu' => { 'MaxTime' => text } })
+      history(usage('102', name: 'sim', state: 'TIMEOUT', run: 60, limit: 60))
+
+      assert_match(/no longer than #{clock}/, check.items.first[:findings].first.next_step, text)
+    end
+  end
+
+  def test_the_partition_is_asked_once_for_all_its_limits
+    Handlers::Clusters.expects(:partition_limits).once.returns({ 'cpu' => { 'MaxTime'      => '1-00:00:00',
+                                                                            'MaxMemPerCPU' => '4096' } })
+    Handlers::SlurmCommand.stubs(:node_memory_mb).returns(64_000)
+    history(usage('102', name: 'a', state: 'TIMEOUT', run: 60, limit: 60),
+            usage('103', name: 'b', state: 'OUT_OF_MEMORY', request: 8 * GIB, peak: 8 * GIB, cores: 2,
+                         memory_directive: 'mem-per-cpu'))
+
+    steps = check.items.map { |item| item[:findings].first.next_step }.join("\n")
+
+    assert_match(/no longer than 24:00:00/, steps)
+    assert_match(/allows at most 4G per CPU/, steps)
+  end
+
+  def test_a_failed_limits_lookup_leaves_the_advice_as_before
+    Handlers::Clusters.stubs(:partition_limits).returns({})
+    history(usage('102', name: 'sim', state: 'TIMEOUT', run: 3600, limit: 3600))
+
+    assert_includes check.items.first[:findings].first.next_step, 'Offer to resubmit it with a longer limit.'
+  end
+
   def test_a_failure_whose_latest_run_failed_is_still_offered_a_resubmit
     history(usage('103', name: 'sim', state: 'OUT_OF_MEMORY', request: 512 * MIB, peak: 512 * MIB),
             usage('102', name: 'sim', request: GIB, peak: 700 * MIB))

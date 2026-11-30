@@ -46,23 +46,26 @@ module OodApi
         return {} if job_ids.empty?
 
         usage = Handlers::Jobs.usage_for(cluster, job_ids, interactive_ids: interactive_ids(cluster.id))
-        node_memory = NodeMemory.new(cluster)
+        limits = PartitionLimits.new(cluster)
         usage.each_with_object({}) do |(id, used), judged|
           next unless used.owner.to_s == user.to_s
 
-          judged[id] = Judged.new(used, findings(cluster, used, node_memory, error_tails[id]))
+          judged[id] = Judged.new(used, findings(cluster, used, limits, error_tails[id]))
         end
       end
 
-      # The node's memory matters only to an out-of-memory finding, whose
-      # suggestion it caps, so it is looked up only for a job that has one.
-      def findings(cluster, usage, node_memory, error_tail)
+      # The partition's limits matter only to a finding that suggests a
+      # request (out of memory, out of time), so they are looked up only for
+      # a job that has one.
+      def findings(cluster, usage, limits, error_tail)
         rules = OodApi::EfficiencySettings.for(cluster.id, usage.partition)
         found = Handlers::Findings.for(usage, rules: rules, error_tail: error_tail)
-        return found unless found.any? { |finding| finding.rule == 'out_of_memory' }
+        return found unless found.any? { |finding| ['out_of_memory', 'out_of_time'].include?(finding.rule) }
 
-        Handlers::Findings.for(usage, rules: rules, node_memory_mb: node_memory.for(usage.partition),
-                                      error_tail: error_tail)
+        partition = usage.partition
+        Handlers::Findings.for(usage, rules: rules, node_memory_mb: limits.node_memory_mb(partition),
+                                      max_time: limits.max_time(partition),
+                                      max_mem_per_cpu: limits.max_mem_per_cpu(partition), error_tail: error_tail)
       end
 
       # Job ids of the Dashboard's sessions on this cluster, from its own
@@ -207,28 +210,60 @@ module OodApi
         Handlers::Findings.plural(count, word)
       end
 
-      # The most memory a node on a partition can give a job, in MB: the
-      # partition's MaxMemPerNode when it sets one, otherwise its smallest
-      # node. Looked up at most once a partition in one answer.
-      class NodeMemory
+      # What a partition limits a job to: the most memory a node can give, the
+      # longest time limit, the most memory per CPU. Each partition's
+      # scontrol limits are looked up at most once in one answer.
+      class PartitionLimits
+        # A MaxTime in minutes, minutes:seconds, hours:minutes:seconds,
+        # days-hours, days-hours:minutes or days-hours:minutes:seconds.
+        TIME = /\A(?:(?<days>\d+)-(?<h>\d+)(?::(?<m>\d+)(?::(?<s>\d+))?)?|(?<a>\d+)(?::(?<b>\d+)(?::(?<c>\d+))?)?)\z/
+
         def initialize(cluster)
           @cluster = cluster
           @found = {}
         end
 
-        def for(partition)
+        # In MB: the partition's MaxMemPerNode when it sets one, otherwise its
+        # smallest node.
+        def node_memory_mb(partition)
           return @found[partition] if @found.key?(partition)
 
-          @found[partition] = from_limits(partition) ||
+          @found[partition] = megabytes(partition, 'MaxMemPerNode') ||
                               Handlers::SlurmCommand.node_memory_mb(@cluster.job_adapter, partition)
+        end
+
+        # In seconds; nil for UNLIMITED or a value not understood.
+        def max_time(partition)
+          seconds(limit(partition, 'MaxTime'))
+        end
+
+        # In bytes; nil when the partition sets none.
+        def max_mem_per_cpu(partition)
+          megabytes(partition, 'MaxMemPerCPU')&.*(1024**2)
         end
 
         private
 
-        def from_limits(partition)
+        def limit(partition, key)
           @limits ||= Handlers::Clusters.partition_limits(@cluster)
-          value = @limits.dig(partition.to_s, 'MaxMemPerNode').to_s
-          value.match?(/\A\d+\z/) ? value.to_i : nil
+          @limits.dig(partition.to_s, key).to_s
+        end
+
+        # Slurm writes UNLIMITED, or 0, for a limit it doesn't apply.
+        def megabytes(partition, key)
+          value = limit(partition, key)
+          value.match?(/\A\d+\z/) && value.to_i.positive? ? value.to_i : nil
+        end
+
+        def seconds(text)
+          match = TIME.match(text)
+          return unless match
+
+          parts = match[:days] ? match.values_at(:days, :h, :m, :s) : [nil, *match.values_at(:a, :b, :c)]
+          # Days-hours counts hours; a bare number or hours-less pair counts minutes.
+          units = match[:days] || match[:c] ? [86_400, 3600, 60, 1] : [0, 60, 1, 0]
+          total = parts.zip(units).sum { |part, unit| part.to_i * unit }
+          total.positive? ? total : nil
         end
       end
     end

@@ -93,8 +93,8 @@ class HandlersFindingsTest < Minitest::Test
     Handlers::JobUsage.of(job, step_rows)
   end
 
-  def findings(job_usage, rules: rules_with, node_memory_mb: @node_memory_mb, error_tail: nil)
-    Handlers::Findings.for(job_usage, rules: rules, node_memory_mb: node_memory_mb, error_tail: error_tail)
+  def findings(job_usage, rules: rules_with, node_memory_mb: @node_memory_mb, error_tail: nil, **limits)
+    Handlers::Findings.for(job_usage, rules: rules, node_memory_mb: node_memory_mb, error_tail: error_tail, **limits)
   end
 
   def only(job_usage, **options)
@@ -352,6 +352,49 @@ class HandlersFindingsTest < Minitest::Test
   def test_short_jobs_are_not_judged_but_failures_are
     assert_empty findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 5, run: 120))
     assert_equal ['out_of_time'], findings(usage(state: 'TIMEOUT', run: 120)).map(&:rule)
+  end
+
+  def test_a_timeout_at_the_partitions_longest_limit_is_not_offered_more_time
+    f = only(usage(state: 'TIMEOUT', run: 2 * 86_400, limit: 2 * 86_400), max_time: 2 * 86_400)
+    assert_match(/already had the partition's longest limit \(48:00:00\)/, f.next_step)
+    assert_match(/checkpoints/, f.next_step)
+    assert_match(/partition with a longer limit/, f.next_step)
+    refute_match(/resubmit|longer limit,|Ask for more time/i, f.next_step)
+  end
+
+  def test_a_timeout_below_the_longest_limit_is_offered_no_more_than_it
+    f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600), max_time: 2 * 86_400)
+    assert_match(/up to the partition's longest limit of 48:00:00/, f.next_step)
+    assert_match(/Offer to resubmit it with a longer limit, no longer than 48:00:00\.\z/, f.next_step)
+  end
+
+  def test_a_timeout_with_no_known_longest_limit_is_as_before
+    f = only(usage(state: 'TIMEOUT', run: 3600, limit: 3600))
+    assert_equal 'Ask for more time, or have the program save checkpoints so a rerun picks up where it stopped. ' \
+                 'Offer to resubmit it with a longer limit.', f.next_step
+  end
+
+  def test_per_cpu_oom_is_capped_at_the_partitions_memory_per_cpu
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
+                   directive: 'mem-per-cpu'), max_mem_per_cpu: gib(4))
+    assert_equal({ mem_per_cpu: '4G' }, f.suggestion)
+    assert_match(/the partition allows at most 4G per CPU \(this needs 8G\)/, f.next_step)
+    assert_match(/more CPUs/, f.next_step)
+  end
+
+  def test_per_cpu_oom_under_the_cap_is_unchanged
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
+                   directive: 'mem-per-cpu'), max_mem_per_cpu: gib(16))
+    assert_equal({ mem_per_cpu: '8G' }, f.suggestion)
+    refute_match(/allows at most/, f.next_step)
+  end
+
+  def test_unknown_directive_oom_caps_the_per_cpu_form_only
+    f = only(usage(state: 'OUT_OF_MEMORY', requested: gib(8), peak: gib(8), run: 60, cores_asked: 2,
+                   directive: nil), max_mem_per_cpu: gib(4))
+    assert_equal({ mem: '16G', mem_per_cpu: '4G' }, f.suggestion)
+    assert_match(/--mem=16G \(or --mem-per-cpu=4G/, f.next_step)
+    assert_match(/allows at most 4G per CPU \(this needs 8G\)/, f.next_step)
   end
 
   def test_a_job_that_never_started_gets_no_findings
