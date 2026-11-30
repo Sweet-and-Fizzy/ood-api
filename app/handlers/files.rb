@@ -751,7 +751,20 @@ module Handlers
     # Code that runs when a program starts, refused to writes only. Reading
     # it is how the assistant answers "why won't my package import" or "why
     # won't my kernel start"; the secrets kept beside it are on the full list.
-    WRITE_DENIED_EXACT = [].freeze
+    WRITE_DENIED_EXACT = [
+      # Sourced by the shell init rustup writes.
+      '.cargo/env',
+      # Read by vim, emacs, tmux, screen, Mercurial, curl and wget when they
+      # start; each can run a command.
+      '.vimrc', '.emacs', '.tmux.conf', '.screenrc', '.hgrc', '.curlrc', '.wgetrc',
+      # Read by Environment Modules and Lmod at every module command, and by
+      # mamba like .condarc.
+      '.modulerc', '.modulerc.lua', '.mambarc'
+    ].freeze
+
+    # Where the common conda installers put themselves in home. Their init
+    # sources etc/profile.d at every login and puts bin or condabin on PATH.
+    CONDA_ROOTS = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge', 'micromamba'].freeze
 
     WRITE_DENIED_DIRS = [
       # Every IPython profile's config and startup files run as Python when
@@ -760,7 +773,18 @@ module Handlers
       # Kernel specs, whose argv is the command that starts a kernel.
       '.local/share/jupyter',
       # Run at every Julia start, like .Rprofile.
-      '.julia/config'
+      '.julia/config',
+      *CONDA_ROOTS.product(['etc/profile.d', 'bin', 'condabin']).map { |root, dir| "#{root}/#{dir}" },
+      # nvm is sourced at login; vim, neovim and emacs run their plugin and
+      # init directories at start.
+      '.nvm', '.vim', '.config/nvim', '.emacs.d',
+      # Lmod's and Spack's configuration, read at every module or spack
+      # command, and matplotlib's, read by every plotting script.
+      '.lmod.d', '.config/lmod', '.spack', '.config/matplotlib',
+      # code-server's config and settings, which name commands it runs.
+      '.config/code-server', '.local/share/code-server',
+      # Sandbox apps, which the Dashboard runs as the user.
+      *['ondemand', ENV.fetch('OOD_PORTAL', 'ondemand')].uniq.map { |portal| "#{portal}/dev" }
     ].freeze
 
     # Matched against the lower-cased path relative to home. `m` so that `.`
@@ -773,7 +797,20 @@ module Handlers
       # PyPy keeps its own beside CPython's.
       %r{\A\.local/lib/(python|pypy)[^/]+/site-packages(/.*)?\z}m,
       # R's user library comes ahead of the site library in the same way.
-      %r{\Ar/[^/]+-library(/.*)?\z}m
+      %r{\Ar/[^/]+-library(/.*)?\z}m,
+      # The same files in any environment in home, a virtualenv or a conda
+      # env: Python runs every .pth file in a site-packages it loads, and a
+      # sitecustomize or usercustomize module wherever it finds one.
+      %r{\A(.+/)?lib/(python|pypy)[^/]*/site-packages/[^/]+\.pth\z}m,
+      %r{(\A|/)(site|user)customize(\.[^/]*)?(/.*)?\z}m
+    ].freeze
+
+    # Refused to writes wherever they are, matched against the whole
+    # lower-cased path: a VS Code task is a command the editor runs, and a
+    # Project Manager launcher's form.yml says what a launch submits.
+    WRITE_DENIED_ANYWHERE = [
+      %r{/\.vscode/tasks\.json\z}m,
+      %r{/\.ondemand/launchers/[^/]+/form\.yml\z}m
     ].freeze
 
     # The directories WRITE_DENIED_PATTERNS match, in the form a directory
@@ -968,6 +1005,7 @@ module Handlers
       end
       deny_session_files!(requested, resolved)
       deny_credential_caches!(requested, resolved)
+      deny_write_anywhere!(requested, resolved)
     end
 
     # Kerberos ticket caches (krb5cc_*, and the older tkt<uid>) and grid
@@ -1005,15 +1043,32 @@ module Handlers
       roots.flat_map { |root| root.exist? ? [root, root.realpath] : [root] }.uniq
     end
 
-    # A session's password files are refused to every operation.
+    # A session's password files are refused to every operation, and
+    # nothing in a session's directory may be written: the Dashboard runs
+    # the scripts it stages there when the session starts.
     def self.deny_session_files!(*paths)
       roots = dashboard_data_roots
       paths.uniq.product(roots).each do |path, root|
         rel = relative_to_home(path, root)
         match = rel && SESSION_PATH.match(rel)
-        next unless match && SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
+        next unless match
+
+        unless reading?
+          raise ForbiddenError, 'Access denied: Batch Connect session files cannot be changed through this API'
+        end
+        next unless SESSION_SECRETS.match?(File.basename(match[:inside].to_s).downcase)
 
         raise ForbiddenError, 'Access denied: Batch Connect session passwords are not accessible through this API'
+      end
+    end
+
+    def self.deny_write_anywhere!(*paths)
+      return if reading?
+
+      paths.uniq.each do |path|
+        next unless WRITE_DENIED_ANYWHERE.any? { |pattern| pattern.match?(path.to_s.downcase) }
+
+        raise ForbiddenError, "Access denied: #{path.basename} is not writable through this API"
       end
     end
 

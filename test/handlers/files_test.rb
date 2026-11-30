@@ -510,12 +510,13 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
-  # Widening the list must not catch neighbours. .vimrc and .inputrc are
-  # deliberately absent: a user may reasonably manage them, and neither is a
-  # direct code-execution path the way a git pager or a PATH shadow is.
+  # Widening the list must not catch neighbours. .inputrc is deliberately
+  # absent: a user may reasonably manage it, and it is not a code-execution
+  # path the way a git pager, a PATH shadow or a vimrc (which can run any
+  # command when vim starts) is.
   def test_deny_list_widening_does_not_catch_neighbours
     with_fake_home do |home|
-      ['.vimrc', '.inputrc', '.bashrc_backup', '.gitconfig_backup', '.localrc',
+      ['.vimrc_notes', '.inputrc', '.bashrc_backup', '.gitconfig_backup', '.localrc',
        File.join('.local', 'share', 'x'),
        File.join('.config', 'other', 'app.json')].each do |rel|
         Handlers::Files.validate_path!(Handlers::Files.normalize_path(File.join(home, rel)))
@@ -1117,6 +1118,94 @@ class HandlersFilesTest < Minitest::Test
      '.terraform.d/plugins/x'].each do |rel|
       with_fake_home { |home| assert_read_allowed(File.join(home, rel)) }
     end
+  end
+
+  def assert_write_denied_read_allowed(path)
+    normalized = Handlers::Files.normalize_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be writable") do
+      Handlers::Files.validate_path!(normalized)
+    end
+    assert_read_allowed(path)
+  end
+
+  def assert_denied_path(path)
+    assert_raises(Handlers::ForbiddenError, "#{path} must not be writable") do
+      Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+    end
+  end
+
+  def assert_write_allowed(path)
+    Handlers::Files.validate_path!(Handlers::Files.normalize_path(path))
+  end
+
+  # A conda install's activation scripts and the directories its init puts
+  # on PATH run at every login.
+  def test_conda_and_mamba_startup_paths_are_denied_to_writes
+    with_fake_home do |home|
+      ['miniconda3/etc/profile.d/conda.sh', 'anaconda3/bin/python', 'miniforge3/condabin/conda',
+       'mambaforge/bin/mamba', 'micromamba/etc/profile.d/micromamba.sh'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['miniconda3/envs/lab/data.csv', 'miniconda3/pkgs/x.tar.bz2', 'projects/bin2/x'].each do |rel|
+        assert_write_allowed(File.join(home, rel))
+      end
+    end
+  end
+
+  # Python runs every .pth file in a site-packages it loads, in any
+  # environment, and sitecustomize or usercustomize wherever it finds one.
+  def test_python_startup_files_in_any_environment_are_denied_to_writes
+    with_fake_home do |home|
+      ['venvs/lab/lib/python3.11/site-packages/evil.pth', 'proj/.venv/lib/python3.12/site-packages/x.pth',
+       'miniconda3/envs/lab/lib/python3.10/site-packages/a.pth', 'proj/sitecustomize.py',
+       'proj/usercustomize.py', 'lib/sitecustomize/__init__.py'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['venvs/lab/lib/python3.11/site-packages/mypkg/__init__.py', 'proj/notes.pth.txt',
+       'proj/customize.py'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # Editors, terminal tools and Node's version manager run these at start.
+  def test_editor_and_shell_tool_startup_files_are_denied_to_writes
+    with_fake_home do |home|
+      ['.cargo/env', '.nvm/nvm.sh', '.vimrc', '.vim/plugin/x.vim', '.config/nvim/init.lua', '.emacs',
+       '.emacs.d/init.el', '.tmux.conf', '.screenrc', '.hgrc', '.curlrc', '.wgetrc'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['.cargo/registry/x', '.vim_notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+  end
+
+  # Module systems, Spack, conda, matplotlib and VS Code read these when
+  # they start, and a task runs a command.
+  def test_hpc_environment_and_tool_configs_are_denied_to_writes
+    with_fake_home do |home|
+      ['.modulerc', '.modulerc.lua', '.lmod.d/default', '.config/lmod/lmodrc.lua', '.spack/config.yaml',
+       '.mambarc', '.config/matplotlib/matplotlibrc', '.config/code-server/config.yaml',
+       '.local/share/code-server/User/settings.json', 'proj/.vscode/tasks.json'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      assert_denied_path(File.join(home, '.condarc'))
+      assert_write_allowed(File.join(home, 'proj/.vscode/settings.json'))
+    end
+    assert_denied_path(File.join(@test_dir, 'p/.vscode/tasks.json'))
+  end
+
+  # Sandbox apps run as the user from the Dashboard; a session's staged
+  # files run when it starts; a launcher's form.yml says what a Project
+  # Manager launch submits.
+  def test_ondemand_apps_sessions_and_launchers_are_denied_to_writes
+    with_fake_home do |home|
+      session = 'ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/output/4f0c-11ef'
+      ['ondemand/dev/myapp/form.yml', "#{session}/script.sh", "#{session}/before.sh", "#{session}/output.log",
+       'projects/p/.ondemand/launchers/aaaa0001/form.yml'].each do |rel|
+        assert_write_denied_read_allowed(File.join(home, rel))
+      end
+      ['ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/context.json', 'ondemand/devnotes/x',
+       'projects/p/.ondemand/launchers/aaaa0001/notes.txt'].each { |rel| assert_write_allowed(File.join(home, rel)) }
+    end
+    assert_denied_path(File.join(@test_dir, 'shared/p/.ondemand/launchers/aaaa0001/form.yml'))
   end
 
   # Startup code is refused to writes only: reading it is how a question like
