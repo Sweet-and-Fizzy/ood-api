@@ -208,8 +208,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the list was cut, and `list_historic_jobs` says so.
 - A job given no working directory runs in the user's home, not `/tmp`.
   `submit_job` refuses a working directory or output path in `/tmp` or
-  another temp directory, since the job runs on a compute node with a `/tmp`
-  of its own.
+  another temp directory, including one given in `options.native`, since
+  the job runs on a compute node with a `/tmp` of its own.
 - Writes, new directories, and job working directories and output paths
   are refused in a directory that everyone can write to without the sticky
   bit. In a shared directory with the sticky bit, such as `/tmp`, a new
@@ -240,7 +240,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/ondemand/dev` and `~/ondemand/share`; the Dashboard's session records
   (`batch_connect/db`), its apps' `context.json`, and everything in a Batch
   Connect session's output directory; and a project's `.ondemand/job_log.yml`
-  and its launchers' `form.yml` and `cache.json`. A recursive delete of a directory holding one of these, such
+  and its launchers' `form.yml` and `cache.json`. An existing file in a
+  conda install or environment in home that is hardlinked into another one,
+  as conda links package files by default, can't be written either. A recursive delete of a directory holding one of these, such
   as a whole conda install, is refused as for the other denied paths.
 - `bin/mcp-stdio` refuses to start, before it loads anything, when it runs
   as root or when its real and effective user or group ids differ.
@@ -330,7 +332,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Variables in the Dashboard's env file, such as
   `OOD_DATAROOT="${HOME}/ondemand-data"`, are filled in as the Dashboard's
   dotenv does, so a moved data root is found. One the app cannot fill in
-  falls back to the default data root, and the log says so once.
+  falls back to the default data root, and the log says so once; until it
+  is fixed, the session password and data-root write rules also apply to
+  any path with a `batch_connect` directory in it.
 - `bin/mcp-stdio` started through a link to the script or its `bin`
   directory reads the settings of the app it belongs to. It had taken the
   app's name from the link's location. An app installed through a link to

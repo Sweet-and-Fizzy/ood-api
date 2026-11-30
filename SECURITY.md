@@ -120,7 +120,10 @@ configurations, settings and workspace files, sandbox and shared apps in
 `~/ondemand/dev` and `~/ondemand/share`, and the files the Dashboard acts on:
 its session records and apps' `context.json`, everything in a Batch Connect
 session's output directory, and a project's `.ondemand/job_log.yml` and its
-launchers' `form.yml` and `cache.json`. These are matched at their real
+launchers' `form.yml` and `cache.json`. An existing file under a conda
+install or environment with more than one hard link is refused to writes
+too, since conda links package files into every install that uses them.
+These are matched at their real
 location too when `~/.local`, `~/R` or a conda install is a symlink, as it
 often is to get around home quotas.
 
@@ -238,7 +241,8 @@ script cannot redirect the scheduler's own output past that check. This
 constrains where the scheduler writes, not what the script does when it runs.
 A job with no `workdir` runs in the user's home, and a `workdir` or output
 path in `/tmp` or another temp directory is refused, since the job runs on a
-compute node with a `/tmp` of its own. Job ids, job names, queue and
+compute node with a `/tmp` of its own; so is such a path in
+`options.native`. Job ids, job names, queue and
 account names, dependency ids and the filename patterns in output paths are
 held to fixed character sets before any scheduler command runs, and cancel,
 hold and release act only on the user's own jobs. `get_job` reads the script

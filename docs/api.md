@@ -444,7 +444,7 @@ curl -X POST \
   outside the allowed roots or on the sensitive-path deny-list, is in `/tmp`
   or another temp directory (the job runs on a compute node with a `/tmp` of
   its own), or is in a directory everyone can write to without the sticky
-  bit. The scheduler writes those paths as you, so they are validated like
+  bit. A path given in `options.native` is held to the same rules. The scheduler writes those paths as you, so they are validated like
   any other write
 - 404 - Cluster not found
 - 413 - The request body exceeds `OOD_API_MAX_FILE_WRITE`; a large job script
@@ -765,6 +765,7 @@ will not start, but not written, created or deleted:
 | `~/.julia/config` | Run at every Julia start |
 | `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge` and `~/micromamba`, apart from their `envs` and `pkgs` | Put on `PATH`, sourced and run at login by conda's init |
 | `etc/conda/activate.d` and `etc/conda/deactivate.d` anywhere in home | Run whenever a conda environment is activated or deactivated |
+| An existing file in a conda install, `~/.conda`, or their `envs` and `pkgs`, that has more than one hard link | conda links package files into every install that uses them, so changing one changes the base install's |
 | `.pth` files in any `site-packages` in home, and `sitecustomize` or `usercustomize` anywhere in home | Run by Python at start in any environment |
 | `~/.cargo/env`, `~/.nvm`, `.vimrc`, `~/.vim`, `~/.config/nvim`, `.emacs`, `~/.emacs.d`, `.tmux.conf`, `.screenrc`, `.hgrc`, `.curlrc`, `.wgetrc` | Read when the shell, an editor or a common tool starts, and can run commands |
 | `.modulerc`, `.modulerc.lua`, `~/.lmod.d`, `~/.config/lmod`, `~/.spack`, `.mambarc`, `~/.config/matplotlib`, `~/.config/code-server`, `~/.local/share/code-server` | Read by module systems, Spack, mamba, matplotlib and code-server at start |
