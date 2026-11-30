@@ -13,7 +13,9 @@ module OodApi
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'List the user\'s interactive app sessions (such as Jupyter, RStudio or a desktop) as the ' \
                   'Dashboard records them, newest first, with each one\'s app, status and job. The user ' \
-                  'connects to, or deletes, a session on the Dashboard page this returns.'
+                  'connects to, or deletes, a session on the Dashboard page this returns; no tool starts or ' \
+                  'connects to one. Where cancel_job is offered, it ends a session given the session\'s ' \
+                  'job id and cluster.'
       input_schema({ type: 'object', properties: {} })
 
       def self.run(**_params)
@@ -39,7 +41,8 @@ module OodApi
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'List the interactive apps this site offers (such as Jupyter, RStudio or a desktop), each ' \
                   'with what its form asks for and the Dashboard page where the user starts a session. Use it ' \
-                  'when the user wants to start an interactive session: the session is started from that page.'
+                  'when the user wants to start an interactive session. No tool starts a session: the user ' \
+                  'starts one from that page.'
       input_schema({ type: 'object', properties: {} })
 
       def self.run(**_params)
