@@ -116,6 +116,12 @@ module Handlers
     FIND_MAX_RESULTS = 100
     FIND_MAX_DIRECTORIES = 500
     FIND_MAX_DEPTH = 8
+    # Each {a,b} group multiplies the alternatives a name is matched against,
+    # and a long run of them makes matching expensive enough to stall the app,
+    # so the length and the number of groups are limited before any directory
+    # is read.
+    FIND_MAX_NAME_BYTES = 255
+    FIND_MAX_BRACE_GROUPS = 4
 
     # Files and directories under `path` whose names match `name`, a shell
     # pattern such as `*.out`. The search lists one directory at a time
@@ -130,6 +136,13 @@ module Handlers
       pattern = name.to_s
       if pattern.strip.empty? || pattern.include?('/') || pattern.include?("\0")
         raise ValidationError, 'name must be a file name pattern without a slash, such as *.out'
+      end
+
+      if pattern.bytesize > FIND_MAX_NAME_BYTES
+        raise ValidationError, "name may be at most #{FIND_MAX_NAME_BYTES} bytes long"
+      end
+      if pattern.count('{') > FIND_MAX_BRACE_GROUPS
+        raise ValidationError, "name may hold at most #{FIND_MAX_BRACE_GROUPS} {...} groups"
       end
 
       Search.new(pattern).run(path.to_s)

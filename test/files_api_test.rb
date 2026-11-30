@@ -118,6 +118,21 @@ class FilesApiTest < Minitest::Test
     assert_match(/without a slash/, json_response['message'])
   end
 
+  def test_find_refuses_a_name_over_255_bytes_or_with_more_than_four_brace_groups
+    token = create_test_token
+
+    get '/api/v1/files/find', { path: @test_dir, name: 'a' * 256 }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_includes json_response['message'], '255'
+
+    get '/api/v1/files/find', { path: @test_dir, name: "#{'{a,b}' * 5}Q" }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_includes json_response['message'], 'at most 4'
+
+    get '/api/v1/files/find', { path: @test_dir, name: '{a,b}{a,b}{a,b}{a,b}' }, auth_header(token)
+    assert last_response.ok?, last_response.body
+  end
+
   def test_find_refuses_a_name_that_is_not_utf8
     get '/api/v1/files/find?path=~&name=%FF*', {}, auth_header(create_test_token)
 

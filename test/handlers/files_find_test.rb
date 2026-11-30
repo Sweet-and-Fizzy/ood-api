@@ -89,4 +89,39 @@ class HandlersFilesFindTest < Minitest::Test
     assert_empty result[:matches]
     assert result[:truncated]
   end
+
+  def test_a_name_longer_than_255_bytes_is_refused
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'a' * 255}b") }
+
+    assert_includes error.message, '255'
+    Handlers::Files.find(path: @dir, name: 'a' * 255)
+  end
+
+  def test_the_length_limit_counts_bytes
+    assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "\u00e9" * 128) }
+  end
+
+  def test_a_name_with_more_than_four_brace_groups_is_refused_before_any_directory_is_read
+    Handlers::Files.expects(:list).never
+
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'{a,b}' * 5}Q") }
+
+    assert_includes error.message, 'at most 4'
+  end
+
+  def test_a_name_with_many_brace_groups_is_refused_quickly
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'{a,b}' * 22}Q") }
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
+  end
+
+  def test_a_name_with_four_brace_groups_still_matches
+    FileUtils.touch(File.join(@dir, 'abab'))
+
+    result = Handlers::Files.find(path: @dir, name: '{a,b}{a,b}{a,b}{a,b}')
+
+    assert_equal ['abab'], names(result)
+  end
 end
