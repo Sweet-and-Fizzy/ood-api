@@ -270,6 +270,11 @@ with an AI client? You don't need to memorize this, it fills in the tool and
 parameters itself. This reference matters most for calling tools directly or
 scripting against the REST API.
 
+Every tool is also a REST route, listed in the last column, and a tool your
+site has turned off is off on both. The parameters are the MCP tool's; REST
+takes the same values as query parameters or a JSON body, sometimes under
+other names, so check [the REST reference](api.md) for each route.
+
 Four tools depend on your scheduler (`list_accounts`, `list_queues`,
 `get_cluster_info`, `list_historic_jobs`): fully supported on Slurm, elsewhere
 they often return "not supported by the … adapter", that's your scheduler,
@@ -283,26 +288,26 @@ check yours before trusting it with write access.
 
 **Clusters**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_clusters` | — | List clusters you can reach |
-| `get_cluster` | **cluster_id** | Get cluster details |
-| `list_accounts` | **cluster_id** | List accounts you can charge jobs to |
-| `list_queues` | **cluster_id** | List queues and partitions |
-| `get_cluster_info` | **cluster_id** | Get node, CPU, and GPU utilization |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_clusters` | — | List clusters you can reach | `GET /api/v1/clusters` |
+| `get_cluster` | **cluster_id** | Get cluster details | `GET /api/v1/clusters/:id` |
+| `list_accounts` | **cluster_id** | List accounts you can charge jobs to | `GET /api/v1/accounts` |
+| `list_queues` | **cluster_id** | List queues and partitions | `GET /api/v1/queues` |
+| `get_cluster_info` | **cluster_id** | Get node, CPU, and GPU utilization | `GET /api/v1/cluster_info` |
 
 **Jobs**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_jobs` | **cluster_id** | List your active jobs |
-| `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job |
-| `list_historic_jobs` | **cluster_id** | List completed jobs (accounting) |
-| `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: memory and time failures, and resources asked for but unused |
-| `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job |
-| `cancel_job` | **cluster_id**, **job_id** | Cancel a job |
-| `hold_job` | **cluster_id**, **job_id** | Hold a queued job |
-| `release_job` | **cluster_id**, **job_id** | Release a held job |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_jobs` | **cluster_id** | List your active jobs | `GET /api/v1/jobs` |
+| `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job | `GET /api/v1/jobs/:id` |
+| `list_historic_jobs` | **cluster_id** | List completed jobs (accounting) | `GET /api/v1/jobs/historic` |
+| `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
+| `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |
+| `cancel_job` | **cluster_id**, **job_id** | Cancel a job | `DELETE /api/v1/jobs/:id` |
+| `hold_job` | **cluster_id**, **job_id** | Hold a queued job | `POST /api/v1/jobs/:id/hold` |
+| `release_job` | **cluster_id**, **job_id** | Release a held job | `POST /api/v1/jobs/:id/release` |
 
 `submit_job`'s optional parameters: `workdir`, `job_name`, `queue_name`,
 `accounting_id`, `wall_time` (seconds), `output_path`, `error_path`,
@@ -335,51 +340,52 @@ not changed. The [API guide](api.md#files) has the full list. You can still edit
 normally in a shell or the Files app — the restriction only stops an assistant
 from establishing access that outlasts the conversation.
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_files` | **path** | List a directory |
-| `find_files` | **path**, **name** | Find files by name under a directory, such as every `*.out` file in a project |
-| `read_file` | **path**, optional `max_size` | Read a file |
-| `write_file` | **path**, **content**, optional `append` | Write or append |
-| `create_directory` | **path** | Make a directory |
-| `delete_file` | **path**, optional `recursive` | Delete a file or directory |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_files` | **path** | List a directory | `GET /api/v1/files` |
+| `find_files` | **path**, **name** | Find files by name under a directory, such as every `*.out` file in a project. The name is a pattern of at most 255 bytes, whose `{a,b}` groups expand to at most 64 patterns | `GET /api/v1/files/find` |
+| `read_file` | **path**, optional `max_size` | Read a file | `GET /api/v1/files/content` |
+| `write_file` | **path**, **content**, optional `append` | Write or append | `PUT /api/v1/files` |
+| `create_directory` | **path** | Make a directory | `POST /api/v1/files?type=directory` |
+| `delete_file` | **path**, optional `recursive` | Delete a file or directory | `DELETE /api/v1/files` |
 
 **Environment**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_env` | optional `prefix` | List allowed environment variables |
-| `get_env` | **name** | Get one variable |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_env` | optional `prefix` | List allowed environment variables | `GET /api/v1/env` |
+| `get_env` | **name** | Get one variable | `GET /api/v1/env/:name` |
 
 **Interactive apps**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_interactive_sessions` | — | Your interactive sessions (Jupyter, a desktop and so on), newest first, with their status and the Dashboard page to connect to them |
-| `list_interactive_apps` | — | The interactive apps the site offers, each sub-app on its own, with what its form asks for and the Dashboard page that starts one |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_interactive_sessions` | — | Your interactive sessions (Jupyter, a desktop and so on), newest first, with their status and the Dashboard page to connect to them | `GET /api/v1/sessions` |
+| `list_interactive_apps` | — | The interactive apps the site offers, each sub-app on its own, with what its form asks for and the Dashboard page that starts one | `GET /api/v1/interactive_apps` |
 
 **Projects**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_projects` | — | Your projects in the Dashboard's Project Manager, with each one's directory and Dashboard page |
-| `get_project` | **project_id** | A project's launchers, with the ids of the fields each form asks for, and the jobs the Project Manager logged for it: the status it last saw and the status now. A launcher's defaults and choices are filled in by the Dashboard, so they are not shown |
-| `open_launcher` | **project_id**, **launcher_id** | The Dashboard page for a launcher. It submits nothing: you check the form there and press Launch |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_projects` | — | Your projects in the Dashboard's Project Manager, with each one's directory and Dashboard page | `GET /api/v1/projects` |
+| `get_project` | **project_id** | A project's launchers, with the ids of the fields each form asks for, and the jobs the Project Manager logged for it: the status it last saw and the status now. A launcher's defaults and choices are filled in by the Dashboard, so they are not shown | `GET /api/v1/projects/:id` |
+| `open_launcher` | **project_id**, **launcher_id** | The Dashboard page for a launcher. It submits nothing: you check the form there and press Launch | `GET /api/v1/projects/:id/launchers/:launcher_id` |
 
 **Software**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `list_software` | optional `name`, optional `cluster_id` | Software installed as environment modules, as the Module Browser shows it: versions per cluster and any module to load first. Needs the site's module list (`module_file_dir`) |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `list_software` | optional `name`, optional `cluster_id` | Software installed as environment modules, as the Module Browser shows it: versions per cluster and any module to load first. Needs the site's module list (`module_file_dir`) | `GET /api/v1/software` |
 
 **Quotas and allocations**
 
-| Tool | Parameters | Does |
-|---|---|---|
-| `get_quota_and_balance` | — | Your storage quotas and allocation balances, from the files the Dashboard reads for its warnings (`OOD_QUOTA_PATH`, `OOD_BALANCE_PATH`) |
+| Tool | Parameters | Does | REST route |
+|---|---|---|---|
+| `get_quota_and_balance` | — | Your storage quotas and allocation balances, from the files the Dashboard reads for its warnings (`OOD_QUOTA_PATH`, `OOD_BALANCE_PATH`) | `GET /api/v1/usage` |
 
 There is also an `ood://context` resource carrying your site's policies and
-guidance; a well-behaved client reads it before acting.
+guidance, at `GET /api/v1/context` over REST; a well-behaved client reads it
+before acting.
 
 ### 3.3 Example session
 

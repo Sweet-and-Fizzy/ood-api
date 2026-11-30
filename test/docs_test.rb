@@ -61,6 +61,31 @@ class DocsTest < Minitest::Test
     refute_equal 0, found, 'no doc states an MCP tool count — did the wording change?'
   end
 
+  # SECURITY.md states the counts as "N on a fresh install, M with everything
+  # enabled". A fresh install serves the read group; everything enabled is
+  # every tool in every group.
+  def test_documented_fresh_install_and_full_tool_counts_match_capabilities
+    expected = {
+      'on a fresh install'      => OodApi::Capabilities::GROUPS.fetch('read').size,
+      'with everything enabled' => OodApi::Capabilities::ALL_TOOLS.size
+    }
+    found = Hash.new(0)
+    all_docs.each do |path|
+      body = read_utf8(path)
+      expected.each do |phrase, actual|
+        body.scan(/\b(\d+)\s+#{phrase.gsub(' ', '\s+')}\b/).flatten.each do |claimed|
+          found[phrase] += 1
+          assert_equal actual, claimed.to_i,
+                       "#{File.basename(path)} says #{claimed} #{phrase}, Capabilities gives #{actual}"
+        end
+      end
+    end
+
+    expected.each_key do |phrase|
+      refute_equal 0, found[phrase], "no doc states a tool count #{phrase} — did the wording change?"
+    end
+  end
+
   # CONTRIBUTING states the coverage floor; test_helper.rb enforces it.
   def test_documented_coverage_floor_matches_the_enforced_one
     helper = read_utf8(File.join(ROOT, 'test/test_helper.rb'))
@@ -222,10 +247,11 @@ class DocsTest < Minitest::Test
     calls
   end
 
-  # SECURITY.md says this app makes no outbound network calls. Excon IS
-  # loaded — it arrives with ood_core — so the claim rests entirely on nothing
-  # ever opening a connection, which is a property of the code rather than of
-  # the dependency tree.
+  # SECURITY.md says the only outbound network call is the quota and balance
+  # tool fetching a URL the site names in OOD_QUOTA_PATH or OOD_BALANCE_PATH.
+  # Excon IS loaded — it arrives with ood_core — so the claim rests on nothing
+  # else ever opening a connection, which is a property of the code rather
+  # than of the dependency tree.
   #
   # Trip-wire on TCPSocket.open and Excon::Connection#request: exercise the
   # surface and assert neither fires. A future handler that calls out breaks
@@ -246,7 +272,7 @@ class DocsTest < Minitest::Test
     end
 
     assert_empty calls,
-                 'SECURITY.md claims no outbound HTTP; these connections were attempted: ' \
+                 'SECURITY.md claims no outbound HTTP outside the quota tool; these connections were attempted: ' \
                  "#{calls.uniq.join(', ')}"
   end
 

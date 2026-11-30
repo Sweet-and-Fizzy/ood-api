@@ -7,6 +7,36 @@ does, what it can reach, and its known limits.
 Everything below assumes shell access to the OOD host as an account that can
 `sudo`.
 
+## Installing for the assistant only
+
+If ood-api is there to give the in-portal assistant,
+[ood-agent](https://github.com/Sweet-and-Fizzy/ood-agent), its tools, most of
+this guide does not apply. The assistant starts `bin/mcp-stdio` on the portal
+host as the signed-in user, so nothing reaches ood-api over the network.
+
+Do [step 1](#1-clone-the-repository). Skip step 2 (bearer-token authentication
+in Apache), step 3 (registering the app with NGINX), step 4 (the MCP endpoint)
+and step 5 (which checks the HTTP endpoints). Then write
+`/etc/ood/config/apps/ood-api/config.yml`, owned by root and readable by every
+portal user:
+
+```yaml
+local: true          # programs on the portal host, such as ood-agent, may use the tools
+mcp: false           # no MCP clients from outside the portal
+rest: false          # no REST clients either
+capabilities: [read]
+```
+
+With these settings the tools are reachable only through programs on the
+portal host. `capabilities: [read]` lets the assistant look but not change
+anything; [What to enable](#what-to-enable) covers job submission and file
+writes, and [Serving a program on the portal host](#serving-a-program-on-the-portal-host)
+covers `local`. Then continue with
+[ood-agent's installation guide](https://github.com/Sweet-and-Fizzy/ood-agent/blob/main/docs/installation.md).
+
+You can add REST or MCP clients later by doing the skipped steps and switching
+`rest` or `mcp` on.
+
 ## Install
 
 ### 1. Clone the repository
@@ -232,8 +262,8 @@ The response shows the settings in force:
  "env":"/etc/ood/config/apps/ood-api/env (not found)","problems":[]}
 ```
 
-`status` is `ok` when at least one of REST and MCP is served, `disabled` when
-the site has switched both off, and `misconfigured` (HTTP 503) when the
+`status` is `ok` when at least one of REST, MCP and `local` is served,
+`disabled` when the site has switched all three off, and `misconfigured` (HTTP 503) when the
 settings could not be understood, with the reason under `problems`. A **404
 returning an HTML page** titled "App has not been initialized" means step 3
 has not been done.
@@ -242,9 +272,10 @@ has not been done.
 
 ### What to enable
 
-A fresh install is read-only. It can list clusters, accounts, queues, jobs and
-files, read file contents, and read the allowed environment variables. Turn on
-more in `/etc/ood/config/apps/ood-api/config.yml`:
+A fresh install is read-only. It can look at clusters, jobs and their
+efficiency, files, interactive sessions and apps, software modules, quotas and
+balances, projects and the allowed environment variables, and change nothing.
+Turn on more in `/etc/ood/config/apps/ood-api/config.yml`:
 
 ```yaml
 capabilities: [read, jobs, files_write]
@@ -308,15 +339,17 @@ restart.** That makes this the way to switch the app off in a hurry:
 ```yaml
 rest: false
 mcp: false
+local: false
 ```
 
-Every running PUN stops serving on its next request. The exception is a
+All three together stop the app, the `bin/mcp-stdio` helper included. Every
+running PUN and helper stops serving on its next request. The exception is a
 setting also given as an environment variable, which wins over the file and
-is read only when the PUN starts: if `OOD_API_REST` or `OOD_API_MCP` is set to
-`true` anywhere, this switch does nothing until that is removed and the PUNs
-restart. `/health` lists the settings held by the environment under
-`from_environment`, so check it is empty of those two before relying on the
-switch. Each PUN logs the
+is read only when the PUN starts: if `OOD_API_REST`, `OOD_API_MCP` or
+`OOD_API_LOCAL` is set to `true` anywhere, this switch does nothing until that
+is removed and the PUNs restart. `/health` lists the settings held by the
+environment under `from_environment`, so check it is empty of those three
+before relying on the switch. Each PUN logs the
 settings in force when it starts and again whenever they change:
 
 ```
@@ -362,8 +395,9 @@ line, `op=capabilities`, says what it is serving.
 Switches accept `true`, `yes`, `on` or `1`, and `false`, `no`, `off` or `0`.
 Group and tool names are matched whatever their case.
 
-Every setting in `config.yml` can also be given as an environment variable
-(see the table below), and the limits can only be given that way. Put them in
+Every setting in `config.yml` except `efficiency` can also be given as an
+environment variable (see the table below), and the limits can only be given
+that way. Put them in
 the env file beside it, `/etc/ood/config/apps/ood-api/env`, one `NAME=value`
 per line:
 
@@ -451,9 +485,10 @@ ood_api_audit ts=2026-11-21T15:25:15.624Z op=list_files user=alice source=rest s
 | Field | Meaning |
 |---|---|
 | `ts` | UTC time of the record |
-| `op` | The tool name, or `authenticate`, `capabilities`, `site_config`, `file_access`, `mcp_initialize`, `mcp_clients_limit`, `unhandled_error` |
+| `op` | The tool name (`cluster_info` for `get_cluster_info`, and `touch_file` for creating an empty file over REST), or `authenticate`, `origin_check`, `read_context`, `capabilities`, `site_config`, `file_access`, `efficiency`, `efficiency_settings`, `env_allowlist`, `token_load`, `token_touch`, `mcp_initialize`, `mcp_clients_limit`, `mcp_request_failed`, `mcp_instrumentation_failed`, `submit_job_status_unavailable`, `audit_emit_failed`, `unhandled_error` |
 | `user` | The user the PUN runs as |
-| `source` | `rest` or `mcp` |
+| `source` | `rest` or `mcp` (`internal` for `submit_job_status_unavailable`) |
+| `transport` | `stdio` for calls through the `bin/mcp-stdio` helper; absent for REST and `/mcp` |
 | `status` | `ok`; `error` (the operation failed or was refused by the path rules, with the reason in `error`); `disabled` (the tool is switched off at this site); `denied` (no valid application token); `expired` (an expired application token) |
 | `duration` | Seconds, for operations that ran |
 | `path`, `cluster`, `job_id` | What the operation was about |
@@ -523,6 +558,17 @@ hostname is meant to call the API, or a proxy in front of Open OnDemand
 rewrites the hostname so that the public name reaches the app as neither of
 those, list the public origin in `OOD_API_ALLOWED_ORIGINS`.
 
+The check applies to reads as well as changes. It reads the `Origin` header
+and, when there is none, `Sec-Fetch-Site`. A request is refused when
+`Sec-Fetch-Site` is `cross-site` or `same-site`. `same-origin` and `none` are
+accepted, and clients that send neither header, such as curl and MCP clients,
+are not affected. The response body is the usual JSON error.
+
+If you open an API address in the browser straight after being redirected
+back from signing in, the browser can report the request as coming from
+another site, and the API answers 403. Reload the page, or open the address
+again, and it works.
+
 ### PUN not spawning for API requests
 
 With JWT auth the PUN should spawn automatically. If it doesn't:
@@ -563,12 +609,14 @@ Do it in this order. Deleting the settings file while PUNs are still running
 makes them fall back to the defaults, which would lift any restriction the
 file held, including the application-token requirement.
 
-1. Switch the app off in `/etc/ood/config/apps/ood-api/config.yml`. Running
-   PUNs stop serving within a couple of seconds:
+1. Switch the app off in `/etc/ood/config/apps/ood-api/config.yml`. The
+   three switches together stop it, the `bin/mcp-stdio` helper included, and
+   running PUNs stop serving within a couple of seconds:
 
    ```yaml
    rest: false
    mcp: false
+   local: false
    ```
 
 2. Remove the app and its plugin:

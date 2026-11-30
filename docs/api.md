@@ -745,8 +745,7 @@ will not start, but not written, created or deleted:
 | `~/.julia/config` | Run at every Julia start |
 
 Symlinks into any of these paths are refused too, and so are hardlinks to the
-paths in the first table and to the IPython, Jupyter kernel and Julia startup
-files in the second. A recursive delete of a parent directory is refused
+denied files. A recursive delete of a parent directory is refused
 if one of the home paths above lies beneath it, so `~/.cache` cannot be
 removed whole while a Hugging Face token is in it, nor `~/.local` while it
 holds site-packages; their other subdirectories can be. A git repository inside a deleted tree is removed with it. A symlink that

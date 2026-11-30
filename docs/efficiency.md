@@ -4,7 +4,7 @@ When you ask about a finished Slurm job, the assistant can say what the job
 used against what it asked for, and what to change next time. These notes are
 called findings. They appear in `get_job` for one job, as a short note on each
 job in `list_historic_jobs`, and as a ranked summary of the last few days in
-`check_my_jobs`. This page explains what they say, where the numbers come from,
+`check_my_jobs` (`GET /api/v1/jobs/check` over REST). This page explains what they say, where the numbers come from,
 and the settings a site can change.
 
 Findings are only given for your own jobs, and only on Slurm clusters. Other
@@ -224,9 +224,10 @@ ignored. A mistake here never turns off a tool, unlike a mistake in the rest of
 
 ## check_my_jobs
 
-`check_my_jobs` looks at your finished jobs from the last `days` days (7 by
-default, up to 30), on one cluster or on every Slurm cluster you can see, and
-reports the few things most worth changing. Repeats of one job, meaning the
+`check_my_jobs`, or `GET /api/v1/jobs/check` over REST, looks at your
+finished jobs from the last `days` days (7 by default, up to 30), on one
+cluster or on every Slurm cluster you can see, and reports the few things most
+worth changing. Repeats of one job, meaning the
 same name, partition and number of cores, are one item, so forty runs of the same
 script are one thing to change. Failures come first, though at most three
 failure groups are shown. A plain finding is said only when the unused resource
