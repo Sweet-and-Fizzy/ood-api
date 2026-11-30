@@ -316,6 +316,37 @@ class HandlersJobUsageTest < Minitest::Test
     assert_nil usage.gpu_percent
   end
 
+  def jobstats_comment(nodes)
+    "JS1:#{Base64.strict_encode64(Zlib.gzip(JSON.generate(nodes: nodes, total_time: 7200, gpus: 0)))}"
+  end
+
+  def per_cpu_row(nodes)
+    job_row(AdminComment: jobstats_comment(nodes), NNodes: nodes.size.to_s, ReqCPUS: '17', AllocCPUS: '17',
+            ReqMem: '68G', SubmitLine: 'sbatch -n 17 --mem-per-cpu=4G mpi.sh')
+  end
+
+  def test_jobstats_peak_per_cpu_is_the_largest_over_the_nodes
+    gib = 1024**3
+    usage = Handlers::JobUsage.of(per_cpu_row(
+                                    'a' => { cpus: 1, total_time: 7000.0, total_memory: 4 * gib,
+used_memory: (3.5 * gib).to_i },
+                                    'b' => { cpus: 16, total_time: 110_000.0, total_memory: 64 * gib,
+used_memory: 16 * gib }
+                                  ), [])
+    assert_in_delta 3.5 * gib, usage.memory_peak_cpu, 1
+  end
+
+  def test_jobstats_peak_per_cpu_is_unknown_when_a_node_has_no_cpus
+    nodes = { 'a' => { cpus: 0, total_time: 10.0, total_memory: 100, used_memory: 50 },
+              'b' => { cpus: 4, total_time: 10.0, total_memory: 100, used_memory: 50 } }
+    assert_nil Handlers::JobUsage.of(per_cpu_row(nodes), []).memory_peak_cpu
+  end
+
+  def test_sacct_peak_per_cpu_is_the_node_peak_over_the_cpus_per_node
+    usage = Handlers::JobUsage.of(job_row(ReqCPUS: '4'), [step('7.batch', 1, 2 * (1024**3))])
+    assert_in_delta 0.5 * (1024**3), usage.memory_peak_cpu, 1
+  end
+
   def test_usage_for_reads_an_absolute_script_for_directives
     stub_sacct(jobs: job_line('6', submit_line: 'sbatch /home/jesse/run.sh'), steps: '')
     Handlers::Files.expects(:read).with(path: '/home/jesse/run.sh', max_size: Handlers::JobDetails::SCRIPT_LIMIT)

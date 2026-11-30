@@ -269,6 +269,7 @@ module Handlers
         trusted = completed_runs.all? { |run| run.usage.memory_trusted }
         JobUsage.new(**longest.to_h,
                      memory_peak: largest(:memory_peak), memory_peak_node: largest(:memory_peak_node),
+                     memory_peak_cpu: largest(:memory_peak_cpu),
                      memory_trusted: trusted,
                      memory_note: trusted ? nil : completed_runs.filter_map { |run| run.usage.memory_note }.first,
                      memory_requested: latest.memory_requested, memory_per_node: latest.memory_per_node,

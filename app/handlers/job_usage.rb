@@ -18,6 +18,12 @@ module Handlers
   # nodes for Jobstats); `memory_peak_node` is the largest one node used,
   # for comparing with a per-node request, and nil when that isn't known.
   #
+  # `memory_peak_cpu` is the peak per CPU for a job that asked per CPU: for
+  # Jobstats the largest used memory over a node's CPUs on any node, so a
+  # one-CPU node is not averaged away by a big one; for sacct the per-node
+  # peak over the CPUs on each node. nil when it can't be worked out, as when
+  # a Jobstats node has no usable CPU count.
+  #
   # `memory_peak_step` is the largest single step's (or Jobstats node's) peak,
   # a lower bound on the job's peak that never includes other steps' memory;
   # the out-of-memory detector compares it, not the summed peak, to the request.
@@ -27,7 +33,7 @@ module Handlers
   JobUsage = Struct.new(
     :id, :owner, :name, :source, :state, :step_states, :completed, :run_seconds, :limit_seconds,
     :cores_asked, :cores_allocated, :cpu_seconds, :cpu_percent, :nodes, :idle_nodes,
-    :memory_requested, :memory_per_node, :memory_peak, :memory_peak_node, :memory_peak_step,
+    :memory_requested, :memory_per_node, :memory_peak, :memory_peak_node, :memory_peak_step, :memory_peak_cpu,
     :memory_peak_step_state, :memory_trusted, :memory_note, :memory_directive, :gpus, :gpu_percent, :gpu_idle_count,
     :billing, :partition, # rubocop:disable Lint/StructNewOverride
     :interactive, :limit_unlimited,
@@ -62,6 +68,7 @@ module Handlers
         fields.merge!(summary ? from_jobstats(summary) : from_sacct(job_row, step_rows, fields[:nodes]))
         fields[:gpus] = summary[:gpus] if summary && summary[:gpus]
         fields[:memory_per_node] = per_node(fields[:memory_requested], fields[:nodes])
+        fields[:memory_peak_cpu] = sacct_peak_cpu(fields) unless summary
         fields[:cpu_percent] = cpu_percent(fields[:cpu_seconds], fields[:cores_asked], fields[:run_seconds])
         new(**fields)
       end
@@ -104,11 +111,27 @@ module Handlers
           cpu_seconds: nodes.sum { |node| node[:cpu_seconds] },
           idle_nodes: nodes.count { |node| node[:cpu_seconds].zero? },
           memory_requested: positive(nodes.sum { |node| node[:memory_total] }),
-          memory_peak: positive(nodes.sum { |node| node[:memory_used] }),
-          memory_peak_node: positive(nodes.map { |node| node[:memory_used] }.max),
-          memory_peak_step: positive(nodes.map { |node| node[:memory_used] }.max),
           memory_trusted: true, memory_note: nil
-        }.merge(gpu_figures(nodes.flat_map { |node| node[:gpu_utilization].values }))
+        }.merge(jobstats_peaks(nodes), gpu_figures(nodes.flat_map { |node| node[:gpu_utilization].values }))
+      end
+
+      def jobstats_peaks(nodes)
+        busiest = positive(nodes.map { |node| node[:memory_used] }.max)
+        { memory_peak: positive(nodes.sum { |node| node[:memory_used] }), memory_peak_node: busiest,
+          memory_peak_step: busiest, memory_peak_cpu: positive(jobstats_peak_cpu(nodes)) }
+      end
+
+      # The largest memory used per CPU over the nodes; nil when any node has
+      # no usable CPU count, since there is then no honest divisor.
+      def jobstats_peak_cpu(nodes)
+        return nil unless nodes.all? { |node| node[:cpus].positive? }
+
+        nodes.map { |node| node[:memory_used].to_f / node[:cpus] }.max
+      end
+
+      def sacct_peak_cpu(fields)
+        peak, cores, nodes = fields.values_at(:memory_peak_node, :cores_asked, :nodes)
+        peak && cores&.positive? && nodes&.positive? ? peak / (cores.to_f / nodes) : nil
       end
 
       # The mean over every GPU and how many sat at 0; nil for both when no

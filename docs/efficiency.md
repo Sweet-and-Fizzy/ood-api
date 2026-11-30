@@ -72,7 +72,10 @@ Suggestions are written the way the job asked: `--mem` (per node),
 sbatch takes only one. For `--mem-per-gpu` the size is the per-node figure
 divided by the GPUs on each node. When the GPU count wasn't recorded there is no
 size per GPU to give, so the finding gives no memory suggestion, and its
-evidence still names `--mem-per-gpu`. A memory suggestion is the peak
+evidence still names `--mem-per-gpu`. For `--mem-per-cpu` with Jobstats data, the peak is the largest memory used per
+CPU over the nodes, so a one-CPU node using most of its share is not averaged
+away by a big one; when any node has no CPU count recorded, there is no
+per-CPU shrink suggestion. A memory suggestion is the peak
 times 1.2 (the headroom Jobstats uses), then rounded up by ood-api to the next
 100M up to 900M and to the next whole G above that. It is never below the peak,
 and is only given when it is below what the job asked for. A time suggestion is

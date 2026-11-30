@@ -41,6 +41,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
       completed: state == 'COMPLETED', run_seconds: run, limit_seconds: limit, cores_asked: cores,
       cores_allocated: cores, cpu_seconds: cores * run * cpu / 100.0, cpu_percent: cpu, nodes: 1,
       memory_requested: request, memory_per_node: request, memory_peak: peak, memory_peak_node: peak,
+      memory_peak_cpu: peak / cores.to_f,
       memory_trusted: true, memory_directive: 'mem', gpus: gpus, gpu_percent: gpu,
       gpu_idle_count: gpu&.zero? ? gpus : 0, billing: 1, partition: 'cpu', interactive: false
     ).tap { |made| fields.each { |field, value| made[field] = value } }

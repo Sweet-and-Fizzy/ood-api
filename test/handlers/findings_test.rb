@@ -21,7 +21,8 @@ class HandlersFindingsTest < Minitest::Test
 
   USAGE_DEFAULTS = {
     run: 3600, limit: nil, cores_asked: 1, cores_allocated: nil, cpu_percent: 99, nodes: 1, idle_nodes: nil,
-    requested: nil, peak: nil, peak_node: :default, trusted: nil, note: :default, directive: 'mem', gpus: 0,
+    requested: nil, peak: nil, peak_node: :default, peak_cpu: :default, trusted: nil, note: :default, directive: 'mem',
+    gpus: 0,
     gpu_percent: nil, gpu_idle_count: nil, billing: nil, interactive: false, source: 'Slurm accounting',
     step_states: []
   }.freeze
@@ -40,7 +41,7 @@ class HandlersFindingsTest < Minitest::Test
       cores_allocated: u[:cores_allocated] || u[:cores_asked], cpu_seconds: cpu_seconds(u),
       cpu_percent: u[:cpu_percent], nodes: u[:nodes], idle_nodes: u[:idle_nodes], memory_requested: u[:requested],
       memory_per_node: u[:requested] && (u[:requested] / u[:nodes]), memory_peak: u[:peak],
-      memory_peak_node: peak_node(u, note),
+      memory_peak_node: peak_node(u, note), memory_peak_cpu: peak_cpu(u, note),
       memory_peak_step_state: nil, memory_trusted: u[:trusted].nil? ? note.nil? : u[:trusted], memory_note: note,
       memory_directive: u[:directive], gpus: u[:gpus], gpu_percent: u[:gpu_percent],
       gpu_idle_count: u[:gpu_idle_count] || gpu_idle_count(u), billing: u[:billing], partition: 'cpu',
@@ -63,6 +64,14 @@ class HandlersFindingsTest < Minitest::Test
     return nil if note == 'estimate' || given[:peak].nil?
 
     note.nil? && given[:nodes] > 1 ? given[:peak] / given[:nodes] : given[:peak]
+  end
+
+  # As JobUsage gives it: the node's peak over the CPUs on each node, unless a test says.
+  def peak_cpu(given, note)
+    return given[:peak_cpu] unless given[:peak_cpu] == :default
+
+    node_peak = peak_node(given, note)
+    node_peak && (node_peak / (given[:cores_asked].to_f / given[:nodes]))
   end
 
   def cpu_seconds(given)
@@ -355,5 +364,34 @@ class HandlersFindingsTest < Minitest::Test
     all = findings(usage(state: 'COMPLETED', cores_asked: 16, cpu_percent: 5, run: 3600, requested: gib(32),
                          peak: gib(1), trusted: true, limit: 48 * 3600))
     all.each { |f| refute_match(/wast/i, [f.summary, f.next_step].join) }
+  end
+
+  # -n 17 --mem-per-cpu=4G over two nodes: node a has 1 CPU and used 3.5G,
+  # node b has 16 CPUs and used 16G, so the busiest per CPU is 3.5G.
+  def uneven_per_cpu_job(state: 'COMPLETED', **given)
+    usage(state: state, source: 'Jobstats', nodes: 2, cores_asked: 17, requested: 68 * GIB,
+          peak: 19.5 * GIB, peak_node: 16 * GIB, peak_cpu: (3.5 * GIB), directive: 'mem-per-cpu', **given)
+  end
+
+  def test_per_cpu_peak_is_the_busiest_node_per_cpu_and_gives_no_shrink_below_the_request
+    job = uneven_per_cpu_job
+    assert_nil(findings(job).find { |f| f.rule == 'memory_unused' })
+  end
+
+  def test_per_cpu_out_of_memory_grows_from_the_busiest_node_per_cpu
+    job = uneven_per_cpu_job(state: 'OUT_OF_MEMORY', peak_cpu: 3.9 * GIB)
+    found = findings(job).find { |f| f.rule == 'out_of_memory' }
+    assert_equal({ mem_per_cpu: '8G' }, found.suggestion)
+  end
+
+  def test_per_cpu_with_unknown_per_cpu_peak_gives_no_shrink
+    assert_nil(findings(uneven_per_cpu_job(peak_cpu: nil)).find { |f| f.rule == 'memory_unused' })
+  end
+
+  def test_even_nodes_per_cpu_advice_is_unchanged
+    job = usage(state: 'COMPLETED', source: 'Jobstats', nodes: 2, cores_asked: 16, requested: 64 * GIB,
+                peak: 8 * GIB, directive: 'mem-per-cpu')
+    found = findings(job).find { |f| f.rule == 'memory_unused' }
+    assert_equal({ mem_per_cpu: '700M' }, found.suggestion)
   end
 end

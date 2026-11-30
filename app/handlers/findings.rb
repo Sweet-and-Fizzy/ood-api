@@ -621,7 +621,12 @@ module Handlers
 
       # The largest one node's peak, so a request is never cut below what
       # the busiest node used; nil when only an estimate is known.
+      #
+      # Per CPU it is the largest per-CPU figure over the nodes, not the
+      # busiest node's total over the average CPUs per node.
       def peak_unit
+        return usage.memory_peak_cpu if per_cpu?
+
         usage.memory_peak_node && unit_divisor && (usage.memory_peak_node / unit_divisor)
       end
 
