@@ -256,11 +256,13 @@ module Handlers
         runs.any? { |run| run.findings.any? { |finding| finding.rule == rule } }
       end
 
-      # The group as one job: the longest run, with its CPU and GPU figures
-      # so they agree with its run time; the largest memory peak among the
-      # runs; and the latest run's request and limit, which a change starts
-      # from. A peak from any run that isn't the job's whole figure makes
-      # the group's untrustworthy too.
+      # The group as one job: the longest run for run time and limit; the
+      # largest memory peak among the runs; and the latest run's request and
+      # limit, which a change starts from. A peak from any run that isn't the
+      # job's whole figure makes the group's untrustworthy too. CPU, GPU and
+      # idle nodes are taken from the runs that used them best, so the group
+      # gets a CPU, GPU or did-not-run finding only when even its best run
+      # would, and one stalled run doesn't condemn forty busy ones.
       def group_usage
         longest = completed_runs.max_by { |run| run.usage.run_seconds.to_i }.usage
         latest = completed_runs.first.usage
@@ -271,7 +273,30 @@ module Handlers
                      memory_note: trusted ? nil : completed_runs.filter_map { |run| run.usage.memory_note }.first,
                      memory_requested: latest.memory_requested, memory_per_node: latest.memory_per_node,
                      memory_directive: latest.memory_directive, limit_seconds: latest.limit_seconds,
-                     billing: latest.billing)
+                     billing: latest.billing, **busiest_figures(longest))
+      end
+
+      # The busiest run's CPU use, its CPU time scaled to the longest run's
+      # run time so the evidence's CPU time, cores and run time agree; the
+      # most-used GPU run's GPU figures; and the run with the fewest idle
+      # nodes. A figure no run recorded stays the longest run's.
+      def busiest_figures(longest)
+        used = completed_runs.map(&:usage)
+        gpu = used.select(&:gpu_percent).max_by(&:gpu_percent)
+        figures = used.min_by { |run| run.idle_nodes.to_i }.to_h.slice(:nodes, :idle_nodes)
+        figures.merge!(gpu.to_h.slice(:gpus, :gpu_percent, :gpu_idle_count)) if gpu
+        figures.merge(busiest_cpu(used, longest))
+      end
+
+      def busiest_cpu(used, longest)
+        cpu = used.select(&:cpu_percent).max_by(&:cpu_percent)
+        cpu ? { cpu_percent: cpu.cpu_percent, cpu_seconds: scaled_cpu_seconds(cpu, longest) } : {}
+      end
+
+      def scaled_cpu_seconds(busiest, longest)
+        return busiest.cpu_seconds unless busiest.cpu_seconds && busiest.run_seconds.to_i.positive?
+
+        busiest.cpu_seconds * longest.run_seconds.to_f / busiest.run_seconds
       end
 
       def largest(field)

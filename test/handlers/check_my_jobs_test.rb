@@ -226,6 +226,44 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_equal({ time: '3:45:00' }, found['time_unused'].suggestion)
   end
 
+  def test_one_stalled_run_does_not_give_a_busy_group_a_cores_finding
+    runs = (1..39).map { |i| usage((100 + i).to_s, name: 'sweep', cores: 16, cpu: 95) }
+    runs << usage('99', name: 'sweep', cores: 16, cpu: 6, run: 3 * 3600, limit: 4 * 3600)
+    history(*runs)
+
+    assert_empty check.items.flat_map { |item| rule_names(item) } & ['cores_unused', 'did_not_run']
+  end
+
+  def test_a_group_that_always_uses_one_core_of_sixteen_is_strongly_cores_unused
+    runs = (1..4).map { |i| usage((200 + i).to_s, name: 'serial', cores: 16, cpu: 5.0 + (i * 0.25)) }
+    history(*runs)
+
+    found = check.items.first[:findings].find { |finding| finding.rule == 'cores_unused' }
+
+    assert_equal :strong, found.strength
+    assert_equal({ cpus: 1 }, found.suggestion)
+  end
+
+  def test_a_cores_finding_quotes_the_busiest_run_with_numbers_that_agree
+    runs = [usage('301', name: 'mix', cores: 16, cpu: 30, run: 3 * 3600, limit: 4 * 3600),
+            usage('302', name: 'mix', cores: 16, cpu: 10, run: 3 * 3600, limit: 4 * 3600),
+            usage('303', name: 'mix', cores: 16, cpu: 20, run: 3 * 3600, limit: 4 * 3600)]
+    history(*runs)
+
+    found = check.items.first[:findings].find { |finding| finding.rule == 'cores_unused' }
+
+    assert_includes found.evidence, '30%'
+    assert_includes found.evidence, Handlers::Findings.clock(16 * 3 * 3600 * 0.3)
+  end
+
+  def test_one_idle_gpu_run_does_not_give_a_busy_gpu_group_a_gpu_finding
+    runs = (1..5).map { |i| usage((400 + i).to_s, name: 'train', gpus: 1, gpu: 80) }
+    runs << usage('399', name: 'train', gpus: 1, gpu: 0, run: 3 * 3600, limit: 4 * 3600)
+    history(*runs)
+
+    refute_includes check.items.flat_map { |item| rule_names(item) }, 'gpu_unused'
+  end
+
   def test_sessions_are_left_out_unless_asked
     session = usage('600', name: 'ondemand/sys/dashboard/sys/jupyter', run: 10 * 3600, limit: 12 * 3600,
                            gpus: 1, gpu: 5, interactive: true)
