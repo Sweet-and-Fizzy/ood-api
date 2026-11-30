@@ -120,9 +120,11 @@ configurations, settings and workspace files, sandbox and shared apps in
 `~/ondemand/dev` and `~/ondemand/share`, and the files the Dashboard acts on:
 its session records and apps' `context.json`, everything in a Batch Connect
 session's output directory, and a project's `.ondemand/job_log.yml` and its
-launchers' `form.yml` and `cache.json`. An existing file under a conda
-install or environment with more than one hard link is refused to writes
-too, since conda links package files into every install that uses them.
+launchers' `form.yml` and `cache.json`. A conda base under another name is
+recognised by its `conda-meta` and `condabin` directories. An existing file
+with more than one hard link in any conda install or environment, found by
+a `conda-meta` directory above it, is refused to writes too, since conda
+links package files into every install that uses them.
 These are matched at their real
 location too when `~/.local`, `~/R` or a conda install is a symlink, as it
 often is to get around home quotas.

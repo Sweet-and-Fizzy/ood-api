@@ -240,9 +240,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/ondemand/dev` and `~/ondemand/share`; the Dashboard's session records
   (`batch_connect/db`), its apps' `context.json`, and everything in a Batch
   Connect session's output directory; and a project's `.ondemand/job_log.yml`
-  and its launchers' `form.yml` and `cache.json`. An existing file in a
-  conda install or environment in home that is hardlinked into another one,
-  as conda links package files by default, can't be written either. A recursive delete of a directory holding one of these, such
+  and its launchers' `form.yml` and `cache.json`. A conda base installed
+  under another name, found by its `conda-meta` and `condabin`, is treated
+  like the named ones. An existing file in any conda install or environment,
+  wherever it is, that is hardlinked into another one, as conda links
+  package files by default, can't be written either. A recursive delete of a directory holding one of these, such
   as a whole conda install, is refused as for the other denied paths.
 - `bin/mcp-stdio` refuses to start, before it loads anything, when it runs
   as root or when its real and effective user or group ids differ.
