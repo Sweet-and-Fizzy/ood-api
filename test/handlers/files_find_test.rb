@@ -101,20 +101,68 @@ class HandlersFilesFindTest < Minitest::Test
     assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "\u00e9" * 128) }
   end
 
-  def test_a_name_with_more_than_four_brace_groups_is_refused_before_any_directory_is_read
+  def refused_quickly(name)
     Handlers::Files.expects(:list).never
-
-    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'{a,b}' * 5}Q") }
-
-    assert_includes error.message, 'at most 4'
-  end
-
-  def test_a_name_with_many_brace_groups_is_refused_quickly
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-    assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: "#{'{a,b}' * 22}Q") }
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: name) }
 
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
+    error
+  end
+
+  def test_a_name_that_expands_to_more_than_64_patterns_is_refused_before_any_directory_is_read
+    error = refused_quickly("#{'{a,b}' * 7}Q")
+
+    assert_includes error.message, 'more than 64 patterns'
+  end
+
+  def test_many_brace_groups_are_refused_quickly
+    refused_quickly("#{'{a,b}' * 22}Q")
+  end
+
+  def test_four_groups_of_empty_alternatives_are_refused_quickly
+    name = "#{"{#{',' * 61}}" * 4}Q"
+    assert_operator name.bytesize, :<=, 255
+
+    refused_quickly(name)
+  end
+
+  def test_four_groups_followed_by_many_stars_are_refused_quickly
+    name = "#{"{#{',' * 39}}" * 4}#{'*' * 90}Q"
+    assert_operator name.bytesize, :<=, 255
+
+    refused_quickly(name)
+  end
+
+  def test_a_run_of_stars_stays_cheap
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    Handlers::Files.find(path: @dir, name: "#{'*' * 254}Q")
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
+  end
+
+  def test_alternatives_nest_and_repeat_as_documented
+    ['ax', 'bx', 'cx', 'dx', 'c-1', 'd-1'].each { |n| FileUtils.touch(File.join(@dir, n)) }
+
+    assert_equal ['ax', 'bx', 'cx'], names(Handlers::Files.find(path: @dir, name: '{a,{b,c}}x'))
+    assert_equal ['c-1', 'd-1'], names(Handlers::Files.find(path: @dir, name: '{c,d}-{1,1}'))
+    assert_equal ['ax'], names(Handlers::Files.find(path: @dir, name: '{a}x'))
+  end
+
+  def test_escaped_braces_are_literal
+    FileUtils.touch(File.join(@dir, '{a,b}'))
+    FileUtils.touch(File.join(@dir, 'a'))
+
+    assert_equal ['{a,b}'], names(Handlers::Files.find(path: @dir, name: '\\{a,b\\}'))
+    assert_equal ['a'], names(Handlers::Files.find(path: @dir, name: '{a,\\,}'))
+  end
+
+  def test_an_unmatched_brace_is_literal
+    FileUtils.touch(File.join(@dir, 'x{y'))
+
+    assert_equal ['x{y'], names(Handlers::Files.find(path: @dir, name: 'x{y'))
   end
 
   def test_a_name_with_four_brace_groups_still_matches

@@ -116,12 +116,13 @@ module Handlers
     FIND_MAX_RESULTS = 100
     FIND_MAX_DIRECTORIES = 500
     FIND_MAX_DEPTH = 8
-    # Each {a,b} group multiplies the alternatives a name is matched against,
-    # and a long run of them makes matching expensive enough to stall the app,
-    # so the length and the number of groups are limited before any directory
-    # is read.
+    # A name's {a,b} groups are expanded once, up front, into plain patterns.
+    # Left to the matcher, each combination of alternatives is tried against
+    # every entry, which makes a name with many groups expensive enough to
+    # stall the app. The length and the number of expanded patterns are
+    # limited before any directory is read.
     FIND_MAX_NAME_BYTES = 255
-    FIND_MAX_BRACE_GROUPS = 4
+    FIND_MAX_PATTERNS = 64
 
     # Files and directories under `path` whose names match `name`, a shell
     # pattern such as `*.out`. The search lists one directory at a time
@@ -141,17 +142,66 @@ module Handlers
       if pattern.bytesize > FIND_MAX_NAME_BYTES
         raise ValidationError, "name may be at most #{FIND_MAX_NAME_BYTES} bytes long"
       end
-      if pattern.count('{') > FIND_MAX_BRACE_GROUPS
-        raise ValidationError, "name may hold at most #{FIND_MAX_BRACE_GROUPS} {...} groups"
-      end
 
-      Search.new(pattern).run(path.to_s)
+      Search.new(expand_braces(pattern)).run(path.to_s)
+    end
+
+    # The plain patterns a name stands for once its {a,b} groups, which may
+    # nest, are expanded; an escaped brace or comma is literal. Stops, and refuses, as soon
+    # as more than FIND_MAX_PATTERNS are produced.
+    def self.expand_braces(pattern, found = [])
+      open, close, alternatives = brace_group(pattern)
+      if open
+        alternatives.each { |alt| expand_braces("#{pattern[0...open]}#{alt}#{pattern[(close + 1)..]}", found) }
+      else
+        found << pattern
+        if found.size > FIND_MAX_PATTERNS
+          raise ValidationError, "name expands to more than #{FIND_MAX_PATTERNS} patterns"
+        end
+      end
+      found.uniq
+    end
+
+    # The first {...} group with a closing brace: where it opens and closes,
+    # and its alternatives split at the commas that are not nested or escaped.
+    # An unmatched { is an ordinary character.
+    def self.brace_group(pattern)
+      chars = pattern.chars
+      chars.each_index do |open|
+        next unless chars[open] == '{' && !escaped?(chars, open)
+
+        close, alternatives = group_end(chars, open)
+        return [open, close, alternatives] if close
+      end
+      nil
+    end
+
+    # Whether the character at `index` follows an odd number of backslashes.
+    def self.escaped?(chars, index)
+      slashes = 0
+      slashes += 1 while index > slashes && chars[index - slashes - 1] == '\\'
+      slashes.odd?
+    end
+
+    def self.group_end(chars, open)
+      depth = 0
+      alternatives = [+'']
+      index = open + 1
+      while index < chars.size
+        token = chars[index] == '\\' ? chars[index, 2].join : chars[index]
+        index += token.length
+        return [index - 1, alternatives] if token == '}' && depth.zero?
+
+        depth += { '{' => 1, '}' => -1 }.fetch(token, 0)
+        token == ',' && depth.zero? ? alternatives << +'' : alternatives.last << token
+      end
+      nil
     end
 
     # One run of #find, breadth first.
     class Search
-      def initialize(pattern)
-        @pattern = pattern
+      def initialize(patterns)
+        @patterns = patterns
         @matches = []
         @skipped = 0
         @searched = 0
@@ -198,7 +248,7 @@ module Handlers
         return if @matches.size >= FIND_MAX_RESULTS
 
         base = entry.basename.to_s
-        @matches << entry if base.valid_encoding? && File.fnmatch?(@pattern, base, File::FNM_EXTGLOB)
+        @matches << entry if base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
         return unless entry.directory?
 
         if depth < FIND_MAX_DEPTH

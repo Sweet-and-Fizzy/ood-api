@@ -248,6 +248,17 @@ class FindFilesToolNoteTest < Minitest::Test
     refute_match(/search a narrower/, text)
   end
 
+  def test_a_name_over_the_limits_is_a_tool_error_and_reads_nothing
+    Handlers::Files.expects(:list).never
+
+    ['a' * 256, "#{'{a,b}' * 7}Q"].each do |name|
+      result = FindFilesTool.call(server_context: nil, path: '/tmp', name: name).to_h
+
+      assert result[:isError]
+      assert_match(/255 bytes|more than 64 patterns/, result[:content].first[:text])
+    end
+  end
+
   def test_a_start_that_is_not_a_directory_is_a_tool_error
     file = File.join(Dir.tmpdir, "ood-find-file-#{SecureRandom.hex(4)}.out")
     File.write(file, 'x')

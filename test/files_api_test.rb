@@ -125,9 +125,9 @@ class FilesApiTest < Minitest::Test
     assert_equal 400, last_response.status
     assert_includes json_response['message'], '255'
 
-    get '/api/v1/files/find', { path: @test_dir, name: "#{'{a,b}' * 5}Q" }, auth_header(token)
+    get '/api/v1/files/find', { path: @test_dir, name: "#{'{a,b}' * 7}Q" }, auth_header(token)
     assert_equal 400, last_response.status
-    assert_includes json_response['message'], 'at most 4'
+    assert_includes json_response['message'], 'more than 64 patterns'
 
     get '/api/v1/files/find', { path: @test_dir, name: '{a,b}{a,b}{a,b}{a,b}' }, auth_header(token)
     assert last_response.ok?, last_response.body

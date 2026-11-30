@@ -893,7 +893,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
 
 **Parameters:**
 - `path` (query, required) - Directory to search
-- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported, up to four `{...}` groups, and the pattern may be at most 255 bytes long.
+- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
 
 **Response:**
 ```json

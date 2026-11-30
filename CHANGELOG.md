@@ -155,7 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `find_files` and `GET /api/v1/files/find` refuse a name longer than 255
-  bytes or with more than four `{...}` groups, since many groups make
+  bytes, or one whose `{a,b}` groups expand to more than 64 patterns. The
+  groups are expanded once before the search, so many groups no longer make
   matching expensive enough to stall the app.
 - API requests that a browser marks as coming from another site's page are
   refused with 403, for reads as well as changes, so another site cannot make
