@@ -415,6 +415,21 @@ module Handlers
       end
 
       validate_native_paths!(native)
+      validate_native_text!(native)
+    end
+
+    # Every element of `native` is an argument on the scheduler's command
+    # line, which a submit host's shell reads, so each is held to what a
+    # scheduler option needs: the job path characters, plus `,` and `[]` for
+    # lists and node ranges. A constraint such as `a&b` or anything with a
+    # space can't be passed this way.
+    NATIVE_ALLOWED = %r{\A[A-Za-z0-9._/%+=:@~,\[\]\u{0080}-\u{10FFFF}-]*\z}
+
+    def self.validate_native_text!(native)
+      return if native.all? { |arg| arg.to_s.match?(NATIVE_ALLOWED) }
+
+      raise ValidationError, 'options.native elements may contain only letters, digits and ._-/%+=:@~,[] ' \
+                             '(no spaces or other punctuation)'
     end
 
     # Anything other than a flat array of scalars is refused rather than
@@ -505,13 +520,37 @@ module Handlers
       raise ValidationError, 'options.wall_time must be an integer number of seconds'
     end
 
+    # The submit fields that go on the scheduler's command line, which a
+    # submit host's shell reads, each held to the characters its values
+    # need. None may start with `-`, where it would be read as an option.
+    SUBMIT_FIELDS = {
+      job_name:      [/\A[A-Za-z0-9_.+@:=][\w.+@:=-]{0,127}\z/, '._+@:=-'],
+      queue_name:    [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-'],
+      accounting_id: [/\A[A-Za-z0-9_.+@:][\w.+@:-]{0,127}\z/, '._+@:-']
+    }.freeze
+
+    # The field as the scheduler is given it; nil for one not given.
+    def self.submit_field(options, field)
+      value = options[field]
+      return nil if value.nil? || value.to_s.empty?
+
+      format, punctuation = SUBMIT_FIELDS.fetch(field)
+      raise ValidationError, "options.#{field} must be a string" unless value.is_a?(String) || value.is_a?(Integer)
+
+      text = value.to_s
+      return text if text.valid_encoding? && format.match?(text)
+
+      raise ValidationError, "options.#{field} may hold only letters, digits and #{punctuation} (at most 128 " \
+                             'characters, not starting with -)'
+    end
+
     def self.build_script(content, workdir, options)
       OodCore::Job::Script.new(
         content:       content,
         workdir:       Pathname.new(workdir),
-        job_name:      options[:job_name],
-        queue_name:    options[:queue_name],
-        accounting_id: options[:accounting_id],
+        job_name:      submit_field(options, :job_name),
+        queue_name:    submit_field(options, :queue_name),
+        accounting_id: submit_field(options, :accounting_id),
         wall_time:     validate_wall_time(options[:wall_time]),
         output_path:   options[:output_path] ? Pathname.new(options[:output_path]) : nil,
         error_path:    options[:error_path] ? Pathname.new(options[:error_path]) : nil,
@@ -584,9 +623,19 @@ module Handlers
     # normalised and defaulted, and `native` refused unless the site allows it.
     # Only the dependencies that were given. `false` and an empty list are
     # not job ids, and the adapter would pass them to the scheduler as one.
+    # Each is a job id, or a list of them, held to the job id rule.
     def self.dependencies(options)
       options.slice(:after, :afterok, :afternotok, :afterany)
              .reject { |_kind, jobs| !jobs || (jobs.respond_to?(:empty?) && jobs.empty?) }
+             .each { |kind, jobs| check_dependency!(kind, jobs) }
+    end
+
+    def self.check_dependency!(kind, jobs)
+      Array(jobs).each do |id|
+        raise ValidationError, "options.#{kind} must be job ids" unless id.is_a?(String) || id.is_a?(Integer)
+
+        validate_job_id!(id, field: "options.#{kind}")
+      end
     end
 
     def self.with_checked_paths(cluster, workdir, options)

@@ -933,6 +933,61 @@ class HandlersJobsTest < Minitest::Test
     )
   end
 
+  # The submit fields go on the scheduler's command line, which a submit
+  # host's shell reads, so each is held to a safe set of characters.
+  def test_submit_fields_outside_their_characters_are_refused_by_name
+    @adapter.expects(:submit).never
+    refused = {
+      job_name:      ['fit;id', 'fit curves', '-J', 'a/b', '$(id)', 'x' * 129, 'a`b`', "a\nb", 'a|b'],
+      queue_name:    ['batch;id', 'a=b', '-p', 'a b', 'q' * 129, 'a/b', 'a,b'],
+      accounting_id: ['acct&id', 'a=b', '--account', 'a b', 'a' * 129, 'a/b'],
+      afterok:       [['100', '1;id'], ['-1'], '1 2'],
+      after:         [['$(id)']],
+      afternotok:    [['1|x']],
+      afterany:      [[{ 'id' => '1' }]]
+    }
+    refused.each do |field, values|
+      values.each do |value|
+        error = assert_raises(Handlers::ValidationError, "#{field} #{value.inspect} must be refused") do
+          Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                                **{ field => value })
+        end
+        assert_includes error.message, "options.#{field}", error.message
+      end
+    end
+  end
+
+  def test_submit_fields_of_ordinary_shapes_reach_the_scheduler
+    seen = nil
+    @adapter.expects(:submit).with do |script, **kwargs|
+      seen = [script.job_name, script.queue_name, script.accounting_id, kwargs[:afterok]]
+    end.returns('100')
+    @adapter.stubs(:info).returns(mock_job_info(id: '100'))
+
+    Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                          job_name: 'fit-curves_v2.1+run=3@lab:a', queue_name: 'gpu-a100.short',
+                          accounting_id: 'PZS0001@site:x', afterok: ['4300052', '4300053_[1-5]'])
+
+    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short', 'PZS0001@site:x', ['4300052', '4300053_[1-5]']],
+                 seen
+  end
+
+  # With native passthrough on, every element reaches the same command line.
+  def test_native_elements_are_held_to_the_same_characters
+    ENV['OOD_API_ALLOW_NATIVE'] = 'true'
+    ['--comment=a;id', '--comment=$(id)', '--wrap=a b', '--constraint=a&b', '--x=`id`', "--x=a\nb",
+     '--x=a|b', '--x=a>b', "--x='a'", '--x=a*'].each do |arg|
+      assert_raises(Handlers::ValidationError, "#{arg.inspect} must be refused") do
+        Handlers::Jobs.reject_native!(['--nodes', 2, arg])
+      end
+    end
+    Handlers::Jobs.reject_native!(['--nodes', 2, '--gres=gpu:a100:2', '--time=1-00:00:00', '--exclude=n[1-3],n9',
+                                   '--array=1-10%2', '--mail-user=me@example.edu', '--export=ALL,FOO=bar',
+                                   '--begin=now+1hour', '-N2', '--exclusive'])
+  ensure
+    ENV.delete('OOD_API_ALLOW_NATIVE')
+  end
+
   # `false` is not a job id; the adapter would hand it to the scheduler.
   def test_submit_drops_dependencies_given_as_false
     @adapter.expects(:submit).with { |_script, **kwargs| kwargs.empty? }.returns('300')
