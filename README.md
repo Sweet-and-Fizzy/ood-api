@@ -92,7 +92,8 @@ removes it from both.
 - **Jobs.** List, get, history, submit (optionally with dependencies), cancel,
   hold and release. `get_job` gives the scheduler's state and reason, when a
   waiting job is expected to start, and the last lines of a failed job's
-  output.
+  output. Cancel, hold and release act only on the user's own jobs, and history
+  goes back at most 90 days.
 - **Job efficiency.** On Slurm, `get_job` and `list_historic_jobs` say what a
   finished job used against what it asked for and what to change next time,
   and `check_my_jobs` (`GET /api/v1/jobs/check`) looks over the user's recent
@@ -235,7 +236,9 @@ with a deny-list refusing shell init files, `~/.ssh`, `~/.local/bin`,
 credential stores, the token store and other paths an agent could use to leave
 itself a way back in, enforced through symlinks, hardlinks and case variants
 alike. Environment variables are allowlisted with credential-shaped names
-refused. Scheduler job paths are validated like any other write. Every
+refused. Scheduler job paths are validated like any other write, a job runs
+in the user's home unless given another working directory, and job names,
+queues, accounts and job ids must have the forms the scheduler uses. Every
 operation is audit-logged.
 
 The deny-list is not about stopping the user: they can still edit any of those
@@ -328,7 +331,7 @@ more detail, along with PUN and proxy problems.
 - Hold, release and job dependencies are scheduler-dependent; not all schedulers support all of them
 - Account discovery, queue listing, cluster load, job history and efficiency findings need Slurm; see the scheduler table under [Before you evaluate](#before-you-evaluate). Contributions to expand adapter coverage in `ood_core` would benefit all ood-api sites
 - No rate limiting; see [Security posture](#security-posture)
-- Historic job listings are **filtered to the authenticated user** (`job_owner` must match); the raw accounting API may return broader data on some schedulers
+- Historic job listings are **filtered to the authenticated user** (`job_owner` must match) and go back at most 90 days; the raw accounting API may return broader data on some schedulers
 - Audit log output goes to stderr (the PUN's error.log), with no dedicated log file or rotation beyond OS logrotate
 
 ## Compatibility & Maintenance

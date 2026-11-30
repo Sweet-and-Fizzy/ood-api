@@ -302,18 +302,25 @@ check yours before trusting it with write access.
 |---|---|---|---|
 | `list_jobs` | **cluster_id** | List your active jobs | `GET /api/v1/jobs` |
 | `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job | `GET /api/v1/jobs/:id` |
-| `list_historic_jobs` | **cluster_id** | List completed jobs (accounting) | `GET /api/v1/jobs/historic` |
+| `list_historic_jobs` | **cluster_id** | List completed jobs (accounting), from the last 90 days at most | `GET /api/v1/jobs/historic` |
 | `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |
-| `cancel_job` | **cluster_id**, **job_id** | Cancel a job | `DELETE /api/v1/jobs/:id` |
-| `hold_job` | **cluster_id**, **job_id** | Hold a queued job | `POST /api/v1/jobs/:id/hold` |
-| `release_job` | **cluster_id**, **job_id** | Release a held job | `POST /api/v1/jobs/:id/release` |
+| `cancel_job` | **cluster_id**, **job_id** | Cancel one of your jobs | `DELETE /api/v1/jobs/:id` |
+| `hold_job` | **cluster_id**, **job_id** | Hold one of your queued jobs | `POST /api/v1/jobs/:id/hold` |
+| `release_job` | **cluster_id**, **job_id** | Release one of your held jobs | `POST /api/v1/jobs/:id/release` |
 
 `submit_job`'s optional parameters: `workdir`, `job_name`, `queue_name`,
 `accounting_id`, `wall_time` (seconds), `output_path`, `error_path`,
 and dependencies (`after`, `afterok`, `afternotok`, `afterany`). There is also
 `native`, raw scheduler arguments, which most sites leave disabled — it is
 refused unless your administrator has set `OOD_API_ALLOW_NATIVE=true`.
+
+Without `workdir`, the job runs in your home directory. A `workdir`,
+`output_path` or `error_path` under `/tmp` or another temporary directory is
+refused, because the job runs on a compute node whose `/tmp` is not the one
+you see. A job name may be up to 128 letters, digits and `_ . + @ : = -`,
+and may not start with `-` or `=`. `queue_name` may name several partitions separated by
+commas.
 
 > MCP tools take **flat** parameters, as listed above — `script_content`,
 > `job_name`, `wall_time`. The REST API nests the same values under `script`
@@ -332,11 +339,13 @@ that could let an assistant change how you log in or run commands later:
 `~/.config/systemd/user`, `~/.config/autostart`, `~/.config/git`,
 `.gitconfig`, `.netrc`, `.forward`, `.pam_environment`, cloud, cluster,
 package and container credentials (`~/.aws`, `~/.kube`, `~/.docker`,
-`~/.gnupg`, `.npmrc`, `.pypirc` and similar), and the inside of any `.git`
+`~/.gnupg`, `.npmrc`, `.pypirc` and similar), the connection details and
+passwords of your interactive sessions, and the inside of any `.git`
 directory. Reads and writes both return "not accessible through this API".
-Code that runs when a program starts, such as your own Python packages in
-`~/.local/lib`, IPython profiles and Jupyter kernel specs, can be read but
-not changed. The [API guide](api.md#files) has the full list. You can still edit them
+Code that runs when a program starts can be read but not changed: your own
+Python packages in `~/.local/lib`, IPython profiles and Jupyter kernel specs,
+conda installs, editor, tmux and module system settings, VS Code task and
+launch files, and your sandbox apps. The [API guide](api.md#files) has the full list. You can still edit them
 normally in a shell or the Files app — the restriction only stops an assistant
 from establishing access that outlasts the conversation.
 
