@@ -179,7 +179,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     steps = check.items.map { |item| item[:findings].first.next_step }.join("\n")
 
     assert_match(/no longer than 24:00:00/, steps)
-    assert_match(/allows at most 4G per CPU/, steps)
+    assert_match(/already asks for the partition's most memory per CPU \(4G\)/, steps)
   end
 
   def test_a_failed_limits_lookup_leaves_the_advice_as_before
