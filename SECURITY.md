@@ -181,7 +181,7 @@ An application token is a per-client credential that can be revoked on its
 own. It is not an independent second factor: anyone who holds the user's
 session cookie or JWT can open the Dashboard and create one.
 
-State-changing REST requests and all MCP requests are refused when the browser
+All REST requests, reads included, and all MCP requests are refused when the browser
 reports another site as their source (`Origin` or `Sec-Fetch-Site`). REST writes
 must also be `application/json`, which an HTML form cannot send. Clients that
 are not browsers send neither header and are unaffected. A site that serves a

@@ -596,4 +596,27 @@ class FilesApiTest < Minitest::Test
     assert_equal 415, last_response.status
     refute File.exist?(path)
   end
+
+  # Browser requests that name another site as their source are refused for
+  # reads as well as changes.
+
+  def test_find_from_another_sites_page_is_refused_without_running
+    Handlers::Files.expects(:find).never
+
+    headers = auth_header(create_test_token).merge('HTTP_SEC_FETCH_SITE' => 'cross-site')
+    get '/api/v1/files/find', { path: @test_dir, name: '*' }, headers
+
+    assert_equal 403, last_response.status
+  end
+
+  def test_find_from_the_portals_own_pages_or_a_direct_visit_runs
+    token = create_test_token
+
+    ['same-origin', 'none'].each do |site|
+      get '/api/v1/files/find', { path: @test_dir, name: '*' }, auth_header(token).merge('HTTP_SEC_FETCH_SITE' => site)
+      assert last_response.ok?, last_response.body
+    end
+    get '/api/v1/files/find', { path: @test_dir, name: '*' }, auth_header(token)
+    assert last_response.ok?, last_response.body
+  end
 end

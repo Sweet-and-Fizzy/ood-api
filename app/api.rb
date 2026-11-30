@@ -140,10 +140,11 @@ module OodApi
       @rest_tools ||= Set.new
     end
 
-    # See OodApi::OriginCheck. Applied to state-changing requests; a
-    # cross-site GET cannot read its response and changes nothing.
+    # See OodApi::OriginCheck. Applied to every request, reads included: a
+    # cross-site page cannot read the response, but it could still make the
+    # app do work as the user (query the scheduler, fetch quota URLs, write
+    # audit lines). Requests that carry neither header are unaffected.
     before '/api/v1/*' do
-      next unless ['POST', 'PUT', 'PATCH', 'DELETE'].include?(request.request_method)
       next unless OodApi::OriginCheck.cross_site?(request.env)
 
       Handlers::Audit.emit_event(op: 'origin_check', user: current_user, source: 'rest', status: 'denied',
