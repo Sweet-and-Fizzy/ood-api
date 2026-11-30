@@ -219,6 +219,30 @@ class HandlersJobUsageTest < Minitest::Test
 
   # salloc and srun --pty run no batch script, so they have no batch step:
   # an idle shell is idle by design, as an OnDemand session is.
+  def with_portal(value)
+    old = ENV.fetch('OOD_PORTAL', nil)
+    value ? ENV['OOD_PORTAL'] = value : ENV.delete('OOD_PORTAL')
+    yield
+  ensure
+    old ? ENV['OOD_PORTAL'] = old : ENV.delete('OOD_PORTAL')
+  end
+
+  def test_session_name_uses_the_portal_name
+    with_portal('myportal') do
+      assert Handlers::JobUsage.of(job_row(JobName: 'myportal/sys/jupyter'), []).interactive
+      refute Handlers::JobUsage.of(job_row(JobName: 'ondemand/sys/jupyter'), []).interactive
+    end
+    with_portal(nil) { assert Handlers::JobUsage.of(job_row(JobName: 'ondemand/sys/x'), []).interactive }
+  end
+
+  def test_session_work_directory_marks_a_session
+    dir = '/home/u/ondemand/data/sys/dashboard/batch_connect/sys/jupyter/output/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b'
+    assert Handlers::JobUsage.of(job_row(WorkDir: dir), []).interactive
+    assert Handlers::JobUsage.of(job_row(WorkDir: "#{dir}/"), []).interactive
+    refute Handlers::JobUsage.of(job_row(WorkDir: "#{dir}/x"), []).interactive
+    refute Handlers::JobUsage.of(job_row(WorkDir: '/home/u/batch_connect/output/notauuid'), []).interactive
+  end
+
   def test_a_job_with_no_batch_step_is_interactive
     salloc = [step('7.extern', 1, '1M'), step('7.0', 1, '200M')]
     assert Handlers::JobUsage.of(job_row(SubmitLine: 'salloc -c 4 --mem=8G'), salloc).interactive

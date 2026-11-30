@@ -53,7 +53,9 @@ module Handlers
     GPUS = %r{(?:\A|,)gres/gpu=(\d+)(?:,|\z)}
     BILLING = /(?:\A|,)billing=(\d+)(?:,|\z)/
     MEMORY_FLAG = /\A--mem(?:-per-(?<per>cpu|gpu))?(?:=|\z)/
-    INTERACTIVE_PREFIX = 'ondemand/'
+    # A session's working directory is the Dashboard's per-session output
+    # directory: .../batch_connect/<app>/output/<uuid>.
+    SESSION_WORK_DIR = %r{/batch_connect/.+/output/\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/?\z}
 
     class << self
       # @param job_row [Hash] the job's row, with TotalCPU from its own row in the steps call
@@ -83,8 +85,15 @@ module Handlers
           cores_allocated: count(row['AllocCPUS']), nodes: count(row['NNodes']),
           memory_directive: memory_directive(row['SubmitLine'], script_text, row['ReqMem']),
           partition: row['Partition'],
-          interactive: interactive || row['JobName'].to_s.start_with?(INTERACTIVE_PREFIX) || no_batch_step?(steps)
+          interactive: interactive || session_row?(row) || no_batch_step?(steps)
         }.merge(tres(row), step_figures(steps))
+      end
+
+      # Dashboard sessions are named <portal>/<app> and run in a session
+      # output directory. The portal name is read at call time.
+      def session_row?(row)
+        row['JobName'].to_s.start_with?("#{ENV.fetch('OOD_PORTAL', 'ondemand')}/") ||
+          row['WorkDir'].to_s.match?(SESSION_WORK_DIR)
       end
 
       # salloc and srun --pty run no batch script, so their steps have no
