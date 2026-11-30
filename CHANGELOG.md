@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
 ### Added
 
 - Job efficiency findings for finished Slurm jobs. `get_job` says what the
@@ -180,6 +182,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A job state that names a user by number, such as Slurm's "CANCELLED by
   1000", gives the account's name instead, in the MCP tools and in the
   `native_state` of `GET /api/v1/jobs/:id`'s details.
+- Findings read in plain words in the text the assistant reads. Each one
+  opens with what was found, such as "It ran out of memory: ...", and ends
+  with its rule, without a strength tag or the rule's internal name, and
+  `list_historic_jobs` gives a job's first finding in a few words, such as
+  "ran out of memory". Strength still orders the findings.
+- A finding's next step is a statement, such as "For next time, --mem=1G is
+  the request to make." or "A resubmit with that change is the next step.",
+  rather than an instruction to the assistant, so an assistant that checks
+  what it reads for instructions does not flag ood-api's own text. The
+  `get_job` and `check_my_jobs` descriptions say that the assistant offers a
+  resubmit or a script edit in one sentence and calls the tool only when the
+  user agrees.
 
 - Job ids must look like the ids schedulers give out: they start with a
   letter or digit and hold only letters, digits and `_.[]%+-`, with commas
@@ -254,7 +268,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `mcp` is updated to 1.11, which refuses a `resources/read` without a `uri`
   as invalid params (-32602). `ood_core` is updated to 0.31.2 and `json` to
-  3.1. `excon` is held below 1.7, which requires Ruby 3.3, so the app still
+  3.2. `excon` is held below 1.7, which requires Ruby 3.3, so the app still
   installs on Ruby 3.1. `multi_json` is no longer pinned, since `fog-json` 1.5
   does not use it.
 
@@ -1356,7 +1370,8 @@ running as a Passenger app under the PUN as the authenticated user.
 - API token file is created with mode `0600` atomically, with no window where
   it is readable at the umask default.
 
-[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.4.0...v0.4.1
