@@ -203,19 +203,21 @@ module OodApi
       chosen[plain]
     end
 
+    # The first level whose `off` is a list, as `pick` does for the other
+    # settings; a level whose `off` is not a list is logged and passed over.
     def off_rules(chain, problems, from_site)
-      layer = chain.find { |candidate| candidate.given.key?(:off) }
-      return Set.new.freeze unless layer
+      chain.each do |layer|
+        next unless layer.given.key?(:off)
 
-      from_site << :off
-      listed = layer.given[:off]
-      unless listed.is_a?(Array)
-        problems << "#{layer.path}.off must be a list of rule names"
-        return Set.new.freeze
+        listed = layer.given[:off]
+        next problems << "#{layer.path}.off must be a list of rule names" unless listed.is_a?(Array)
+
+        from_site << :off
+        known, unknown = listed.map(&:to_s).partition { |name| RULE_NAMES.include?(name) }
+        unknown.each { |name| problems << "#{layer.path}.off names #{name.inspect}, which is not a rule" }
+        return Set.new(known).freeze
       end
-      known, unknown = listed.map(&:to_s).partition { |name| RULE_NAMES.include?(name) }
-      unknown.each { |name| problems << "#{layer.path}.off names #{name.inspect}, which is not a rule" }
-      Set.new(known).freeze
+      Set.new.freeze
     end
 
     # @return [String, nil] why the value cannot be used, or nil
@@ -231,8 +233,16 @@ module OodApi
       elsif HEADROOMS.include?(name)
         'must be at least 1' if value < 1
       else
-        whole_number_problem(name, value) || ('must not be negative' if value.negative?)
+        count_problem(name, value)
       end
+    end
+
+    def count_problem(name, value)
+      whole = whole_number_problem(name, value)
+      return whole if whole
+      return 'must be from 1 to 1000' if name == :check_max_jobs && !value.between?(1, 1000)
+
+      'must not be negative' if value.negative?
     end
 
     def whole_number_problem(name, value)

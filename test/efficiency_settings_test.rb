@@ -68,6 +68,36 @@ class EfficiencySettingsTest < Minitest::Test
     assert_equal Set['time_unused'], rules('other').off
   end
 
+  def test_check_max_jobs_outside_one_to_a_thousand_falls_to_the_next_level
+    [0, 5000].each do |bad|
+      settings(efficiency: { check_max_jobs: 200, clusters: { hpc: { check_max_jobs: bad } } })
+      assert_equal 200, rules.check_max_jobs
+      assert_match(/clusters\.hpc\.check_max_jobs .*1 to 1000/, OodApi::EfficiencySettings.problems.join)
+    end
+    settings(efficiency: { check_max_jobs: 5000 })
+    assert_equal 1000, rules.check_max_jobs
+    settings(efficiency: { check_max_jobs: 1000, clusters: { hpc: { check_max_jobs: 1 } } })
+    assert_equal 1, rules.check_max_jobs
+    assert_empty OodApi::EfficiencySettings.problems
+  end
+
+  def test_a_bad_off_list_falls_through_to_the_next_level
+    from_yaml("off: [time_unused]\nclusters:\n  hpc:\n    partitions:\n      gpu:\n        off: cores_unused\n")
+    assert_equal ['time_unused'], rules('hpc', 'gpu').off.to_a
+    assert_match(/partitions\.gpu\.off must be a list/, OodApi::EfficiencySettings.problems.join)
+  end
+
+  def test_a_bad_off_list_everywhere_leaves_nothing_off
+    settings(efficiency: { off: 'time_unused' })
+    assert_empty rules.off
+    assert_equal 1, OodApi::EfficiencySettings.problems.size
+  end
+
+  def test_an_empty_unquoted_off_falls_through
+    from_yaml("off: [time_unused]\nclusters:\n  hpc:\n    off:\n")
+    assert_equal ['time_unused'], rules.off.to_a
+  end
+
   def test_bad_values_are_dropped_with_a_problem
     settings(efficiency: { cpu_strong: 150, gpu_plain: 'lots', off: ['nonsense'], colour: 'red' })
     rules = OodApi::EfficiencySettings.for('hpc', nil)

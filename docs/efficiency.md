@@ -174,7 +174,7 @@ value says "(this site's setting)" instead.
 | `check_gpu_hours` | | 2 | The same for unused GPU-hours |
 | `check_memory_gb_hours` | | 100 | The same for unused memory, in GB-hours |
 | `check_repeat_jobs` | | 3 | Runs of one job with the same plain finding that make it worth saying |
-| `check_max_jobs` | | 1000 | The most recent jobs `check_my_jobs` examines on a cluster |
+| `check_max_jobs` | | 1000 | The most recent jobs `check_my_jobs` examines on a cluster, from 1 to 1000 |
 
 The rounding ood-api applies to a memory suggestion happens after the 1.2
 headroom, so a suggestion can be a little above 1.2 times the peak, and the
@@ -201,8 +201,9 @@ efficiency:
 
 A value of the wrong kind or out of range is logged in the PUN log and ignored,
 and the next level's value, or the default, is used. Percentages go from 0 to
-100, headrooms are at least 1, counts are whole numbers, and a strong threshold
-may not be above its plain one. An unknown setting or rule name is logged and
+100, headrooms are at least 1, counts are whole numbers (`check_max_jobs` from 1 to 1000), and a strong
+threshold may not be above its plain one. An `off` that is not a list is passed
+over the same way. An unknown setting or rule name is logged and
 ignored. A mistake here never turns off a tool, unlike a mistake in the rest of
 `config.yml`.
 

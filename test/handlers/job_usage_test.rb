@@ -393,6 +393,21 @@ used_memory: 16 * gib }
     assert_equal 'mem-per-cpu', Handlers::Jobs.usage_for(@cluster, ['6']).fetch('6').memory_directive
   end
 
+  def test_usage_for_reads_a_shared_script_once
+    lines = (1..50).map { |task| job_line("7_#{task}", submit_line: 'sbatch /home/jesse/run.sh') }.join("\n")
+    stub_sacct(jobs: lines, steps: '')
+    Handlers::Files.expects(:read).once.returns("#!/bin/bash\n#SBATCH --mem-per-cpu=1G\n")
+    usage = Handlers::Jobs.usage_for(@cluster, (1..50).map { |task| "7_#{task}" })
+    assert_equal 50, usage.size
+    assert_equal ['mem-per-cpu'], usage.values.map(&:memory_directive).uniq
+  end
+
+  def test_usage_for_rereads_a_script_on_the_next_call
+    stub_sacct(jobs: job_line('6', submit_line: 'sbatch /home/jesse/run.sh'), steps: '')
+    Handlers::Files.expects(:read).twice.returns("#!/bin/bash\n")
+    2.times { Handlers::Jobs.usage_for(@cluster, ['6']) }
+  end
+
   def test_usage_for_reads_a_relative_script_from_the_work_dir
     stub_sacct(jobs: job_line('6', submit_line: 'sbatch run.sh', work_dir: '/home/jesse/proj'), steps: '')
     Handlers::Files.expects(:read).with(path: '/home/jesse/proj/run.sh', max_size: Handlers::JobDetails::SCRIPT_LIMIT)
