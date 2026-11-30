@@ -11,10 +11,14 @@ class HandlersContextTest < Minitest::Test
     FileUtils.mkdir_p(@test_dir)
     Handlers::Context.send(:remove_const, :CONTEXT_PATH) if Handlers::Context.const_defined?(:CONTEXT_PATH)
     Handlers::Context.const_set(:CONTEXT_PATH, @test_dir)
+    # These files are the developer's, as on a development server, which
+    # has no portal in front of it.
+    @saved_base_uri = ENV.delete('PASSENGER_BASE_URI')
   end
 
   def teardown
     FileUtils.rm_rf(@test_dir)
+    ENV['PASSENGER_BASE_URI'] = @saved_base_uri if @saved_base_uri
   end
 
   def test_read_returns_empty_string_for_empty_dir
@@ -151,6 +155,32 @@ class HandlersContextTest < Minitest::Test
     assert_includes result, 'omitted: the site policy directory'
   ensure
     ['RACK_ENV', 'RAILS_ENV'].each { |k| saved.key?(k) ? ENV[k] = saved[k] : ENV.delete(k) }
+  end
+
+  # Behind a portal, every user's assistant reads these, so the check is on
+  # whatever RACK_ENV says.
+  def test_policy_owned_by_an_ordinary_user_is_not_served_behind_a_portal
+    skip 'run as root, every file here is root-owned' if Process.uid.zero?
+    saved = ENV.to_h.slice('RACK_ENV', 'RAILS_ENV')
+    File.write(File.join(@test_dir, '01-site.md'), 'written by a user')
+    ENV.delete('RAILS_ENV')
+    ENV['RACK_ENV'] = 'development'
+    ENV['PASSENGER_BASE_URI'] = '/pun/sys/ood-api'
+
+    refute_includes Handlers::Context.read, 'written by a user'
+  ensure
+    ['RACK_ENV', 'RAILS_ENV'].each { |k| saved.key?(k) ? ENV[k] = saved[k] : ENV.delete(k) }
+    ENV.delete('PASSENGER_BASE_URI')
+  end
+
+  # On a development server the files are the developer's and are served,
+  # with one line in the log saying the check is off.
+  def test_development_serves_the_developers_files_and_says_the_check_is_off
+    File.write(File.join(@test_dir, '01-site.md'), 'local policy')
+    Handlers::Context.instance_variable_set(:@check_off_logged, nil)
+    OodApi::Log.expects(:line).with(regexp_matches(/op=read_context status=unchecked/)).once
+
+    2.times { assert_includes Handlers::Context.read, 'local policy' }
   end
 
   # One unreadable file must not take down the whole resource. Agents are told
