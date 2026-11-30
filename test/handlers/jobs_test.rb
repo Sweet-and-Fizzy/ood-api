@@ -463,12 +463,14 @@ class HandlersJobsTest < Minitest::Test
 
   REAL_JOB_IDS = [
     '4300052', '4300052_7', '4300052_[1-50]', '4300052_[1,3,5-9%2]', '4300052+1', '4300052.batch',
-    '4300052.0', '4300052_7.extern', '123.pbs01', '123[4].pbs01.example.edu', '123[4]', '123.4', 'abc123'
+    '4300052.0', '4300052_7.extern', '123.pbs01', '123[4].pbs01.example.edu', '123[4]', '123.4', 'abc123',
+    '123_[1,3-5%2]'
   ].freeze
 
   NOT_JOB_IDS = [
     '', '-1', '--help', '.123', '_1', '1;id', '1 2', '1$(id)', '1`id`', "1\nid", '1|id', '1&id', "1'",
-    '1"', '1/2', '1>x', '1<x', '1\\x', '1~', '1*', '1?', '1{a}', "1\t2", "#{'1' * 128}2"
+    '1"', '1/2', '1>x', '1<x', '1\\x', '1~', '1*', '1?', '1{a}', "1\t2", "#{'1' * 128}2",
+    '1,2', 'own,victim', '123_[1,2],5', '1]', '1[2', '1[[2]]'
   ].freeze
 
   def test_job_ids_of_every_real_shape_are_accepted
@@ -482,6 +484,17 @@ class HandlersJobsTest < Minitest::Test
         Handlers::Jobs.validate_job_id!(id)
       end
       assert_match(/job id/, error.message)
+    end
+  end
+
+  # A comma outside an array's brackets makes one argument a list of jobs
+  # to a scheduler command.
+  def test_a_list_of_job_ids_is_not_taken_for_one
+    ['info', 'delete', 'hold', 'release'].each { |m| @adapter.expects(m).never }
+    [:get, :cancel, :hold, :release].each do |action|
+      assert_raises(Handlers::ValidationError, action.to_s) do
+        Handlers::Jobs.public_send(action, clusters: @clusters, cluster_id: 'cluster1', job_id: '1,2')
+      end
     end
   end
 

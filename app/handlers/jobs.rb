@@ -193,12 +193,15 @@ module Handlers
     # SGE's 123.4. On a cluster with a submit_host, ood_core runs scheduler
     # commands over ssh without quoting them, so the remote shell reads every
     # argument, and an id is held to these characters before it is passed on.
-    # It starts with a letter or digit, so it can't be taken for an option.
-    JOB_ID_FORMAT = /\A[A-Za-z0-9][\w.\[\]%,+-]{0,127}\z/
+    # It starts with a letter or digit, so it can't be taken for an option,
+    # and a comma appears only inside an array's brackets, since outside them
+    # it would make one argument a list of jobs.
+    JOB_ID_FORMAT = /\A[A-Za-z0-9](?:[\w.%+-]|\[[\w.%,+-]*\])*\z/
+    JOB_ID_MAX = 128
 
     def self.job_id?(job_id)
       id = job_id.to_s
-      id.valid_encoding? && JOB_ID_FORMAT.match?(id)
+      id.valid_encoding? && id.length <= JOB_ID_MAX && JOB_ID_FORMAT.match?(id)
     end
 
     # A job id that is not well-formed text reaches the adapter, which shells
@@ -210,7 +213,7 @@ module Handlers
 
       raise ValidationError,
             "#{field} is not a job id: it must start with a letter or digit and hold only " \
-            'letters, digits and _.[]%,+- (at most 128 characters)'
+            'letters, digits and _.[]%+-, with commas only inside [] (at most 128 characters)'
     end
 
     def self.get(clusters:, cluster_id:, job_id:)
