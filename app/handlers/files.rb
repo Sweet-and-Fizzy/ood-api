@@ -865,8 +865,9 @@ module Handlers
       '.lmod.d', '.config/lmod', '.spack', '.config/matplotlib',
       # code-server's config and settings, which name commands it runs.
       '.config/code-server', '.local/share/code-server',
-      # Sandbox apps, which the Dashboard runs as the user.
-      *['ondemand', ENV.fetch('OOD_PORTAL', 'ondemand')].uniq.map { |portal| "#{portal}/dev" }
+      # Sandbox apps, which the Dashboard runs as the user, and shared apps,
+      # which other users launch.
+      *['ondemand', ENV.fetch('OOD_PORTAL', 'ondemand')].uniq.product(['dev', 'share']).map { |p, d| "#{p}/#{d}" }
     ].freeze
 
     # Matched against the lower-cased path relative to home. `m` so that `.`
@@ -891,12 +892,16 @@ module Handlers
     ].freeze
 
     # Refused to writes wherever they are, matched against the whole
-    # lower-cased path: a VS Code task is a command the editor runs, and a
-    # Project Manager launcher's form.yml says what a launch submits.
+    # lower-cased path: VS Code's tasks, launch configurations, settings and
+    # workspace files, and a Project Manager launcher's form.yml, which says
+    # what a launch submits.
     # A project's job log holds job ids the Dashboard passes to the
     # scheduler itself, and a launcher's cache.json fills its form.
     WRITE_DENIED_ANYWHERE = [
-      %r{/\.vscode/tasks\.json\z}m,
+      # VS Code runs tasks and launch configurations, and its settings and a
+      # workspace file can name commands and interpreters to run.
+      %r{/\.vscode/(tasks|launch|settings)\.json\z}m,
+      /\.code-workspace\z/m,
       %r{/\.ondemand/launchers/[^/]+/(form\.yml|cache\.json)\z}m,
       %r{/\.ondemand/job_log\.yml\z}m
     ].freeze

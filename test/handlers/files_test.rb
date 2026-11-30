@@ -1217,7 +1217,9 @@ class HandlersFilesTest < Minitest::Test
         assert_write_denied_read_allowed(File.join(home, rel))
       end
       assert_denied_path(File.join(home, '.condarc'))
-      assert_write_allowed(File.join(home, 'proj/.vscode/settings.json'))
+      ['proj/.vscode/settings.json', 'proj/.vscode/launch.json', 'proj/lab.code-workspace',
+       'ondemand/share/myapp/form.yml'].each { |rel| assert_write_denied_read_allowed(File.join(home, rel)) }
+      assert_write_allowed(File.join(home, 'proj/.vscode/notes.md'))
     end
     assert_denied_path(File.join(@test_dir, 'p/.vscode/tasks.json'))
   end
