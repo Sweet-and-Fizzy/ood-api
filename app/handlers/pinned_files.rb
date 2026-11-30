@@ -43,6 +43,7 @@ module Handlers
           raise ValidationError, 'Not a regular file' unless file.stat.file?
 
           Files.deny_inode!(file.stat)
+          Files.deny_shared_conda_file!(real, file.stat)
           file.truncate(0) unless append
           file.write(content)
         end

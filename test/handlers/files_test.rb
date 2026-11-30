@@ -1178,6 +1178,35 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # conda links a package's files into each install that uses it, so a file
+  # in pkgs or an env can be the same file as one in the base install.
+  def test_a_file_a_conda_install_shares_with_another_is_not_changed
+    with_fake_home do |home|
+      pkg = File.join(home, 'miniconda3/pkgs/conda-24.1/lib/conda/main.py')
+      env = File.join(home, 'miniconda3/envs/x/lib/conda/main.py')
+      [pkg, env].each { |f| FileUtils.mkdir_p(File.dirname(f)) }
+      File.write(pkg, 'original')
+      File.link(pkg, env)
+
+      [pkg, env].each do |path|
+        error = assert_raises(Handlers::ForbiddenError, path) { Handlers::Files.write(path: path, content: 'x') }
+        assert_match(/shared with other conda installs/, error.message)
+        assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: path, content: 'x', append: true) }
+      end
+      assert_equal 'original', File.read(pkg)
+
+      Handlers::Files.write(path: File.join(home, 'miniconda3/envs/x/new.txt'), content: 'new')
+      single = File.join(home, 'miniconda3/envs/x/single.txt')
+      File.write(single, 'a')
+      Handlers::Files.write(path: single, content: 'b')
+      plain = File.join(home, 'proj/a.txt')
+      FileUtils.mkdir_p(File.dirname(plain))
+      File.write(plain, 'a')
+      File.link(plain, File.join(home, 'proj/b.txt'))
+      Handlers::Files.write(path: plain, content: 'b')
+    end
+  end
+
   # Conda is often moved off a small home quota and linked back.
   def test_a_linked_conda_install_is_denied_where_it_really_is
     with_fake_home do |home|

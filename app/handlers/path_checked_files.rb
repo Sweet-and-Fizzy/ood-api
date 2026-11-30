@@ -45,6 +45,7 @@ module Handlers
       flags = File::WRONLY | File::CREAT | File::NONBLOCK | (append ? File::APPEND : 0)
       File.open(path.to_s, flags, file_mode) do |file|
         verify_open_file!(file, path, expected)
+        Files.deny_shared_conda_file!(expected, file.stat)
         file.truncate(0) unless append
         file.write(content)
       end

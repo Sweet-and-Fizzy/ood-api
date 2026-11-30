@@ -656,6 +656,26 @@ module Handlers
       end
     end
 
+    # conda links a package's files into every install that uses it, with
+    # hardlinks by default, so a file in its package cache or an environment
+    # can be the same file as one in the base install, whose code runs at
+    # every login. A file under a conda root with more than one link is
+    # refused to writes; checked on the open file, so it is that file.
+    def self.deny_shared_conda_file!(real, stat)
+      return unless stat.file? && stat.nlink > 1
+
+      home = Pathname.new(Dir.home)
+      homes = home.exist? ? [home, home.realpath].uniq : [home]
+      roots = homes.product([*CONDA_ROOTS, '.conda']).flat_map do |base, name|
+        root = base + name
+        root.exist? ? [root, root.realpath] : [root]
+      end
+      return unless roots.any? { |root| path_under?(real, root) }
+
+      raise ForbiddenError, 'Access denied: this file is shared with other conda installs or environments through ' \
+                            'a hard link, so changing it here would change them too; change it from a shell'
+    end
+
     # device+inode of every currently-existing denied file, mapped to the
     # relative name used in error messages.
     def self.denied_inodes
