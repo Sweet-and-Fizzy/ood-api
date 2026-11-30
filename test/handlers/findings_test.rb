@@ -94,6 +94,34 @@ class HandlersFindingsTest < Minitest::Test
     found.first
   end
 
+  def farm_job(state: 'FAILED', req: '48G')
+    gib = 1024**3
+    row = { 'JobID' => '7', 'State' => state, 'ReqMem' => req, 'ReqCPUS' => '4', 'AllocCPUS' => '4', 'NNodes' => '1',
+            'Elapsed' => '02:00:00', 'Timelimit' => '04:00:00', 'ReqTRES' => 'billing=4', 'AllocTRES' => '',
+            'Partition' => 'cpu', 'User' => 'u', 'JobName' => 'farm', 'AdminComment' => '',
+            'SubmitLine' => "sbatch --mem=#{req} farm.sh", 'TotalCPU' => '07:50:00' }
+    [row, lambda { |*steps|
+      steps.map do |id, st, bytes|
+        { 'JobID' => id, 'State' => st, 'NTasks' => '1', 'MaxRSS' => (bytes * gib).to_s, 'TotalCPU' => '00:01:00' }
+      end
+    }]
+  end
+
+  def test_summed_steps_over_the_request_are_not_an_oom_kill
+    row, steps = farm_job
+    usage = Handlers::JobUsage.of(row, steps.call(['7.0', 'COMPLETED', 30], ['7.1', 'CANCELLED by 0', 30]))
+    refute_includes findings(usage).map(&:rule), 'out_of_memory'
+  end
+
+  def test_concurrent_steps_never_advise_below_the_summed_use
+    row, steps = farm_job(state: 'COMPLETED')
+    usage = Handlers::JobUsage.of(row, steps.call(['7.batch', 'COMPLETED', 20], *(0..3).map do |i|
+      ["7.#{i}", 'COMPLETED', 10]
+    end))
+    refute(findings(usage).any? { |f| f.suggestion.to_s.include?('24G') })
+    refute_includes findings(usage).map(&:rule), 'memory_unused'
+  end
+
   def test_the_demo_oom_job_is_found_from_its_step
     f = only(demo_usage('4300019'))
     assert_equal ['out_of_memory', :strong, true], [f.rule, f.strength, f.failure]

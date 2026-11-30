@@ -3,6 +3,7 @@
 require_relative '../test_helper'
 require_relative '../support/sacct_fixtures'
 require_relative '../../app/handlers/job_usage'
+require_relative '../../app/handlers/findings'
 
 class HandlersJobUsageTest < Minitest::Test
   include SacctFixtures

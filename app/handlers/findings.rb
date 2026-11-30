@@ -213,7 +213,7 @@ module Handlers
       end
 
       def peak_reached_request?
-        usage.memory_peak_node && usage.memory_per_node && usage.memory_peak_node >= usage.memory_per_node
+        usage.memory_peak_step && usage.memory_per_node && usage.memory_peak_step >= usage.memory_per_node
       end
 
       def oom_summary
