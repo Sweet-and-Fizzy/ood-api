@@ -14,7 +14,8 @@ module OodApi
       description 'List the user\'s interactive app sessions (such as Jupyter, RStudio or a desktop) as the ' \
                   'Dashboard records them, newest first, with each one\'s app, status and job. The user ' \
                   'connects to, or deletes, a session on the Dashboard page this returns; no tool starts or ' \
-                  'connects to one. Where cancel_job is offered, it ends a session given the session\'s job id and cluster.'
+                  'connects to one. Where cancel_job is offered, it ends a session given the session\'s ' \
+                  'job id and cluster.'
       input_schema({ type: 'object', properties: {} })
 
       def self.run(**_params)
