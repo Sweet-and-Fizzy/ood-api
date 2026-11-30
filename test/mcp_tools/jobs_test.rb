@@ -815,11 +815,12 @@ class JobEfficiencyToolsTest < Minitest::Test
     assert_match(/^Time: ran 6m 20s of a 30m limit \(21%\)$/, text)
     refute_includes text, 'GPUs:'
     assert_match(/^Findings:\n- It used about 15% of the memory it asked for/, text)
-    assert_includes text, 'Rule (memory_unused): a peak under 70%'
+    assert_includes text, 'Rule: a peak under 70%'
     assert_includes text, 'the defaults, from Jobstats'
     assert_includes text, 'For next time, --mem=100M still leaves room above the peak.'
     assert_match(/^- It ran about 6 minutes of its 30-minute limit\./, text)
-    refute_match(/\[(strong|plain)\]|\((strong|plain)\)/, text)
+    refute_match(/\b(strong|plain)\b/i, text)
+    refute_match(/\b(memory|time|gpu|cores)_unused\b|\bout_of_(memory|time)\b/, text)
     assert_includes text, 'Numbers from Jobstats.'
     # The usage follows the job's own rows.
     assert_operator text.index('Error file:'), :<, text.index('Cores:')
@@ -830,7 +831,8 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     assert_match(/^GPUs: 1, utilization 0% \(from Jobstats\)$/, text)
     assert_match(/^- It held 1 GPU and didn't use it\./, text)
-    assert_includes text, 'Rule (gpu_unused): '
+    assert_includes text, 'Rule: GPU use at or under 25% counts'
+    refute_match(/\b(strong|plain)\b/i, text)
   end
 
   def test_get_job_says_gpu_use_is_not_measured_without_jobstats
@@ -1024,9 +1026,9 @@ class JobEfficiencyToolsTest < Minitest::Test
   def test_list_historic_jobs_marks_jobs_with_findings
     text = history_text
 
-    assert_match(/^- 4300072: train-model \[COMPLETED.*\] finding: gpu_unused$/, text)
-    assert_match(/^- 4300073: align-reads \[COMPLETED.*\] finding: memory_unused$/, text)
-    assert_match(/^- 4300019: fit-curves \[FAILED.*\] finding: out_of_memory$/, text)
+    assert_match(/^- 4300072: train-model \[COMPLETED.*\] finding: held a GPU it didn't use$/, text)
+    assert_match(/^- 4300073: align-reads \[COMPLETED.*\] finding: used much less memory than it asked for$/, text)
+    assert_match(/^- 4300019: fit-curves \[FAILED.*\] finding: ran out of memory$/, text)
     refute_match(/^- 4300021: .*finding:/, text)
     assert_includes text, "\n8 of the 11 finished jobs checked have findings; " \
                           "get_job on one gives what it used and what to change.\nChecked at:"
@@ -1040,7 +1042,7 @@ class JobEfficiencyToolsTest < Minitest::Test
 
     text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
 
-    assert_match(/^- 4300073: .*finding: memory_unused$/, text)
+    assert_match(/^- 4300073: .*finding: used much less memory than it asked for$/, text)
     refute_match(/^- 4300074: .*finding:/, text)
     assert_includes text, '1 of the 1 finished job checked has findings'
   end

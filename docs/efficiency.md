@@ -13,12 +13,15 @@ usage and no findings, and ood-api makes no accounting call for it.
 
 ## What a finding says
 
-Each finding names its rule, says in plain words what happened ("It used about
-2 of the 16 cores it asked for"), gives the exact numbers, says what to do, and
-says where the numbers came from and which thresholds were used. A finding is
-one of two strengths. A strong finding is a failure or clear waste. A plain
-finding is something that could be tuned. A job gets at most three findings,
-failures first, then strong, then plain.
+Each finding says in plain words what happened ("It used about 2 of the 16
+cores it asked for"), gives the exact numbers, says what to do, and says where
+the numbers came from and which thresholds were used. A finding is one of two
+strengths. A strong finding is a failure or clear waste. A plain finding is
+something that could be tuned. A job gets at most three findings, failures
+first, then strong, then plain. The strength and the rule's name only order and
+identify findings inside ood-api: the text the assistant reads leaves both out,
+because a model given them turns them into headings such as "Out of Memory
+(Strong)".
 
 | Rule | Says | Strong | Plain |
 |---|---|---|---|
