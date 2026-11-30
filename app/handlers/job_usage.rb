@@ -92,8 +92,12 @@ module Handlers
       # Dashboard sessions are named <portal>/<app> and run in a session
       # output directory. The portal name is read at call time.
       def session_row?(row)
-        row['JobName'].to_s.start_with?("#{ENV.fetch('OOD_PORTAL', 'ondemand')}/") ||
+        row['JobName'].to_s.start_with?("#{portal_name}/") ||
           row['WorkDir'].to_s.match?(SESSION_WORK_DIR)
+      end
+
+      def portal_name
+        ENV['OOD_PORTAL'].to_s.empty? ? 'ondemand' : ENV.fetch('OOD_PORTAL')
       end
 
       # salloc and srun --pty run no batch script, so their steps have no
