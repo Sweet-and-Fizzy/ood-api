@@ -336,8 +336,13 @@ more detail, along with PUN and proxy problems.
 
 ## Compatibility & Maintenance
 
-ood-api uses [`ood_core`](https://github.com/OSC/ood_core) (`~> 0.31`) for all
-scheduler operations, and calls only its public adapter interface.
+ood-api uses [`ood_core`](https://github.com/OSC/ood_core) (`~> 0.31`) for
+scheduler operations, through the adapter methods below. ood-api calls Slurm
+through the adapter's command runner for a few accounting and partition fields
+ood_core doesn't expose yet, such as a finished job's exit code, working
+directory and unscaled memory, and a partition's memory limits. The site's
+bin, conf, cluster and submit host settings apply as they do for the
+Dashboard.
 
 | Adapter method | Used by | Supported adapters (ood_core 0.31) |
 |---|---|---|
@@ -354,8 +359,13 @@ uniformly. `ood_core`'s base adapter returns an empty list for `accounts` and
 reports it as 501 too. An empty list therefore means you genuinely have none,
 never "your scheduler cannot answer".
 
-When `ood_core` releases a new version, we review the changelog, run the test
-suite against it, and update the table above.
+ood-api also reads some of the Dashboard's own files: interactive session
+records, apps' `form.yml` and the Project Manager's project files. These are
+not a published interface and can change between Open OnDemand releases, so
+ood-api is tested against specific releases, currently 4.2.5.
+
+When `ood_core` or Open OnDemand releases a new version, we review the
+changelog, run the test suite against it, and update this section.
 
 ## Contributing
 
