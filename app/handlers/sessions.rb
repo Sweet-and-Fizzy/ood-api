@@ -19,7 +19,9 @@ module Handlers
     LIMIT = 20
 
     Session = Struct.new(:id, :app, :title, :cluster_id, :job_id, :status, :created_at, keyword_init: true)
-    App = Struct.new(:token, :title, :description, :fields, :launch_page, keyword_init: true)
+    # form_computed: the form is a template only the Dashboard renders, so
+    # what it asks is not known here and fields is empty.
+    App = Struct.new(:token, :title, :description, :fields, :form_computed, :launch_page, keyword_init: true)
 
     # What the Dashboard's own form fields ask, for an app's form that uses
     # them without a label of its own.
@@ -160,11 +162,12 @@ module Handlers
       form = merged(files)
       token = ["sys/#{dir.basename}", sub].compact.join('/')
       App.new(
-        token:       token,
-        title:       text(form['title']) || default_title(dir, manifest, sub),
-        description: text(form['description']) || manifest['description'].to_s.strip,
-        fields:      form['__templated'] ? [] : fields(form),
-        launch_page: "/pun/sys/dashboard/batch_connect/#{token}/session_contexts/new"
+        token:         token,
+        title:         text(form['title']) || default_title(dir, manifest, sub),
+        description:   text(form['description']) || manifest['description'].to_s.strip,
+        fields:        form['__templated'] ? [] : fields(form),
+        form_computed: form['__templated'] == true,
+        launch_page:   "/pun/sys/dashboard/batch_connect/#{token}/session_contexts/new"
       )
     end
 

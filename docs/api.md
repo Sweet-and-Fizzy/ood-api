@@ -1443,6 +1443,7 @@ GET /api/v1/interactive_apps
       "title": "Jupyter Notebook",
       "description": "Launch a Jupyter Notebook server on a compute node.",
       "fields": ["Partition", "Number of hours", "Number of cores"],
+      "form_computed": false,
       "page": "/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new"
     }
   ]
@@ -1450,10 +1451,11 @@ GET /api/v1/interactive_apps
 ```
 
 `fields` names what the app's form asks for, leaving out fields the site
-fixed to one value. It is empty for a form the Dashboard builds from a
-template, which only the Dashboard can render. `page` is where the user fills
-in the form and starts a session. A site with no interactive apps returns an
-empty list.
+fixed to one value. `form_computed` is true for a form the Dashboard builds
+from a template (`form.yml.erb`), which only the Dashboard can render; its
+`fields` is then empty, and its page shows the options. `page` is where the
+user fills in the form and starts a session. A site with no interactive apps
+returns an empty list.
 
 **Example:**
 ```bash

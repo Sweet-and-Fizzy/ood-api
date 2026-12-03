@@ -198,6 +198,41 @@ class HandlersSessionsFieldsTest < Minitest::Test
     File.write(File.join(dir, 'manifest.yml'), "name: Desktop\n")
     File.write(File.join(dir, 'form.yml.erb'), "form:\n  - <%= 'x' %>\n")
 
-    assert_empty Handlers::Sessions.apps.first.fields
+    app = Handlers::Sessions.apps.first
+    assert_empty app.fields
+    assert app.form_computed
+    assert_equal ['Desktop', '/pun/sys/dashboard/batch_connect/sys/desktop/session_contexts/new'],
+                 [app.title, app.launch_page]
+  end
+
+  def test_a_plain_form_is_not_computed
+    dir = File.join(@apps, 'jupyter')
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'form.yml'), "form:\n  - bc_num_hours\n")
+
+    refute Handlers::Sessions.apps.first.form_computed
+  end
+
+  def test_a_templated_sub_app_over_a_plain_form_is_computed
+    dir = File.join(@apps, 'jupyter')
+    FileUtils.mkdir_p(File.join(dir, 'local'))
+    File.write(File.join(dir, 'form.yml'), "form:\n  - bc_num_hours\n")
+    File.write(File.join(dir, 'local', 'gpu.yml.erb'), "form:\n  - <%= 'x' %>\n")
+
+    app = Handlers::Sessions.apps.first
+    assert_equal 'sys/jupyter/gpu', app.token
+    assert app.form_computed
+  end
+
+  def test_a_plain_sub_app_over_a_templated_form_is_computed
+    dir = File.join(@apps, 'jupyter')
+    FileUtils.mkdir_p(File.join(dir, 'local'))
+    File.write(File.join(dir, 'form.yml.erb'), "form:\n  - <%= 'x' %>\n")
+    File.write(File.join(dir, 'local', 'gpu.yml'), "form:\n  - bc_num_hours\n")
+
+    app = Handlers::Sessions.apps.first
+    assert_equal 'sys/jupyter/gpu', app.token
+    assert app.form_computed
+    assert_empty app.fields
   end
 end

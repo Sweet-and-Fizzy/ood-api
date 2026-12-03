@@ -37,6 +37,8 @@ module OodApi
 
     # MCP tool: list the interactive apps the site offers.
     class ListInteractiveAppsTool < Base
+      COMPUTED_FORM = 'its form is built by the Dashboard when it opens, so what it asks for is not known ' \
+                      'here; the form page shows the options'
       tool_name 'list_interactive_apps'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'List the interactive apps this site offers (such as Jupyter, RStudio or a desktop), each ' \
@@ -54,6 +56,7 @@ module OodApi
           about = ": #{about}" unless about.empty?
           asks = a.fields.map { |f| McpText.line(f) }.join(', ')
           asks = "\n  its form asks for: #{asks}" unless asks.empty?
+          asks = "\n  #{COMPUTED_FORM}" if a.form_computed
           "- #{McpText.line(a.title)} (#{McpText.line(a.token)})#{about}#{asks}\n  " \
             "start it at #{McpText.line(a.launch_page)}"
         end
