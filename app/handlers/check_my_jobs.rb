@@ -149,8 +149,10 @@ module Handlers
         findings.any?
       end
 
+      # A failure a later run got through ranks with the rest when it has no
+      # request to change, since there is nothing left to fix.
       def failed?
-        failure_findings.any?
+        failure_findings.any? { |finding| finding.rule != 'failed' || !fixed_since? }
       end
 
       # Failures by the work lost, then how many runs failed; the rest by
@@ -201,12 +203,17 @@ module Handlers
 
       # One finding a failure rule, from the most recent run it ended.
       def failure_findings
-        @failure_findings ||= ['out_of_memory', 'out_of_time'].filter_map do |rule|
+        @failure_findings ||= ['out_of_memory', 'out_of_time', 'failed'].filter_map do |rule|
           found = with_failure.lazy.filter_map { |run| run.findings.find { |finding| finding.rule == rule } }.first
-          next found unless found
-          next for_next_time(found) if fixed_since?
+          found && for_the_latest_run(found)
+        end
+      end
 
-          rule == 'out_of_memory' ? with_completed_requests(found) : found
+      def for_the_latest_run(found)
+        if fixed_since?
+          found.rule == 'failed' ? latest_completed(found) : for_next_time(found)
+        else
+          found.rule == 'out_of_memory' ? with_completed_requests(found) : found
         end
       end
 
@@ -230,6 +237,12 @@ module Handlers
                 end
         step += " #{Findings::EDIT_NOTE}" if setting?(used, time) && !used.interactive
         Findings::Finding.new(**finding.to_h, next_step: step, suggestion: latest_suggestion(used, time))
+      end
+
+      # A failure with no request to change: only that a later run got through.
+      def latest_completed(finding)
+        run = runs.first.usage.interactive ? 'session' : 'run'
+        Findings::Finding.new(**finding.to_h, next_step: "The latest #{run} completed.")
       end
 
       def ask_at_least(used)

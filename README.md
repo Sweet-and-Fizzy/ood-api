@@ -97,8 +97,8 @@ removes it from both.
 - **Job efficiency.** On Slurm, `get_job` and `list_historic_jobs` say what a
   finished job used against what it asked for and what to change next time,
   and `check_my_jobs` (`GET /api/v1/jobs/check`) looks over the user's recent
-  jobs and reports the few things most worth changing: memory and time
-  failures, and cores, memory, GPUs or time asked for but left unused. This is
+  jobs and reports the few things most worth changing: failed jobs,
+  including memory and time failures, and cores, memory, GPUs or time asked for but left unused. This is
   what answers "How are my jobs doing?". See
   [job efficiency findings](docs/efficiency.md).
 - **Files.** List, read, find by name, write, append, make directories and

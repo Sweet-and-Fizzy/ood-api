@@ -28,6 +28,8 @@ module Handlers
   # a lower bound on the job's peak that never includes other steps' memory;
   # the out-of-memory detector compares it, not the summed peak, to the request.
   #
+  # `exit_code` is Slurm's ExitCode, "<exit>:<signal>", as sacct gives it.
+  #
   # `limit_unlimited` is true when Slurm recorded the job had no time limit,
   # which `limit_seconds` alone can't tell apart from a limit not recorded.
   JobUsage = Struct.new(
@@ -36,7 +38,7 @@ module Handlers
     :memory_requested, :memory_per_node, :memory_peak, :memory_peak_node, :memory_peak_step, :memory_peak_cpu,
     :memory_peak_step_state, :memory_trusted, :memory_note, :memory_directive, :gpus, :gpu_percent, :gpu_idle_count,
     :billing, :partition, # rubocop:disable Lint/StructNewOverride
-    :interactive, :limit_unlimited,
+    :interactive, :limit_unlimited, :exit_code,
     keyword_init: true
   )
 
@@ -78,7 +80,7 @@ module Handlers
       def common(row, steps, interactive, script_text)
         state = upper(row['State'])
         {
-          id: row['JobID'], owner: row['User'], name: row['JobName'], state: state,
+          id: row['JobID'], owner: row['User'], name: row['JobName'], state: state, exit_code: row['ExitCode'],
           completed: state.start_with?('COMPLETED'),
           limit_seconds: duration(row['Timelimit'])&.round, limit_unlimited: upper(row['Timelimit']) == 'UNLIMITED',
           cores_asked: count(row['ReqCPUS']),

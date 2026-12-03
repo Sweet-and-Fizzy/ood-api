@@ -571,6 +571,37 @@ class HandlersCheckMyJobsTest < Minitest::Test
     assert_equal Handlers::Jobs::HISTORY_DAYS, Handlers::CheckMyJobs.check_days(nil)
     assert_equal Handlers::Jobs::HISTORY_DAYS, Handlers::CheckMyJobs.check_days(' ')
   end
+
+  def test_a_job_that_failed_on_its_own_exit_is_a_failure_item
+    history(usage('104', name: 'sim', cpu: 99),
+            usage('103', name: 'bad-input', state: 'FAILED', run: 0, exit_code: '2:0'))
+
+    item = check.items.first
+
+    assert_equal 'bad-input', item[:job_name]
+    assert_equal ['103'], item[:failed_ids]
+    assert_equal ['failed'], rule_names(item)
+    assert_equal 'It failed with exit code 2.', item[:findings].first.summary
+  end
+
+  def test_a_failed_job_a_later_run_got_through_says_so
+    history(usage('104', name: 'sim', cpu: 99),
+            usage('103', name: 'sim', state: 'FAILED', run: 60, exit_code: '1:0'))
+
+    finding = check.items.first[:findings].first
+
+    assert_equal 'failed', finding.rule
+    assert_equal 'The latest run completed.', finding.next_step
+    assert_empty finding.suggestion
+  end
+
+  def test_a_fixed_failure_ranks_below_clear_waste
+    history(usage('105', name: 'big', cores: 16, cpu: 5),
+            usage('104', name: 'sim', cpu: 99),
+            usage('103', name: 'sim', state: 'FAILED', run: 60, exit_code: '1:0'))
+
+    assert_equal(['big', 'sim'], check.items.map { |item| item[:job_name] })
+  end
 end
 
 # The check_my_jobs tool's answer, from the demo history.

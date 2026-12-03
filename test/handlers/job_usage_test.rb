@@ -196,6 +196,12 @@ class HandlersJobUsageTest < Minitest::Test
     assert_equal [60.0, 120.0], [usage['123_4'].cpu_seconds, usage['123_5'].cpu_seconds]
   end
 
+  def test_the_exit_code_comes_from_the_jobs_own_row_in_the_steps_call
+    steps = line('9', 'FAILED', '', '', '00:00:00', '2:0') + line('9.batch', 'FAILED', '1', '1000', '00:00:00', '2:0')
+    stub_sacct(jobs: job_line('9', state: 'FAILED'), steps: steps)
+    assert_equal '2:0', Handlers::Jobs.usage_for(@cluster, ['9']).fetch('9').exit_code
+  end
+
   def test_usage_rows_falls_back_without_submit_line
     old = line('9', 'COMPLETED', '1G', '1', '1', '1', '00:10:00', '01:00:00', 'billing=1', 'billing=1', 'cpu',
                'jesse', 'run', '', '/home/jesse')
@@ -487,5 +493,9 @@ used_memory: 16 * gib }
     Handlers::SlurmCommand.stubs(:run).returns(nil)
     assert_nil Handlers::SlurmCommand.node_memory_mb(@adapter, 'cpu')
     assert_nil Handlers::SlurmCommand.node_memory_mb(@adapter, 'bad name;')
+  end
+
+  def test_the_exit_code_is_kept_as_slurm_gives_it
+    assert_equal '2:0', Handlers::JobUsage.of(job_row(State: 'FAILED', ExitCode: '2:0'), []).exit_code
   end
 end
