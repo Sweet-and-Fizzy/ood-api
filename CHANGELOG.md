@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is the `failed` rule, which a site can turn off like the others, and
   `list_historic_jobs` and `get_job` show it too.
 
+### Changed
+
+- mcp 1.12.0. The MCP server now works out on each request which tools the
+  site has turned on, instead of being rebuilt when the settings change. A
+  change to the settings still counts from the next request.
+
 ## [0.6.1] - 2026-12-03
 
 ### Changed

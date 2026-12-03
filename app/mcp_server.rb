@@ -76,7 +76,9 @@ module OodApi
   # A tool the site has not turned on is left out of `tools/list` entirely,
   # rather than listed and refused. A model shown a tool that says no will
   # retry it or argue for it; one that is absent is not part of the
-  # conversation.
+  # conversation. The server asks for this on every `tools/list` and
+  # `tools/call`, so a change to the site's settings counts from the next
+  # request.
   def self.enabled_mcp_tools
     MCP_TOOLS.select { |tool| Capabilities.enabled?(tool.name_value) }
   end
@@ -205,9 +207,14 @@ module OodApi
     server = MCP::Server.new(
       name:         'ood-api',
       instructions: mcp_instructions,
-      tools:        enabled_mcp_tools,
+      tools:        MCP_TOOLS,
       resources:    [Tools::CONTEXT_RESOURCE]
     )
+
+    # Every tool is registered, and this decides which of them a request can
+    # see. `tools/call` resolves against the same answer, so a tool left out
+    # is refused as not found.
+    server.tools_list_handler { |_params| enabled_mcp_tools }
 
     server.resources_read_handler do |params|
       user = OodApi::ProcessUser.label
@@ -407,7 +414,7 @@ module OodApi
     nil
   end
 
-  # A tool the site has switched off is not in the server at all, so the
+  # A tool the site has switched off is not in the server's tool list, so the
   # server answers "Tool not found" without the tool ever running. The call
   # is recorded here, as the REST API records a refused route.
   def self.record_disabled_tool_call(parsed)
@@ -474,16 +481,16 @@ module OodApi
 
   TRANSPORT_LOCK = Mutex.new
 
-  # The transport for the tools that are on right now. The site's settings
-  # can change while the app runs, so the server is rebuilt when the set of
-  # enabled tools does; a transport built once at startup would go on
-  # listing, and running, tools the site has since switched off.
+  # One server and transport for the life of the process. The site's settings
+  # can change while the app runs: the server works out the tools for each
+  # request itself, and the instructions, which name what is turned on, are
+  # brought up to date before each request.
   def self.current_mcp_transport
-    names = Capabilities.enabled_tools.to_a.sort
     TRANSPORT_LOCK.synchronize do
-      @mcp_transport = nil unless @mcp_transport_tools == names
-      @mcp_transport_tools = names
-      @mcp_transport ||= build_mcp_transport
+      @mcp_server ||= build_mcp_server
+      @mcp_transport ||= build_mcp_transport(@mcp_server)
+      @mcp_server.instructions = mcp_instructions
+      @mcp_transport
     end
   end
 

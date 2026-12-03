@@ -110,13 +110,13 @@ module OodApi
         JSON.generate(jsonrpc: '2.0', id: id, error: { code: code, message: message })
       end
 
-      # The server for the tools that are on right now, rebuilt when the
-      # site's settings change the set.
+      # The server works out the tools for each request itself. Its
+      # instructions name what the site has turned on, so they are brought up
+      # to date before each request.
       def server
-        names = Capabilities.enabled_tools.to_a.sort
-        @server = nil unless @server_tools == names
-        @server_tools = names
         @server ||= OodApi.build_mcp_server
+        @server.instructions = OodApi.mcp_instructions
+        @server
       end
     end
   end
