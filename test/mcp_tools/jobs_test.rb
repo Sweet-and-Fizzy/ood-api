@@ -1097,7 +1097,7 @@ class JobEfficiencyToolsTest < Minitest::Test
     ListHistoricJobsTool.call(server_context: nil, cluster_id: 'hpc').to_h[:content].first[:text]
   end
 
-  # A rule without words would show as "finding: see get_job".
+  # A rule without words would show as "finding: details in get_job".
   def test_every_rule_has_words_for_the_job_list
     source = File.read(File.expand_path('../../app/handlers/findings.rb', __dir__))
     rules = source.scan(/finding\('([a-z_]+)'/).flatten.uniq.sort

@@ -24,7 +24,15 @@ class SessionToolsTest < Minitest::Test
     out = text(ListInteractiveAppsTool.call(server_context: nil))
     assert_includes out, '- Desktop (sys/desktop): A desktop on a compute node'
     assert_includes out, ListInteractiveAppsTool::COMPUTED_FORM
-    assert_includes out, 'start it at /pun/sys/dashboard/batch_connect/sys/desktop/session_contexts/new'
+    assert_includes out, 'its session form is at /pun/sys/dashboard/batch_connect/sys/desktop/session_contexts/new'
+  end
+
+  def test_no_sessions_says_where_they_are_started
+    OodApi::SiteClusters.stubs(:all).returns([])
+    S.stubs(:list).returns([])
+
+    out = text(ListInteractiveSessionsTool.call(server_context: nil))
+    assert_equal "You have no interactive sessions. Sessions are started from #{S::SESSIONS_PAGE}.", out
   end
 
   def test_an_app_whose_form_asks_for_fields_lists_them

@@ -443,7 +443,7 @@ module Handlers
       unless native_allowed?
         raise ValidationError,
               'options.native is disabled. It is raw scheduler argv and can override ' \
-              'validated job paths, so it is opt-in: set OOD_API_ALLOW_NATIVE=true to enable it.'
+              'validated job paths, so it is opt-in, enabled by OOD_API_ALLOW_NATIVE=true.'
       end
 
       validate_native_paths!(native)
@@ -651,8 +651,8 @@ module Handlers
       return unless Files.temp_root?(path) && !Files.path_under_home?(path)
 
       raise ForbiddenError, "Access denied: a job's #{what} can't be in /tmp or another temp directory, since " \
-                            'the job runs on a compute node with a /tmp of its own. Use your home, scratch or ' \
-                            'project space.'
+                            'the job runs on a compute node with a /tmp of its own. Home, scratch and project ' \
+                            'space are usually shared with compute nodes.'
     end
 
     SUBMIT_DIRECTORY = Mutex.new
