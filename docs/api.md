@@ -729,6 +729,7 @@ The Files API provides access to files on the cluster. Access is restricted to t
 | `.bashrc`, `.zshrc`, `.profile`, and other shell init files | Executed on every login |
 | `.bash_aliases` | Sourced by the stock Debian and Ubuntu `.bashrc` |
 | `~/.config/ondemand` | This API's own token store |
+| `~/ondemand/data/sys/ood-agent` | The assistant's conversation store (under `~/$OOD_PORTAL` when the portal sets it) |
 | `~/.config/systemd/user` | User services survive the session |
 | `~/.local/bin` | Precedes the system paths in `PATH` on current Fedora and Ubuntu, so a file here shadows a real command |
 | `~/.gitconfig`, `~/.config/git` | `core.pager` and `core.sshCommand` run on the next git invocation |

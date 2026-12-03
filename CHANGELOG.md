@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The file tools leave ood-agent's conversation store in
+  `~/ondemand/data/sys/ood-agent` alone, as they do `~/.config/ondemand`.
+
 ### Fixed
 
 - `get_quota_and_balance` reads `quota_path` and `balance_path` in

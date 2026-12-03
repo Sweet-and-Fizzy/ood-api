@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'open3'
 require_relative '../test_helper'
 require_relative '../../app/handlers/files'
 
@@ -324,6 +325,80 @@ class HandlersFilesTest < Minitest::Test
 
   def test_denies_api_token_store
     assert_denied('.config/ondemand/tokens.json')
+  end
+
+  def test_denies_the_assistants_conversation_store
+    assert_denied('ondemand/data/sys/ood-agent')
+    assert_denied('ondemand/data/sys/ood-agent/ondemand.example.edu/conversations.json')
+    assert_allowed('ondemand/data/sys/ood-agent-notes/x')
+    assert_allowed('ondemand/data/sys/myapp/x')
+  end
+
+  # The lists are built when the file is loaded, so a fresh process with
+  # OOD_PORTAL set is what shows the portal's store is on them.
+  def test_a_sites_portal_puts_its_store_on_the_list
+    root = File.expand_path('../..', __dir__)
+    script = "require './app/handlers/files'; puts Handlers::Files::DENIED_DIRS.grep(/ood-agent/)"
+    out, status = Open3.capture2e({ 'OOD_PORTAL' => 'campus' }, RbConfig.ruby, '-rbundler/setup', '-e', script,
+                                  chdir: root)
+
+    assert status.success?, out
+    assert_equal ['ondemand/data/sys/ood-agent', 'campus/data/sys/ood-agent'], out.split("\n")
+  end
+
+  def test_deleting_a_folder_above_the_store_leaves_it_alone
+    with_fake_home do |home|
+      store = File.join(home, 'ondemand', 'data', 'sys', 'ood-agent', 'host')
+      FileUtils.mkdir_p(store)
+      File.write(File.join(store, 'conversation.json'), '{}')
+
+      [File.join(home, 'ondemand', 'data'), File.join(home, 'ondemand')].each do |above|
+        assert_raises(Handlers::ForbiddenError) { Handlers::Files.delete(path: above, recursive: true) }
+      end
+      assert File.exist?(File.join(store, 'conversation.json'))
+    end
+  end
+
+  def test_the_store_is_refused_where_a_linked_portal_folder_really_is
+    with_fake_home do |home|
+      real = File.join(home, 'stash')
+      store = File.join(real, 'data', 'sys', 'ood-agent', 'host')
+      FileUtils.mkdir_p(store)
+      File.write(File.join(store, 'conversation.json'), '{}')
+      File.symlink(real, File.join(home, 'ondemand'))
+
+      [File.join(home, 'ondemand', 'data', 'sys', 'ood-agent', 'host', 'conversation.json'),
+       File.join(store, 'conversation.json')].each do |path|
+        assert_raises(Handlers::ForbiddenError, path) { Handlers::Files.read(path: path) }
+      end
+    end
+  end
+
+  def test_only_a_plain_portal_name_counts
+    assert_equal ['ondemand'], Handlers::Files.portal_names(nil)
+    assert_equal ['ondemand', 'hpc-portal'], Handlers::Files.portal_names('hpc-portal')
+    ['', ' ', '..', 'a/b', '/abs', '.hidden'].each do |value|
+      assert_equal ['ondemand'], Handlers::Files.portal_names(value), value.inspect
+    end
+  end
+
+  def test_the_conversation_store_is_refused_to_every_file_tool
+    with_fake_home do |home|
+      store = File.join(home, 'ondemand', 'data', 'sys', 'ood-agent', 'host')
+      FileUtils.mkdir_p(store)
+      file = File.join(store, 'conversation.json')
+      File.write(file, '{}')
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.read(path: file) }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.list(path: store) }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: file, content: 'x') }
+      assert_raises(Handlers::ForbiddenError) do
+        Handlers::Files.write(path: File.join(store, 'new.json'), content: 'x')
+      end
+      found = Handlers::Files.find(path: home, name: '*.json')
+      refute_includes found[:matches].map(&:to_s), file
+      assert_equal '{}', File.read(file)
+    end
   end
 
   def test_denies_shell_init_files
