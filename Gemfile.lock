@@ -33,7 +33,7 @@ GEM
     language_server-protocol (3.17.0.6)
     lint_roller (1.1.0)
     logger (1.7.0)
-    mcp (1.11.0)
+    mcp (1.12.0)
       json_schemer (>= 2.4)
     mime-types (3.7.1)
       logger
@@ -157,7 +157,7 @@ CHECKSUMS
   language_server-protocol (3.17.0.6) sha256=5ef2c0c138f8267e1bc631d3328347d354f96724b0af22f2c79516120443b7f0
   lint_roller (1.1.0) sha256=2c0c845b632a7d172cb849cc90c1bce937a28c5c8ccccb50dfd46a485003cc87
   logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
-  mcp (1.11.0) sha256=7384992da3f4d434a648e0524c75bbe4475aff00da5febd1ce5448cae7b66503
+  mcp (1.12.0) sha256=d5c987f571cae7c962083bbb7e192dff00b9a155a429ebd07390a0e8f7fc2937
   mime-types (3.7.1) sha256=9b985a987dc09f3ff2c6ad9ca61a8f4eea7b75ff33c55c101ae7251198590064
   mime-types-data (3.2026.1129) sha256=8a0489384527c1c4823681887adfef088efab3dba08f4cbff977ed9adb86cfca
   minitest (5.27.0) sha256=2d3b17f8a36fe7801c1adcffdbc38233b938eb0b4966e97a6739055a45fa77d5

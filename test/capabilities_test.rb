@@ -525,10 +525,23 @@ class CapabilitiesTest < Minitest::Test
     listed = mcp_call(app, 'tools/list').dig('result', 'tools').map { |tool| tool['name'] }
     refute_includes listed, 'write_file'
     assert_includes listed, 'read_file'
-    mcp_call(app, 'tools/call', name: 'write_file', arguments: { path: target, content: 'x' })
+    reply = mcp_call(app, 'tools/call', name: 'write_file', arguments: { path: target, content: 'x' })
+    assert_equal 'Tool not found: write_file', reply.dig('error', 'data')
     refute File.exist?(target), 'a tool the site switched off still wrote the file'
   ensure
     FileUtils.rm_f(target) if target
+  end
+
+  # The instructions name the tools that are on, so they follow the settings
+  # too, on a server that is already serving.
+  def test_the_instructions_follow_a_change_to_the_settings_while_running
+    app = OodApi.mcp_rack_app
+    hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
+    refute_includes mcp_call(app, 'initialize', hello).dig('result', 'instructions'), 'write files'
+
+    write_settings("capabilities: all\n")
+
+    assert_includes mcp_call(app, 'initialize', hello).dig('result', 'instructions'), 'write files'
   end
 
   # Whatever holds a reference to the tool, the tool itself says no.
