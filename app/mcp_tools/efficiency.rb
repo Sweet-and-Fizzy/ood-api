@@ -176,6 +176,7 @@ module OodApi
       LIST_WORDS = {
         'out_of_memory' => 'ran out of memory',
         'out_of_time'   => 'ran out of time',
+        'failed'        => 'failed',
         'did_not_run'   => 'did almost no work',
         'cores_unused'  => 'used fewer cores than it asked for',
         'gpu_unused'    => "held a GPU it didn't use",
@@ -291,7 +292,7 @@ module OodApi
       tool_name 'check_my_jobs'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description "Look over the user's finished jobs from the last few days and report the few things most " \
-                  'worth changing: jobs that failed for memory or time, and resources asked for but unused, with ' \
+                  'worth changing: jobs that failed, and resources asked for but unused, with ' \
                   'the suggested change. Read-only. Use it when the user asks how their jobs are doing or ' \
                   "doesn't know what to ask. When a finding says a resubmit with a change is the next step, or that " \
                   'the script can be edited, say in one sentence that you can do it; when the user agrees, call ' \

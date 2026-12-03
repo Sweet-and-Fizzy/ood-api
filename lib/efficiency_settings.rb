@@ -29,7 +29,7 @@ module OodApi
   # threshold must not turn off the tools the way an unreadable setting does.
   module EfficiencySettings
     RULE_NAMES = ['out_of_memory', 'memory_unused', 'cores_unused', 'gpu_unused',
-                  'out_of_time', 'time_unused', 'did_not_run', 'idle_session'].freeze
+                  'out_of_time', 'failed', 'time_unused', 'did_not_run', 'idle_session'].freeze
 
     # The numbers are Jobstats' (config.py); the checks are the usage
     # thresholds for check_my_jobs, Job Defense Shield's scaled down for one

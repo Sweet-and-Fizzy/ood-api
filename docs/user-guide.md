@@ -303,7 +303,7 @@ check yours before trusting it with write access.
 | `list_jobs` | **cluster_id** | List your active jobs | `GET /api/v1/jobs` |
 | `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job | `GET /api/v1/jobs/:id` |
 | `list_historic_jobs` | **cluster_id** | List completed jobs (accounting), from the last 90 days at most | `GET /api/v1/jobs/historic` |
-| `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
+| `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: failed jobs, including memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |
 | `cancel_job` | **cluster_id**, **job_id** | Cancel one of your jobs | `DELETE /api/v1/jobs/:id` |
 | `hold_job` | **cluster_id**, **job_id** | Hold one of your queued jobs | `POST /api/v1/jobs/:id/hold` |

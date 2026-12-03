@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `check_my_jobs` lists a batch job that ended `FAILED` without running out
+  of memory or time, such as one whose program exited with code 2, with its
+  exit code. It had counted such a job and said nothing about it. The finding
+  is the `failed` rule, which a site can turn off like the others, and
+  `list_historic_jobs` and `get_job` show it too.
+
 ## [0.6.1] - 2026-12-03
 
 ### Changed

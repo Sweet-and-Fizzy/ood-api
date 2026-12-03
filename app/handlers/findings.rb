@@ -11,13 +11,14 @@ module Handlers
   # and values behind it. The thresholds are Jobstats' unless the site has
   # changed them, and every finding says which.
   #
-  # Two kinds of finding. A failure (out of memory, out of time) comes from
-  # any job, and is the only kind that offers to resubmit. The rest are "for
-  # next time", only from a job that completed and ran long enough to judge,
-  # and offer to edit the script instead. Interactive sessions are idle much
-  # of the time by design and usually end by running out of time, so they get
-  # their own two rules, keep only the memory failure, and are pointed at the
-  # session form, never at a script.
+  # Two kinds of finding. A failure (out of memory, out of time, or a batch
+  # job that failed for another reason) comes from any job, and only a
+  # failure offers to resubmit. The rest are "for next time", only from a job
+  # that completed and ran long enough to judge, and offer to edit the script
+  # instead. Interactive sessions are idle much of the time by design and
+  # usually end by running out of time, so they get their own two rules, keep
+  # only the memory failure, and are pointed at the session form, never at a
+  # script.
   module Findings
     Finding = Struct.new(:rule, :strength, :failure, :summary, :evidence, :next_step, :suggestion, :unused,
                          :rule_text, :source, keyword_init: true)
@@ -147,7 +148,7 @@ module Handlers
         # A job that ran out of memory, even in a step of a job that went
         # on to complete, is never told it could ask for less.
         rest = rest.compact.reject { |finding| finding.rule == 'memory_unused' } if oom
-        ([oom, (out_of_time unless usage.interactive)] + rest).compact
+        ([oom, (out_of_time unless usage.interactive), (failed unless usage.interactive)] + rest).compact
       end
 
       private
@@ -423,6 +424,28 @@ module Handlers
         else
           "It needs more time, up to the partition's longest limit of #{longest}, or #{checkpoints}. " \
             "A resubmit with a longer limit, no longer than #{longest}, is the next step."
+        end
+      end
+
+      # A batch job Slurm recorded as FAILED for a reason no other failure
+      # rule names: most often the program's own non-zero exit. A memory kill
+      # rules it out even where a site has turned out_of_memory off.
+      def failed
+        return unless on?('failed') && usage.state.start_with?('FAILED') && !memory_kill
+
+        finding('failed', :strong,
+                failure:   true,
+                summary:   failed_summary,
+                evidence:  "State FAILED#{", ExitCode #{usage.exit_code}" if usage.exit_code}. Ran #{run_clock}.",
+                next_step: 'The end of its output and error files usually says why.',
+                rule_text: "Failed: the job ended FAILED, with no memory kill on record #{OWN_CREDIT}.")
+      end
+
+      def failed_summary
+        how = JobDetails.exit_text(usage.exit_code)
+        if how.nil? || how == 'exit code 0' then 'It failed.'
+        elsif how.start_with?('exit code') then "It failed with #{how}."
+        else "It failed: #{how}."
         end
       end
 

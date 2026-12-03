@@ -27,6 +27,7 @@ because a model given them turns them into headings such as "Out of Memory
 |---|---|---|---|
 | `out_of_memory` | The job ran out of memory | Always | |
 | `out_of_time` | The job hit its time limit | Always | |
+| `failed` | A batch job ended `FAILED` and ran out of neither memory nor time, giving its exit code | Always | |
 | `did_not_run` | A node, or the whole job, did almost no work (not judged for GPU jobs) | CPU under 1%, or a node with no CPU time | |
 | `cores_unused` | Fewer cores used than asked for | CPU efficiency under `cpu_strong` | Under `cpu_plain` |
 | `gpu_unused` | GPUs held but not used | Any GPU at 0%, or at or under `gpu_strong` | At or under `gpu_plain` |
@@ -69,7 +70,8 @@ ran under `min_run_seconds`, which is too short to judge. A job that did
 essentially no work says nothing about what it needs, so it gets the
 `did_not_run` finding but no suggestion of a smaller memory request or shorter
 limit. A job that ran out of memory or time is not told to ask for less of
-either. A resubmit is named as the next step only for failed jobs. For a completed job the
+either. A resubmit is named as the next step only for jobs that ran out of
+memory or time. For a completed job the
 finding says the script can be edited, and no new tool is involved. The tool
 descriptions tell the assistant to say in one sentence that it can do either,
 and when the user agrees to call `submit_job` or the file tools, which show an
@@ -79,6 +81,15 @@ past its out-of-memory or out-of-time failure: the item says what that latest
 run completed with ("The latest run, at 1G, completed; the script should ask
 for at least that") and says the script can be edited, not that a resubmit
 is the next step. A group whose latest run failed keeps the resubmit sentence.
+
+A batch job that ended `FAILED` for any other reason, most often its program's
+own non-zero exit, gets the `failed` finding: its exit code, and that the end
+of its output and error files usually says why. It suggests no change, since
+the cause is in the job's own output. A job whose memory was killed never gets
+it, even where `out_of_memory` is turned off. In `check_my_jobs` it is one of
+the failures listed first. Once a later run of the same job completes, the item
+says so and ranks with the advice for next time, since there is nothing left to
+fix.
 
 The cores a job "asked for" are the CPUs it requested, not what Slurm gave it.
 When Slurm allocated more (hyperthreads, or a whole node), the finding says so
@@ -199,7 +210,8 @@ A setting can be given for the whole site, for one cluster, or for one
 partition, and the most specific one wins. The same goes for `off`, a list of
 rules to switch off, taken as a whole list from the most specific level that
 names it. The rule names are `out_of_memory`, `memory_unused`, `cores_unused`,
-`gpu_unused`, `out_of_time`, `time_unused`, `did_not_run` and `idle_session`.
+`gpu_unused`, `out_of_time`, `failed`, `time_unused`, `did_not_run` and
+`idle_session`.
 
 ```yaml
 efficiency:

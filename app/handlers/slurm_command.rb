@@ -48,7 +48,7 @@ module Handlers
     BATCH = 200
     USAGE_FIELDS = ['JobID', 'State', 'ReqMem', 'ReqCPUS', 'AllocCPUS', 'NNodes', 'Elapsed', 'Timelimit', 'ReqTRES',
                     'AllocTRES', 'Partition', 'User', 'JobName', 'AdminComment', 'WorkDir', 'SubmitLine'].freeze
-    STEP_FIELDS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU'].freeze
+    STEP_FIELDS = ['JobID', 'State', 'NTasks', 'MaxRSS', 'TotalCPU', 'ExitCode'].freeze
 
     # What finished jobs asked for and used, from two sacct calls with
     # memory unscaled (--noconvert). The first gives one row per job; with
@@ -76,13 +76,14 @@ module Handlers
     end
 
     # A step row goes with its job's steps; the job's own row gives the job
-    # its TotalCPU.
+    # its TotalCPU and ExitCode.
     def merge_step(row, found, steps)
       job, part = row['JobID'].split('.', 2)
       if part
         (steps[job] ||= []) << row
       elsif found[job]
         found[job]['TotalCPU'] = row['TotalCPU']
+        found[job]['ExitCode'] = row['ExitCode']
       end
     end
 

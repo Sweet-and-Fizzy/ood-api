@@ -197,8 +197,9 @@ class HandlersFindingsTest < Minitest::Test
   end
 
   def test_cuda_out_of_memory_is_not_host_memory
-    assert_empty findings(usage(state: 'FAILED', requested: gib(8), peak: gib(1), run: 600),
-                          error_tail: 'torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB')
+    found = findings(usage(state: 'FAILED', requested: gib(8), peak: gib(1), run: 600),
+                     error_tail: 'torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB')
+    assert_equal ['failed'], found.map(&:rule)
   end
 
   def test_slurmstepd_oom_line_is_found
@@ -437,8 +438,8 @@ class HandlersFindingsTest < Minitest::Test
 
   def test_unfinished_jobs_get_no_next_time_findings
     ['FAILED', 'CANCELLED', 'PREEMPTED'].each do |state|
-      assert_empty findings(usage(state: state, cores_asked: 16, cpu_percent: 5, run: 600, limit: 24 * 3600,
-                                  requested: gib(32), peak: gib(1), trusted: true))
+      assert_empty(findings(usage(state: state, cores_asked: 16, cpu_percent: 5, run: 600, limit: 24 * 3600,
+                                  requested: gib(32), peak: gib(1), trusted: true)).reject(&:failure))
     end
   end
 
@@ -689,5 +690,51 @@ class HandlersFindingsTest < Minitest::Test
                 peak: 8 * GIB, directive: 'mem-per-cpu')
     found = findings(job).find { |f| f.rule == 'memory_unused' }
     assert_equal({ mem_per_cpu: '700M' }, found.suggestion)
+  end
+
+  def failed_job(exit_code, **given)
+    usage(state: 'FAILED', run: 0, **given).tap { |job| job.exit_code = exit_code }
+  end
+
+  def test_a_failed_job_gives_its_exit_code
+    f = only(failed_job('2:0'))
+
+    assert_equal 'failed', f.rule
+    assert f.failure
+    assert_equal 'It failed with exit code 2.', f.summary
+    assert_equal 'State FAILED, ExitCode 2:0. Ran 0:00:00.', f.evidence
+    assert_equal 'The end of its output and error files usually says why.', f.next_step
+  end
+
+  def test_a_failed_job_killed_by_a_signal_says_so
+    assert_equal 'It failed: killed by signal 9 (KILL).', only(failed_job('0:9')).summary
+  end
+
+  def test_a_failed_job_with_no_exit_code_says_only_that_it_failed
+    assert_equal 'It failed.', only(failed_job('0:0')).summary
+    assert_equal 'It failed.', only(failed_job(nil)).summary
+  end
+
+  def test_a_job_that_ran_out_of_memory_is_not_also_said_to_have_failed
+    job = failed_job('0:125', step_states: ['OUT_OF_MEMORY'])
+
+    assert_equal ['out_of_memory'], findings(job).map(&:rule)
+  end
+
+  def test_a_failed_session_and_other_endings_are_not_failures
+    assert_empty findings(failed_job('1:0', interactive: true)).map(&:rule) & ['failed']
+    ['CANCELLED by 1000', 'NODE_FAIL', 'TIMEOUT', 'COMPLETED'].each do |state|
+      refute_includes findings(usage(state: state, run: 0)).map(&:rule), 'failed'
+    end
+  end
+
+  def test_a_memory_kill_rules_out_failed_even_with_out_of_memory_off
+    job = failed_job('0:125', step_states: ['OUT_OF_MEMORY'])
+
+    assert_empty findings(job, rules: rules_with(off: Set['out_of_memory']))
+  end
+
+  def test_a_site_can_turn_the_failed_rule_off
+    assert_empty findings(failed_job('2:0'), rules: rules_with(off: Set['failed']))
   end
 end
