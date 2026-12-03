@@ -248,7 +248,7 @@ class DocsTest < Minitest::Test
   end
 
   # SECURITY.md says the only outbound network call is the quota and balance
-  # tool fetching a URL the site names in OOD_QUOTA_PATH or OOD_BALANCE_PATH.
+  # tool fetching a URL the site names as a quota or balance path.
   # Excon IS loaded — it arrives with ood_core — so the claim rests on nothing
   # else ever opening a connection, which is a property of the code rather
   # than of the dependency tree.

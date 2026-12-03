@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `get_quota_and_balance` reads `quota_path` and `balance_path` in
+  ondemand.d when neither the environment nor the Dashboard's env file sets
+  `OOD_QUOTA_PATH` or `OOD_BALANCE_PATH`, as the Dashboard does. A site that
+  set them only there got no quotas or balances.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

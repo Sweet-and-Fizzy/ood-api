@@ -43,17 +43,17 @@ the process environment; and serves site policy fragments from
 `/etc/ood/config/agents.d`. It also reads, as the user, what the Dashboard
 keeps or reads for them: their interactive app sessions and the site's
 interactive app forms, the site's Lmod spider files for the software list, the
-quota and balance files named in `OOD_QUOTA_PATH` and `OOD_BALANCE_PATH`, and
+quota and balance files the Dashboard's quota and balance settings name, and
 the Project Manager's files for the user's projects. It never reads a
 session's connection details, which hold its password. The same operations are
 available over REST and as MCP tools: 21 on a fresh install, 28 with
 everything enabled.
 
 The app runs no shell, and its own settings file is plain YAML that nothing
-evaluates. It makes one kind of outbound network call: when `OOD_QUOTA_PATH`
-or `OOD_BALANCE_PATH` names an `http` or `https` URL, as the Dashboard
-allows, the quota and balance tool fetches that URL with a GET request, with
-connect and read time limits and a cap on the response size. With only file
+evaluates. It makes one kind of outbound network call: when the quota or
+balance setting names an `http` or `https` URL, as the Dashboard allows, the
+quota and balance tool fetches that URL with a GET request, with connect and
+read time limits and a cap on the response size. With only file
 paths there, it makes none. To list software it parses each cluster's spider
 file in a short-lived child process, which exits once it has returned the
 module list. To follow the Dashboard's file allowlist it reads the site's

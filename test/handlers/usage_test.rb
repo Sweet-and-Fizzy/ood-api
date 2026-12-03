@@ -11,6 +11,7 @@ class HandlersUsageTest < Minitest::Test
     ENV.delete('OOD_QUOTA_PATH')
     ENV.delete('OOD_BALANCE_PATH')
     OodApi::SiteConfig.stubs(:dashboard_env).returns({})
+    OodApi::SiteConfig.stubs(:config).returns({})
   end
 
   def teardown
@@ -75,13 +76,61 @@ class HandlersUsageTest < Minitest::Test
 
   def test_a_url_keeps_its_port
     ENV['OOD_QUOTA_PATH'] = '/a.json:http://127.0.0.1:8080/q.json:https://x.edu/b.json'
-    assert_equal ['/a.json', 'http://127.0.0.1:8080/q.json', 'https://x.edu/b.json'], Handlers::Usage.paths('OOD_QUOTA_PATH')
+    assert_equal ['/a.json', 'http://127.0.0.1:8080/q.json', 'https://x.edu/b.json'],
+                 Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path)
   end
 
   def test_a_url_keeps_its_colon
     assert_equal ['https://usage.example.edu/quota.json', '/tmp/b.json'],
                  (ENV['OOD_QUOTA_PATH'] = 'https://usage.example.edu/quota.json:/tmp/b.json'
-                  Handlers::Usage.paths('OOD_QUOTA_PATH'))
+                  Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path))
+  end
+
+  def test_paths_set_in_ondemand_d_are_read
+    OodApi::SiteConfig.stubs(:config).returns(quota_path: quota_file, balance_path: [write('b.json', 'balances' => [])])
+    usage = Handlers::Usage.for('jesse')
+
+    assert usage[:configured]
+    assert_equal 2, usage[:quotas].size
+    assert_equal({ quota: 0, balance: 0 }, usage[:unreadable])
+  end
+
+  def test_an_ondemand_d_list_entry_may_hold_several_paths
+    OodApi::SiteConfig.stubs(:config).returns(quota_path: ['/a.json:https://x.edu/q.json', '/b.json'])
+
+    assert_equal ['/a.json', 'https://x.edu/q.json', '/b.json'], Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path)
+  end
+
+  def test_the_variable_and_the_dashboard_env_file_come_before_ondemand_d
+    OodApi::SiteConfig.stubs(:config).returns(quota_path: '/from-ondemand-d.json')
+    OodApi::SiteConfig.stubs(:dashboard_env).returns('OOD_QUOTA_PATH' => '/from-env-file.json')
+
+    assert_equal ['/from-env-file.json'], Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path)
+    ENV['OOD_QUOTA_PATH'] = '/from-environment.json'
+
+    assert_equal ['/from-environment.json'], Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path)
+  end
+
+  def test_a_variable_set_to_nothing_means_none
+    OodApi::SiteConfig.stubs(:config).returns(quota_path: '/from-ondemand-d.json')
+    ENV['OOD_QUOTA_PATH'] = ' '
+
+    assert_empty Handlers::Usage.paths('OOD_QUOTA_PATH', :quota_path)
+  end
+
+  def test_paths_are_read_from_an_ondemand_d_file
+    OodApi::SiteConfig.unstub(:config)
+    saved = ENV.fetch('OOD_CONFIG_D_DIRECTORY', nil)
+    config_d = File.join(@dir, 'ondemand.d')
+    FileUtils.mkdir_p(config_d)
+    File.write(File.join(config_d, 'usage.yml'), "quota_path:\n  - #{quota_file}\n")
+    ENV['OOD_CONFIG_D_DIRECTORY'] = config_d
+    OodApi::SiteConfig.reset!
+
+    assert_equal 2, Handlers::Usage.for('jesse')[:quotas].size
+  ensure
+    ENV['OOD_CONFIG_D_DIRECTORY'] = saved
+    OodApi::SiteConfig.reset!
   end
 
   def test_a_site_with_neither_path_is_not_configured

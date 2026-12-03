@@ -10,8 +10,9 @@ module Handlers
   # The user's storage quotas and allocation balances, from the files the
   # Dashboard reads for its quota and balance warnings: the JSON files or
   # URLs named in OOD_QUOTA_PATH and OOD_BALANCE_PATH, set in the
-  # environment or the Dashboard's env file. Version 1 of each format, as
-  # the Dashboard reads it.
+  # environment or the Dashboard's env file, else in `quota_path` and
+  # `balance_path` in ondemand.d. Version 1 of each format, as the Dashboard
+  # reads it.
   module Usage
     # The Dashboard counts quota blocks in kibibytes.
     BLOCK_SIZE = 1024
@@ -31,8 +32,8 @@ module Handlers
     # @return [Hash] :quotas, :balances, :configured (whether either path is
     #   set), :unreadable (how many quota and balance sources could not be read)
     def for(user)
-      quota_files = paths('OOD_QUOTA_PATH').map { |path| read(path) }
-      balance_files = paths('OOD_BALANCE_PATH').map { |path| read(path) }
+      quota_files = paths('OOD_QUOTA_PATH', :quota_path).map { |path| read(path) }
+      balance_files = paths('OOD_BALANCE_PATH', :balance_path).map { |path| read(path) }
       {
         quotas:     quota_files.compact.flat_map { |json| quotas(json, user) },
         balances:   balance_files.compact.flat_map { |json| balances(json, user) },
@@ -41,11 +42,16 @@ module Handlers
       }
     end
 
-    # Colon-separated, where only a colon before an absolute path or a URL
-    # separates, so the colons in `https://` and in a port do not.
-    def paths(name)
-      given = [ENV.fetch(name, nil), OodApi::SiteConfig.dashboard_env[name]].map { |v| v.to_s.strip }
-      given.find { |value| !value.empty? }.to_s.split(%r{:(?=/(?!/)|[a-z][a-z0-9+.-]*://)}i).reject(&:empty?)
+    # Looked up where the Dashboard looks: the variable, then the Dashboard's
+    # env file, then the key in ondemand.d, which may be a list. As there, a
+    # variable set to nothing means none. Each value is colon-separated,
+    # where only a colon before an absolute path or a URL separates, so the
+    # colons in `https://` and in a port do not.
+    def paths(name, key)
+      given = [ENV.fetch(name, nil), OodApi::SiteConfig.dashboard_env[name]].compact.first
+      found = given.nil? ? OodApi::SiteConfig.config.fetch(key, []) : given
+      Array(found).flat_map { |value| value.to_s.strip.split(%r{:(?=/(?!/)|[a-z][a-z0-9+.-]*://)}i) }
+                  .reject(&:empty?)
     end
 
     # One source's JSON object; nil when it cannot be read or is not one.

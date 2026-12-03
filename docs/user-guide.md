@@ -390,7 +390,7 @@ from establishing access that outlasts the conversation.
 
 | Tool | Parameters | Does | REST route |
 |---|---|---|---|
-| `get_quota_and_balance` | — | Your storage quotas and allocation balances, from the files the Dashboard reads for its warnings (`OOD_QUOTA_PATH`, `OOD_BALANCE_PATH`) | `GET /api/v1/usage` |
+| `get_quota_and_balance` | — | Your storage quotas and allocation balances, from the files the Dashboard reads for its warnings | `GET /api/v1/usage` |
 
 There is also an `ood://context` resource carrying your site's policies and
 guidance, at `GET /api/v1/context` over REST; a well-behaved client reads it
