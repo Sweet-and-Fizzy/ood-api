@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The file tools leave ood-agent's conversation store in
   `~/ondemand/data/sys/ood-agent` alone, as they do `~/.config/ondemand`.
+- Tool results state where things are done on the Dashboard and what a
+  setting does, rather than telling the reader what to do: "Projects are
+  created on the Project Manager page" in place of "Create one at", and
+  likewise for interactive sessions and apps, the software list and its
+  prerequisites, `submit_job`'s `/tmp` and `options.native` refusals, the
+  shared-directory refusal for writes, and the file tools' too-many-open-files
+  error. An assistant's injection check reads an imperative in a tool result
+  as an instruction to it.
 
 ### Fixed
 

@@ -50,7 +50,7 @@ module Handlers
       [Errno::EEXIST]                => [ValidationError, 'Path already exists'],
       [Errno::EBUSY, Errno::ETXTBSY] => [ValidationError, 'File or directory is in use'],
       [Errno::EIO, Errno::ESTALE]    => [FilesystemError, 'The filesystem reported an error'],
-      [Errno::EMFILE, Errno::ENFILE] => [ValidationError, 'Too many files are open; try a smaller directory tree']
+      [Errno::EMFILE, Errno::ENFILE] => [ValidationError, 'Too many files are open; a smaller directory tree may work']
     }.freeze
 
     def self.out_of_space_message(err)
@@ -388,7 +388,7 @@ module Handlers
         return 'is writable by everyone without the sticky bit' unless stat.sticky?
         return nil if stat.uid == Process.euid || creating_directory
 
-        return 'is shared by every user; put the file in a directory of your own inside it'
+        return 'is shared by every user; only a directory of the user\'s own inside it can hold the file'
       end
       return nil if stat.uid == Process.euid || !temp
 

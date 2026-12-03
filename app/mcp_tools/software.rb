@@ -32,9 +32,11 @@ module OodApi
         return text_response([none(name), *missing].join("\n")) if result[:modules].empty?
 
         lines = result[:modules].flat_map { |found| describe(found) } + missing
-        lines << "#{result[:more]} more module names match; ask about a more specific name." if result[:more].positive?
-        lines << 'Load one in a job script or a terminal with `module load <name>/<version>`, after any module ' \
-                 'it says to load first.'
+        if result[:more].positive?
+          lines << "#{result[:more]} more module names match; a more specific name narrows them."
+        end
+        lines << 'A module is loaded in a job script or a terminal with `module load <name>/<version>`, after ' \
+                 'any module it needs.'
         text_response(lines.join("\n"))
       end
 
@@ -47,7 +49,7 @@ module OodApi
       def self.describe(found)
         versions = found.versions.map do |v|
           first = v.prerequisites.map { |set| set.join(' + ') }
-          after = first.empty? ? '' : " (load first: #{first.map { |s| McpText.line(s) }.join(' or ')})"
+          after = first.empty? ? '' : " (needs #{first.map { |s| McpText.line(s) }.join(' or ')} loaded first)"
           version = v.version.empty? ? '(no version)' : McpText.line(v.version)
           "  #{version} on #{McpText.line(v.cluster_id)}#{after}"
         end

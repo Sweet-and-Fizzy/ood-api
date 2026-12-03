@@ -187,7 +187,7 @@ module OodApi
       # What list_historic_jobs adds to a job's line: its first finding.
       def list_note(judged)
         first = judged&.findings&.first
-        first ? " finding: #{LIST_WORDS.fetch(first.rule, 'see get_job')}" : ''
+        first ? " finding: #{LIST_WORDS.fetch(first.rule, 'details in get_job')}" : ''
       end
 
       # The line after the list, once any job was judged.
