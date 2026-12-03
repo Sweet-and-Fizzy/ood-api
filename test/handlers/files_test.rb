@@ -339,10 +339,10 @@ class HandlersFilesTest < Minitest::Test
   def test_a_sites_portal_puts_its_store_on_the_list
     root = File.expand_path('../..', __dir__)
     script = "require './app/handlers/files'; puts Handlers::Files::DENIED_DIRS.grep(/ood-agent/)"
-    out, status = Open3.capture2e({ 'OOD_PORTAL' => 'campus' }, RbConfig.ruby, '-rbundler/setup', '-e', script,
-                                  chdir: root)
+    out, err, status = Open3.capture3({ 'OOD_PORTAL' => 'campus' }, RbConfig.ruby, '-rbundler/setup', '-e', script,
+                                      chdir: root)
 
-    assert status.success?, out
+    assert status.success?, err
     assert_equal ['ondemand/data/sys/ood-agent', 'campus/data/sys/ood-agent'], out.split("\n")
   end
 
