@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-03
+
 ### Changed
 
+- The README's Compatibility section says that ood-api calls Slurm through
+  the adapter's command runner for a few fields `ood_core` doesn't expose,
+  and that it reads some of the Dashboard's own files, which are not a
+  published interface, so it is tested against specific Open OnDemand
+  releases. The installation guide tells sites whose users work in scratch or
+  project space to set `OOD_ALLOWLIST_PATH`.
 - The file tools leave ood-agent's conversation store in
   `~/ondemand/data/sys/ood-agent` alone, as they do `~/.config/ondemand`.
 - Tool results state where things are done on the Dashboard and what a
@@ -25,11 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_quota_and_balance` reads `quota_path` and `balance_path` in
   ondemand.d when neither the environment nor the Dashboard's env file sets
   `OOD_QUOTA_PATH` or `OOD_BALANCE_PATH`, as the Dashboard does. A site that
-  set them only there got no quotas or balances.
+  set them only there got no quotas or balances. As in the Dashboard, a
+  variable set to nothing now means no quota or balance sources, where before
+  it fell through to the Dashboard's env file.
 - `list_interactive_apps` says when an app's form is a template
   (`form.yml.erb`) that the Dashboard builds when it opens, and that the form
   page shows its options. It had listed such an app as if its form asked for
   nothing. The REST response marks these apps with `form_computed`.
+
+### Security
+
+- rack 3.2.9, which fixes several parsing advisories, among them a memory
+  amplification in query-string parsing. ood-api refuses multipart bodies
+  before Rack parses them, so the release's multipart advisories did not
+  reach it. puma 8.1.4 and mime-types 3.7.1 are patch updates as well.
 
 ## [0.6.0] - 2026-11-30
 
@@ -1394,7 +1411,8 @@ running as a Passenger app under the PUN as the authenticated user.
 - API token file is created with mode `0600` atomically, with no window where
   it is readable at the umask default.
 
-[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.4.1...v0.4.2
