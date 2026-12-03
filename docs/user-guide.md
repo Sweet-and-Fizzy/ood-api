@@ -335,7 +335,8 @@ Otherwise the roots are your home directory, `/tmp`, and the directory
 Some paths inside your home are off limits even though you own them. Anything
 that could let an assistant change how you log in or run commands later:
 `~/.ssh`, your shell startup files (`.bashrc`, `.zshrc`, `.profile`,
-`.bash_aliases`, …), `~/.local/bin`, `~/.config/ondemand`,
+`.bash_aliases`, …), `~/.local/bin`, `~/.config/ondemand`, the assistant's
+conversation store in `~/ondemand/data/sys/ood-agent`,
 `~/.config/systemd/user`, `~/.config/autostart`, `~/.config/git`,
 `.gitconfig`, `.netrc`, `.forward`, `.pam_environment`, cloud, cluster,
 package and container credentials (`~/.aws`, `~/.kube`, `~/.docker`,

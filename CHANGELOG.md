@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The file tools leave ood-agent's conversation store in
+  `~/ondemand/data/sys/ood-agent` alone, as they do `~/.config/ondemand`.
 - Tool results state where things are done on the Dashboard and what a
   setting does, rather than telling the reader what to do: "Projects are
   created on the Project Manager page" in place of "Create one at", and

@@ -851,6 +851,12 @@ module Handlers
       '.gem/credentials', '.m2/settings.xml', '.terraform.d/credentials.tfrc.json'
     ].freeze
 
+    # The directory names Open OnDemand keeps the user's apps and app data
+    # under: `ondemand`, and OOD_PORTAL when it is set to a plain name.
+    def self.portal_names(given = ENV.fetch('OOD_PORTAL', nil))
+      ['ondemand', given.to_s].grep(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/).uniq
+    end
+
     DENIED_DIRS = [
       '.ssh',
       '.config/ondemand',
@@ -885,7 +891,10 @@ module Handlers
       # MinIO's mc and Oracle Cloud.
       '.irods', '.globus', '.kaggle', '.mc', '.oci',
       # Coding assistants' logins and the desktop keyring and pass stores.
-      '.claude', '.codex', '.local/share/keyrings', '.password-store'
+      '.claude', '.codex', '.local/share/keyrings', '.password-store',
+      # ood-agent's conversation store, kept with the user's other Open
+      # OnDemand app data.
+      *portal_names.map { |portal| "#{portal}/data/sys/ood-agent" }
     ].freeze
 
     # Patterns of the full deny-list, matched against the lower-cased path
@@ -940,7 +949,7 @@ module Handlers
       '.config/code-server', '.local/share/code-server',
       # Sandbox apps, which the Dashboard runs as the user, and shared apps,
       # which other users launch.
-      *['ondemand', ENV.fetch('OOD_PORTAL', 'ondemand')].uniq.product(['dev', 'share']).map { |p, d| "#{p}/#{d}" }
+      *portal_names.product(['dev', 'share']).map { |p, d| "#{p}/#{d}" }
     ].freeze
 
     # Matched against the lower-cased path relative to home. `m` so that `.`
