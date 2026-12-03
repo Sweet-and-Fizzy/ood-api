@@ -194,7 +194,21 @@ class ReadToolsApiTest < Minitest::Test
     app = data.first
     assert_equal ['sys/jupyter', 'Jupyter', 'Notebooks'], app.values_at('token', 'title', 'description')
     assert_equal ['Number of hours', 'Partition'], app['fields']
+    assert_equal false, app['form_computed']
     assert_equal '/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', app['page']
+  end
+
+  def test_an_app_with_a_templated_form_is_marked
+    apps = tmpdir('ood-rest-apps')
+    ENV['OOD_API_SYS_APPS'] = apps
+    FileUtils.mkdir_p(File.join(apps, 'desktop'))
+    File.write(File.join(apps, 'desktop', 'manifest.yml'), "name: Desktop\n")
+    File.write(File.join(apps, 'desktop', 'form.yml.erb'), "form:\n  - <%= 'x' %>\n")
+
+    get '/api/v1/interactive_apps'
+
+    assert last_response.ok?, last_response.body
+    assert_equal [[], true], data.first.values_at('fields', 'form_computed')
   end
 
   def test_no_interactive_apps_is_an_empty_list

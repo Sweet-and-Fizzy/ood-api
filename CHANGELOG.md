@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ondemand.d when neither the environment nor the Dashboard's env file sets
   `OOD_QUOTA_PATH` or `OOD_BALANCE_PATH`, as the Dashboard does. A site that
   set them only there got no quotas or balances.
+- `list_interactive_apps` says when an app's form is a template
+  (`form.yml.erb`) that the Dashboard builds when it opens, and that the form
+  page shows its options. It had listed such an app as if its form asked for
+  nothing. The REST response marks these apps with `form_computed`.
 
 ## [0.6.0] - 2026-11-30
 

@@ -875,7 +875,8 @@ module OodApi
     # @param app [Handlers::Sessions::App]
     def interactive_app_json(app)
       { token: json_safe(app.token), title: json_safe(app.title), description: json_safe(app.description),
-        fields: app.fields.map { |field| json_safe(field) }, page: json_safe(app.launch_page) }
+        fields: app.fields.map { |field| json_safe(field) }, form_computed: app.form_computed,
+        page: json_safe(app.launch_page) }
     end
 
     def software_json(result)
