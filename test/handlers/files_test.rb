@@ -1363,7 +1363,7 @@ class HandlersFilesTest < Minitest::Test
     assert_match(/writable by everyone/, refuse.call(FakeStat.new(me, 0o777, false)))
     assert_match(/writable by everyone/, refuse.call(FakeStat.new(other, 0o777, false), temp: false))
     # /tmp: a new directory of the user's own may be made in it, a file may not.
-    assert_match(/directory of your own/, refuse.call(FakeStat.new(0, 0o777, true)))
+    assert_match(/directory of the user's own/, refuse.call(FakeStat.new(0, 0o777, true)))
     assert_nil refuse.call(FakeStat.new(0, 0o777, true), creating_directory: true)
     assert_nil refuse.call(FakeStat.new(me, 0o777, true))
     # Another user's directory in a temp root; outside one, shared group

@@ -65,8 +65,8 @@ module OodApi
         result = audited('list_projects') { Handlers::Projects.list }
         projects = result[:projects]
         if projects.empty?
-          return text_response('You have no projects in the Project Manager. ' \
-                               "Create one at #{Handlers::Projects::DASHBOARD}/projects.")
+          return text_response('You have no projects in the Project Manager. Projects are created on the ' \
+                               "Project Manager page, #{Handlers::Projects::DASHBOARD}/projects.")
         end
 
         lines = ["#{projects.size} project(s). #{ProjectText::FROM_FILES}"]

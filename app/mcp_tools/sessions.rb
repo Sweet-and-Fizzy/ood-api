@@ -23,7 +23,8 @@ module OodApi
           Handlers::Sessions.list(clusters: SiteClusters.all)
         end
         if sessions.empty?
-          return text_response("You have no interactive sessions. Start one from #{Handlers::Sessions::SESSIONS_PAGE}.")
+          page = Handlers::Sessions::SESSIONS_PAGE
+          return text_response("You have no interactive sessions. Sessions are started from #{page}.")
         end
 
         lines = sessions.map do |s|
@@ -31,7 +32,7 @@ module OodApi
             "job #{McpText.line(s.job_id)} on #{McpText.line(s.cluster_id)}, created #{s.created_at || 'N/A'}"
         end
         text_response("#{sessions.size} interactive session(s), newest first:\n#{lines.join("\n")}\n" \
-                      "Connect to or delete them at #{Handlers::Sessions::SESSIONS_PAGE}")
+                      "Sessions are connected to and deleted at #{Handlers::Sessions::SESSIONS_PAGE}")
       end
     end
 
@@ -58,7 +59,7 @@ module OodApi
           asks = "\n  its form asks for: #{asks}" unless asks.empty?
           asks = "\n  #{COMPUTED_FORM}" if a.form_computed
           "- #{McpText.line(a.title)} (#{McpText.line(a.token)})#{about}#{asks}\n  " \
-            "start it at #{McpText.line(a.launch_page)}"
+            "its session form is at #{McpText.line(a.launch_page)}"
         end
         text_response("Interactive apps:\n#{lines.join("\n")}")
       end

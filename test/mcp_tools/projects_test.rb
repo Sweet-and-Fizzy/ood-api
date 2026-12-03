@@ -29,7 +29,9 @@ class ProjectToolsTest < Minitest::Test
   def test_list_with_no_projects
     P.stubs(:list).returns({ projects: [], more: 0 })
 
-    assert_includes text(ListProjectsTool.call(server_context: nil)), 'You have no projects'
+    out = text(ListProjectsTool.call(server_context: nil))
+    assert_includes out, 'You have no projects'
+    assert_includes out, 'Projects are created on the Project Manager page, /pun/sys/dashboard/projects.'
   end
 
   def test_a_project_name_cannot_start_a_line_of_its_own
