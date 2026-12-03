@@ -1518,7 +1518,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 The user's storage quotas and allocation balances, from the files the
 Dashboard reads for its quota and balance warnings: the JSON files or URLs in
-`OOD_QUOTA_PATH` and `OOD_BALANCE_PATH`. Only the user's own entries are
+`OOD_QUOTA_PATH` and `OOD_BALANCE_PATH`, or in `quota_path` and
+`balance_path` in ondemand.d. Only the user's own entries are
 returned.
 
 #### Get Quotas and Balances
