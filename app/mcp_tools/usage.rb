@@ -81,19 +81,7 @@ module OodApi
         used && limit&.positive? ? " (#{(100.0 * used / limit).round}%)" : ''
       end
 
-      # Binary units, as the Dashboard shows them.
-      def self.size(bytes)
-        return 'unknown' unless bytes
-
-        units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-        value = bytes.to_f
-        unit = 0
-        while value >= 1024 && unit < units.size - 1
-          value /= 1024
-          unit += 1
-        end
-        unit.zero? ? "#{bytes} B" : format('%<v>.1f %<u>s', v: value, u: units[unit])
-      end
+      def self.size(bytes) = McpText.size(bytes)
     end
   end
 end

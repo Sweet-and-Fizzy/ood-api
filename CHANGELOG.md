@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `list_files` and `find_files` give each file's size, in units such as KB
+  and GB, and when it was last modified, with its UTC offset. An assistant could
+  not see sizes before, so it could not answer which files are biggest.
+- `find_files` takes `order`, `largest` or `newest`, to list only files,
+  biggest or most recently modified first. It searches on past the first
+  matches, up to its directory and depth limits, and says how many files
+  matched. When it reaches a limit first, it says so before the list, and
+  that bigger or newer files may be elsewhere. `GET /api/v1/files/find` takes the same
+  `order` and gives the count as `found`.
+
+### Changed
+
+- `find_files` searches directories whose names start with a dot, such as
+  `.conda` and `.cache`, after the others, so a search of a home directory
+  reaches the user's own directories before caches and package libraries use
+  up its 500-directory limit. Searches are also faster: where the
+  sensitive-file rules' names really are is worked out once per search and
+  checked for changes at each directory, rather than worked out again for
+  every path, which took a 500-directory search from about 4 seconds to
+  under 1.
+- `find_files` says its search stopped short when it reached its match limit
+  partway through the last directory it read. It had said nothing.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

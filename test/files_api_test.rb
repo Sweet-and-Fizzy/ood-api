@@ -94,6 +94,26 @@ class FilesApiTest < Minitest::Test
     assert_equal [false, 0], data.values_at('truncated', 'skipped')
   end
 
+  def test_find_in_an_order_gives_files_biggest_or_newest_first
+    FileUtils.mkdir_p(File.join(@test_dir, 'logs'))
+    File.write(File.join(@test_dir, 'logs', 'big.out'), 'x' * 500)
+    File.write(File.join(@test_dir, 'small.out'), 'x')
+    File.utime(Time.now - 3600, Time.now - 3600, File.join(@test_dir, 'logs', 'big.out'))
+    token = create_test_token
+
+    get '/api/v1/files/find', { path: @test_dir, name: '*.out', order: 'largest' }, auth_header(token)
+    assert last_response.ok?, last_response.body
+    assert_equal(['big.out', 'small.out'], json_response['data']['matches'].map { |m| m['name'] })
+    assert_equal 2, json_response['data']['found']
+
+    get '/api/v1/files/find', { path: @test_dir, name: '*.out', order: 'newest' }, auth_header(token)
+    assert_equal(['small.out', 'big.out'], json_response['data']['matches'].map { |m| m['name'] })
+
+    get '/api/v1/files/find', { path: @test_dir, name: '*.out', order: 'oldest' }, auth_header(token)
+    assert_equal 400, last_response.status
+    assert_equal 'order must be largest or newest', json_response['message']
+  end
+
   def test_find_with_no_match_is_an_empty_list
     get '/api/v1/files/find', { path: @test_dir, name: '*.nothing' }, auth_header(create_test_token)
 
