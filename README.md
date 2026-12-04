@@ -90,9 +90,11 @@ removes it from both.
   accounts they can charge, queues and partitions, and current node, CPU and
   GPU load.
 - **Jobs.** List, get, history, submit (optionally with dependencies), cancel,
-  hold and release. `get_job` gives the scheduler's state and reason, when a
-  waiting job is expected to start, and the last lines of a failed job's
-  output. Cancel, hold and release act only on the user's own jobs, and history
+  hold and release. On Slurm, `check_submit_job` asks whether Slurm would
+  accept a job, and when it would start, without submitting it. `get_job`
+  gives the scheduler's state and reason, when a waiting job is expected to
+  start, on Slurm the reservation holding it back and the longest time limit
+  that would let it run first, and the last lines of a failed job's output. Cancel, hold and release act only on the user's own jobs, and history
   goes back at most 90 days.
 - **Job efficiency.** On Slurm, `get_job` and `list_historic_jobs` say what a
   finished job used against what it asked for and what to change next time,
