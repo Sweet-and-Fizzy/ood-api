@@ -72,6 +72,10 @@ would fail if the control were removed.
 `allowlist_path` in `ondemand.d`), file access is
 confined to exactly those paths, so the API and the file browser follow one
 policy. With no allowlist it is confined to `$HOME`, `/tmp` and `Dir.tmpdir`.
+Whatever the allowlist says, `/proc`, `/sys` and `/dev` (other than
+`/dev/shm`) are never served, nor are those filesystems wherever else they are
+mounted, since `/proc` shows the environment and open files of the user's own
+processes (`test/handlers/files_test.rb`).
 
 Within `$HOME`, a deny-list refuses:
 

@@ -800,7 +800,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 ### Files
 
-The Files API provides access to files on the cluster. Access is restricted to the directories the site allows in the Open OnDemand file browser, or, when the site has set no allowlist, to the user's home directory and the system temp directories. Listing and reading are on by default; writing, creating and deleting are available only where the site has enabled `files_write`.
+The Files API provides access to files on the cluster. Access is restricted to the directories the site allows in the Open OnDemand file browser, or, when the site has set no allowlist, to the user's home directory and the system temp directories. `/proc`, `/sys` and `/dev`, other than `/dev/shm`, are never served, whatever the site allows. Listing and reading are on by default; writing, creating and deleting are available only where the site has enabled `files_write`.
 
 **Denied paths.** Within those roots, a few locations are refused and return
 `403 forbidden`. Those in the first table are refused for both read and write:
