@@ -525,6 +525,9 @@ module Handlers
       deny_sensitive!(real, real)
       deny_aliases!(real)
       deny_by_inode!(real)
+      # The entry itself: a symlink's target is pinned and judged on its own,
+      # and the link can still be removed.
+      deny_system_filesystem!(safe_lstat(Pathname.new(real)), real)
     end
 
     # --- path validation ---
@@ -556,6 +559,7 @@ module Handlers
       raise ForbiddenError, 'Access denied: path not in allowed directories' unless allowed
 
       deny_sensitive!(path, real_path)
+      deny_system_filesystem!(safe_stat(real_path), path)
       # real_path stops at the nearest existing ancestor, which is not where
       # the write lands when a component above the target is a symlink. Check
       # the true destination against both the allowed roots and the deny-list.
@@ -1155,7 +1159,61 @@ module Handlers
       GIT_DIR_MARKERS.select { |marker| File.exist?(File.join(directory.to_s, marker)) }
     end
 
+    # The kernel's own filesystems: they hold no user files, and what they
+    # show of the user's processes (their environments and open files) is
+    # not the user's data to hand on. Refused whatever the allowed
+    # directories are: by where they are, and, wherever else one is
+    # mounted, by the device it is on. /dev/shm is a shared temp directory
+    # like /tmp, which some sites make TMPDIR, so it is left to the allowed
+    # directories.
+    SYSTEM_DIRECTORIES = ['/proc', '/sys', '/dev'].freeze
+    SYSTEM_DIRECTORY = %r{\A/+(?:proc|sys|dev(?!/+shm(?:/|\z)))(?:/|\z)}
+    SYSTEM_FILESYSTEMS = ['proc', 'sysfs', 'devtmpfs', 'devpts', 'debugfs', 'tracefs', 'securityfs', 'configfs',
+                          'efivarfs', 'bpf', 'pstore', 'cgroup', 'cgroup2', 'mqueue', 'binfmt_misc',
+                          'fusectl', 'nsfs', 'selinuxfs'].freeze
+    MOUNTINFO = '/proc/self/mountinfo'
+    # How long the list of system mounts is kept before it is read again.
+    MOUNTS_TTL = 60
+
+    def self.deny_system_directories!(*paths)
+      paths.uniq.each do |path|
+        next unless SYSTEM_DIRECTORY.match?(path.to_s)
+
+        raise ForbiddenError, "Access denied: #{path} is not accessible through this API"
+      end
+    end
+
+    # @param stat [File::Stat, nil] of a directory or file about to be used
+    def self.deny_system_filesystem!(stat, path)
+      return unless stat && system_devices.include?([stat.dev_major, stat.dev_minor])
+
+      raise ForbiddenError, "Access denied: #{path} is not accessible through this API"
+    end
+
+    # The devices the kernel's own filesystems are mounted from, as
+    # [major, minor]; none on a host without /proc/self/mountinfo.
+    def self.system_devices
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return @system_devices if @system_devices && now - @system_devices_at < MOUNTS_TTL
+
+      @system_devices_at = now
+      @system_devices = File.readable?(MOUNTINFO) ? system_devices_in(File.read(MOUNTINFO)) : []
+    end
+
+    # @param mountinfo [String] /proc/self/mountinfo's text
+    def self.system_devices_in(mountinfo)
+      mountinfo.lines.filter_map do |line|
+        mount, filesystem = line.split(' - ', 2)
+        next unless filesystem && SYSTEM_FILESYSTEMS.include?(filesystem.split.first)
+
+        mount.split[2].to_s.split(':').map { |number| Integer(number, 10) }
+      rescue ArgumentError
+        nil
+      end.uniq
+    end
+
     def self.deny_sensitive!(requested, resolved)
+      deny_system_directories!(requested, resolved)
       deny_git_internals!(requested, resolved)
 
       # Compare against both the literal and resolved home: on systems where

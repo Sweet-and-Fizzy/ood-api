@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Job dependencies (`after`, `afterok`, `afternotok`, `afterany`) take only
   job ids such as `123`, `123_4` or `123+1`. Brackets, as in `123_[1-5]`,
   are refused: depend on the whole array instead.
+- The file tools never serve `/proc`, `/sys` or `/dev`, other than
+  `/dev/shm`, whatever directories the site allows. `/proc` shows the
+  environment and open files of the user's own processes, which can include
+  tokens. These filesystems are also refused wherever else they are mounted,
+  such as a bind mount of `/proc` inside an allowed directory. A site that
+  allows `/dev` can no longer give a job `/dev/null` as its output or error
+  path; leave the path unset, or use a file in the job's directory.
 
 ## [0.6.2] - 2026-12-03
 
