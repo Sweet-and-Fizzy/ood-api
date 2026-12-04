@@ -109,7 +109,8 @@ module OodApi
       tool_name 'list_queues'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'List queues/partitions available on a cluster, with each Slurm partition\'s time limit ' \
-                  'and default time, size, GPUs, memory defaults and limits, and QoS'
+                  'and default time, size, GPUs, memory defaults and limits, and QoS, and, where a partition ' \
+                  'limits who may submit, whether the user can and with which of their accounts'
       input_schema({
         type:       'object',
         properties: {
@@ -119,13 +120,13 @@ module OodApi
       })
 
       def self.run(cluster_id:, **_params)
-        names, limits = audited('list_queues', cluster: cluster_id) do
+        names, limits, access = audited('list_queues', cluster: cluster_id) do
           Handlers::Clusters.queues_with_limits(clusters: SiteClusters.all, id: cluster_id)
         end
         if names.empty?
           text = "No queues found on cluster #{cluster_id}."
         else
-          lines = names.map { |name| "- #{[name, *partition_text(limits[name])].join(': ')}" }
+          lines = names.map { |name| "- #{[name, *partition_text(limits[name], access[name])].join(': ')}" }
           text = "Queues on #{cluster_id}:\n#{lines.join("\n")}"
         end
         text_response(text)
@@ -133,8 +134,9 @@ module OodApi
 
       # One partition's limits in words, such as "default partition, time
       # limit 2 days (1 hour if a job asks for none), 1 node, 4 CPUs,
-      # 512 MB per CPU by default, up"; nil when Slurm gave nothing.
-      def self.partition_text(fields)
+      # 512 MB per CPU by default, up, you can submit here with account
+      # chem"; nil when Slurm gave nothing.
+      def self.partition_text(fields, access = nil)
         return nil unless fields
 
         parts = [
@@ -143,10 +145,45 @@ module OodApi
           *size_text(fields),
           memory_text(fields),
           ("QoS #{fields['QoS']}" unless ['N/A', nil, ''].include?(fields['QoS'])),
-          fields['State']&.downcase
+          fields['State']&.downcase,
+          access_text(access)
         ]
         parts = parts.compact.reject(&:empty?)
         parts.empty? ? nil : [parts.join(', ')]
+      end
+
+      # Who may submit, for a partition that limits it. These are the
+      # partition's settings; association and QoS limits can still refuse a
+      # job.
+      def self.access_text(access)
+        return nil unless access
+        return "you can submit here with #{allowed_accounts(access)}" if access.open
+        return 'only root can submit here' if access.why == :root_only
+        return 'not open to your accounts' if access.why == :accounts
+
+        account_lists(access)
+      end
+
+      # "account chem", or "accounts chem (QoS gpu), phys (QoS gpu, high)"
+      # where the partition limits QoS, since a job must then ask for one
+      # of those unless it is the account's default.
+      def self.allowed_accounts(access)
+        names = access.accounts.map do |name|
+          qos = access.qos && access.qos[name]
+          qos ? "#{name} (QoS #{qos.join(', ')})" : name
+        end
+        "#{plural('account', names)} #{names.join(', ')}"
+      end
+
+      def self.account_lists(access)
+        allowed = access.allow_accounts
+        return "only for #{plural('account', allowed)} #{allowed.join(', ')}" if allowed
+
+        "not for #{plural('account', access.deny_accounts)} #{access.deny_accounts.join(', ')}"
+      end
+
+      def self.plural(word, list)
+        list.size == 1 ? word : "#{word}s"
       end
 
       def self.size_text(fields)

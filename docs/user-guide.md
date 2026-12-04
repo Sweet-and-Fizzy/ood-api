@@ -293,7 +293,7 @@ check yours before trusting it with write access.
 | `list_clusters` | — | List clusters you can reach | `GET /api/v1/clusters` |
 | `get_cluster` | **cluster_id** | Get cluster details | `GET /api/v1/clusters/:id` |
 | `list_accounts` | **cluster_id** | List accounts you can charge jobs to | `GET /api/v1/accounts` |
-| `list_queues` | **cluster_id** | List queues and partitions | `GET /api/v1/queues` |
+| `list_queues` | **cluster_id** | List queues and partitions, with each Slurm partition's limits, and, where a partition limits who may submit, whether you can and with which of your accounts | `GET /api/v1/queues` |
 | `get_cluster_info` | **cluster_id** | Get node, CPU, and GPU utilization | `GET /api/v1/cluster_info` |
 
 **Jobs**

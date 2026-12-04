@@ -388,10 +388,15 @@ module OodApi
     get '/api/v1/queues', tool: 'list_queues' do
       halt_bad_request('Missing cluster parameter') unless params[:cluster] && !params[:cluster].empty?
 
-      queues = Handlers::Audit.log(op: 'list_queues', user: current_user, source: 'rest', cluster: params[:cluster]) do
-        Handlers::Clusters.queues(clusters: self.class.clusters, id: params[:cluster])
+      queues, access = Handlers::Audit.log(op: 'list_queues', user: current_user, source: 'rest',
+                                           cluster: params[:cluster]) do
+        Handlers::Clusters.queues_with_access(clusters: self.class.clusters, id: params[:cluster])
       end
-      { data: queues.map(&:to_h) }.to_json
+      data = queues.map do |queue|
+        found = access[queue.name]
+        found ? queue.to_h.merge(access: Handlers::PartitionAccess.summary(found)) : queue.to_h
+      end
+      { data: data }.to_json
     end
 
     # ============ Cluster Info ============
