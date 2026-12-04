@@ -671,6 +671,65 @@ class SubmitJobToolTest < Minitest::Test
   end
 end
 
+class CheckSubmitJobToolTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+
+  def setup
+    OodApi::SiteClusters.stubs(:all).returns([mock_cluster(id: 'cluster1')])
+  end
+
+  def call_with(result)
+    Handlers::JobCheck.expects(:check).with { |**args| args[:cluster_id] == 'cluster1' && args[:queue_name] == 'gpu' }
+                      .returns(result)
+    CheckSubmitJobTool.call(server_context: nil, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                            queue_name: 'gpu').to_h
+  end
+
+  def test_takes_the_same_arguments_as_submit_job_except_native
+    submit = SubmitJobTool.input_schema_value.to_h
+
+    assert_equal submit.merge(properties: submit[:properties].except(:native)),
+                 CheckSubmitJobTool.input_schema_value.to_h
+  end
+
+  def test_an_accepted_job_gives_the_estimate_as_text_and_data
+    start = Time.new(2026, 12, 4, 14, 20, 0, '-05:00')
+    content = call_with(Handlers::JobCheck::Result.new(verdict: :accept, start_time: start, partition_name: 'gpu',
+                                                       nodes: 'gpu01', processors: 4))
+
+    refute content[:isError]
+    assert_match(/\ASlurm would accept this job now\. Slurm's current estimate: start 2026-12-04 14:20 .*, /,
+                 content[:content].first[:text])
+    assert_match(/, partition gpu, nodes gpu01, 4 processors\.\z/, content[:content].first[:text])
+    assert_equal({ slurm: 'accept', start_time: '2026-12-04T14:20:00-05:00', partition: 'gpu', nodes: 'gpu01',
+                   processors: 4 }, content[:structuredContent])
+  end
+
+  def test_an_accepted_job_without_an_estimate_says_only_that
+    content = call_with(Handlers::JobCheck::Result.new(verdict: :accept))
+
+    assert_equal 'Slurm would accept this job now.', content[:content].first[:text]
+    assert_equal({ slurm: 'accept' }, content[:structuredContent])
+  end
+
+  def test_a_refusal_is_an_answer_not_an_error
+    content = call_with(Handlers::JobCheck::Result.new(verdict: :refuse, reason: 'Invalid partition name specified'))
+
+    refute content[:isError]
+    assert_equal 'Slurm would refuse this job now: Invalid partition name specified', content[:content].first[:text]
+    assert_equal({ slurm: 'refuse', reason: 'Invalid partition name specified' }, content[:structuredContent])
+  end
+
+  def test_a_job_that_could_not_be_checked_is_an_error
+    Handlers::JobCheck.stubs(:check).raises(Handlers::NotSupportedError, 'needs Slurm')
+    content = CheckSubmitJobTool.call(server_context: nil, cluster_id: 'cluster1', script_content: 'x').to_h
+
+    assert content[:isError]
+    assert_nil content[:structuredContent]
+  end
+end
+
 class CancelJobToolTest < Minitest::Test
   include OodApi::Tools
   include TestHelpers

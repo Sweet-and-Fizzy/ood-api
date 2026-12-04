@@ -1035,10 +1035,22 @@ class HandlersJobsTest < Minitest::Test
 
     Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
                           job_name: 'fit-curves_v2.1+run=3@lab:a', queue_name: 'gpu-a100.short,cpu',
-                          accounting_id: 'PZS0001@site:x', afterok: ['4300052', '4300053_[1-5]'])
+                          accounting_id: 'PZS0001@site:x', afterok: ['4300052', '4300053_5', '4300054+1'])
 
-    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short,cpu', 'PZS0001@site:x', ['4300052', '4300053_[1-5]']],
-                 seen
+    assert_equal ['fit-curves_v2.1+run=3@lab:a', 'gpu-a100.short,cpu', 'PZS0001@site:x',
+                  ['4300052', '4300053_5', '4300054+1']], seen
+  end
+
+  # A submit host's shell reads a dependency, and would expand a bracket
+  # as a file name.
+  def test_dependencies_are_plain_job_ids
+    @adapter.expects(:submit).never
+    ['4300053_[1-5]', '1[01]', '12*'].each do |id|
+      assert_raises(Handlers::ValidationError, id) do
+        Handlers::Jobs.submit(clusters: @clusters, cluster_id: 'cluster1', script_content: '#!/bin/bash',
+                              afterok: [id])
+      end
+    end
   end
 
   # With native passthrough on, every element reaches the same command line.

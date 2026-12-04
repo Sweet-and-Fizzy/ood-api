@@ -594,6 +594,19 @@ module Handlers
     end
 
     def self.submit(clusters:, cluster_id:, script_content:, workdir: nil, **options)
+      cluster, script, dependencies = prepare_submission(clusters: clusters, cluster_id: cluster_id,
+                                                         script_content: script_content, workdir: workdir, **options)
+      job_id = Handlers.with_adapter(cluster, 'submit job') do
+        from_workdir(script.workdir) { cluster.job_adapter.submit(script, **dependencies) }
+      end
+
+      [info_after_submit(cluster, job_id), cluster]
+    end
+
+    # The cluster, the script and the dependencies a submission would give
+    # the scheduler, after every check a submission makes. A dry run uses the
+    # same, so it judges the job that would be submitted.
+    def self.prepare_submission(clusters:, cluster_id:, script_content:, workdir: nil, **options)
       raise ValidationError, 'script.content must be a string' unless script_content.is_a?(String)
       raise ValidationError, 'script.content cannot be empty' if script_content.strip.empty?
 
@@ -618,12 +631,7 @@ module Handlers
       options = with_checked_paths(cluster, workdir, options)
       [:output_path, :error_path].each { |key| output_directory_check!(options[key]) if options[key] }
 
-      script = build_script(script_content, workdir, options)
-      job_id = Handlers.with_adapter(cluster, 'submit job') do
-        from_workdir(workdir) { cluster.job_adapter.submit(script, **dependencies(options)) }
-      end
-
-      [info_after_submit(cluster, job_id), cluster]
+      [cluster, build_script(script_content, workdir, options), dependencies(options)]
     end
 
     # The working directory is where the job writes, so it is held to the
@@ -697,11 +705,17 @@ module Handlers
              .each { |kind, jobs| check_dependency!(kind, jobs) }
     end
 
+    # A job a dependency names: a number, an array task (123_4) or a
+    # heterogeneous component (123+1). Nothing else, since a submit host's
+    # shell reads the id and would expand a bracket as a file name.
+    DEPENDENCY_ID = /\A\d+(?:[_+]\d+)?\z/
+
     def self.check_dependency!(kind, jobs)
       Array(jobs).each do |id|
         raise ValidationError, "options.#{kind} must be job ids" unless id.is_a?(String) || id.is_a?(Integer)
+        next if DEPENDENCY_ID.match?(id.to_s)
 
-        validate_job_id!(id, field: "options.#{kind}")
+        raise ValidationError, "options.#{kind} must be job ids such as 123, 123_4 or 123+1"
       end
     end
 

@@ -46,7 +46,7 @@ interactive app forms, the site's Lmod spider files for the software list, the
 quota and balance files the Dashboard's quota and balance settings name, and
 the Project Manager's files for the user's projects. It never reads a
 session's connection details, which hold its password. The same operations are
-available over REST and as MCP tools: 21 on a fresh install, 28 with
+available over REST and as MCP tools: 21 on a fresh install, 29 with
 everything enabled.
 
 The app runs no shell, and its own settings file is plain YAML that nothing

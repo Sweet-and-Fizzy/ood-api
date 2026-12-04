@@ -398,7 +398,8 @@ Job scripts are likewise passed to the scheduler unchanged, so in-script
 directives such as `#SBATCH` are honoured the same way they would be from a
 login shell.
 
-**Note:** Job dependency options (`after`, `afterok`, `afternotok`, `afterany`) are scheduler-dependent. Not all schedulers support all dependency types. Unsupported dependency types may be silently ignored or cause an error depending on the scheduler adapter.
+**Note:** Each dependency is a job id such as `123`, an array task such as
+`123_4`, or a heterogeneous job component such as `123+1`. Job dependency options (`after`, `afterok`, `afternotok`, `afterany`) are scheduler-dependent. Not all schedulers support all dependency types. Unsupported dependency types may be silently ignored or cause an error depending on the scheduler adapter.
 
 **Response (201 Created):**
 ```json
@@ -454,6 +455,61 @@ curl -X POST \
   request); the message carries the scheduler's own text
 - 503 - Scheduler unreachable
 - 501 - Not supported by this cluster's scheduler adapter
+
+#### Test Job
+
+Asks Slurm whether it would accept a job now, without submitting it. It takes
+the same body as [Submit Job](#submit-job), makes the same checks, and runs
+`sbatch` with the arguments a submission would use, plus `--test-only`, which
+makes no job. Slurm judges the job's options and `#SBATCH` lines, not the rest
+of the script, so a site rule that reads the script body may still refuse the
+submission. A body with `options.native` is refused with 400.
+
+```
+POST /api/v1/jobs/test
+Content-Type: application/json
+```
+
+**Response (200), when Slurm would accept the job:**
+```json
+{
+  "data": {
+    "slurm": "accept",
+    "start_time": "2026-12-04T14:20:00-05:00",
+    "partition": "gpu",
+    "nodes": "gpu01",
+    "processors": 4
+  }
+}
+```
+
+The start time is Slurm's estimate now, and jobs submitted later with a higher
+priority can move it. A field Slurm did not give is left out.
+
+**Response (200), when Slurm would refuse it:**
+```json
+{
+  "data": {
+    "slurm": "refuse",
+    "reason": "Invalid account or account/partition combination specified"
+  }
+}
+```
+
+Slurm judges the job against the nodes available now, so a job it refuses,
+such as one that needs nodes that are down, may still be accepted and wait
+when it is submitted.
+
+`sbatch` is given only the script's lines up to its first command, which hold
+every `#SBATCH` line it judges, under a plain `#!/bin/sh` and followed by
+`exit 0`. If a check ever makes a
+real job, because the site's `sbatch` ignores `--test-only`, that job runs
+nothing and is cancelled at once, the audit log records
+`check_submit_job_submitted`, and checks on that cluster return 422 until the
+app restarts.
+
+**Errors:** as for [Submit Job](#submit-job), except that Slurm's refusal is a
+200, and 501 for a cluster whose scheduler is not Slurm.
 
 #### Cancel Job
 

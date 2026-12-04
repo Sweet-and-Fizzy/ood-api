@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `check_submit_job` (`POST /api/v1/jobs/test`) asks Slurm whether it would
+  accept a job now, without submitting it. It takes `submit_job`'s arguments,
+  makes the same checks, and runs `sbatch --test-only` with the arguments a
+  submission would use. It gives Slurm's start estimate, or the reason Slurm
+  would refuse the job. It is in the `jobs` capability. `sbatch` is given
+  only the script's `#SBATCH` header and `exit 0`. If a site's `sbatch`
+  ignores `--test-only` and a check makes a real job, the job runs nothing
+  and is cancelled, the audit log records `check_submit_job_submitted`, and
+  checks on that cluster stop until the app restarts.
+
+### Changed
+
+- Job dependencies (`after`, `afterok`, `afternotok`, `afterany`) take only
+  job ids such as `123`, `123_4` or `123+1`. Brackets, as in `123_[1-5]`,
+  are refused: depend on the whole array instead.
+
 ## [0.6.2] - 2026-12-03
 
 ### Fixed

@@ -21,6 +21,7 @@ require_relative '../lib/site_clusters'
 require_relative 'handlers/audit'
 require_relative 'handlers/clusters'
 require_relative 'handlers/jobs'
+require_relative 'handlers/job_check'
 require_relative 'handlers/job_details'
 require_relative 'handlers/files'
 require_relative 'handlers/env'
@@ -467,45 +468,31 @@ module OodApi
     end
 
     post '/api/v1/jobs', tool: 'submit_job' do
-      body = parse_json_object(read_body!)
-      halt_bad_request('Missing cluster in request body') if body['cluster'].to_s.strip.empty?
-      # `script` and `options` are indexed with dig below, which raises TypeError
-      # on a String and NoMethodError on a scalar. Valid JSON of the wrong shape
-      # is a client error, not a 500.
-      halt_bad_request('script must be an object') unless body['script'].nil? || body['script'].is_a?(Hash)
-      halt_bad_request('options must be an object') unless body['options'].nil? || body['options'].is_a?(Hash)
-
-      # Record the paths the scheduler will write as the user. Every file
-      # operation logs its path; submit_job logged only the cluster, so a job
-      # redirecting output into the user's home left a record naming no path
-      # at all — the one operation whose writes happen out of process.
+      body = submission_body
       job_info, cluster = Handlers::Audit.log(op: 'submit_job', user: current_user, source: 'rest',
-                                              cluster: body['cluster'],
-                                              output_path: body.dig('options', 'output_path'),
-                                              error_path: body.dig('options', 'error_path'),
-                                              workdir: body.dig('script', 'workdir'),
-                                              native: audit_native(body.dig('options', 'native')),
-                                              **Handlers::Jobs.script_audit(body.dig('script', 'content'))) do
-        Handlers::Jobs.submit(
-          clusters:       self.class.clusters,
-          cluster_id:     body['cluster'],
-          script_content: body.dig('script', 'content'),
-          workdir:        body.dig('script', 'workdir'),
-          job_name:       body.dig('options', 'job_name'),
-          queue_name:     body.dig('options', 'queue_name'),
-          accounting_id:  body.dig('options', 'accounting_id'),
-          wall_time:      body.dig('options', 'wall_time'),
-          output_path:    body.dig('options', 'output_path'),
-          error_path:     body.dig('options', 'error_path'),
-          native:         body.dig('options', 'native'),
-          after:          body.dig('options', 'after'),
-          afterok:        body.dig('options', 'afterok'),
-          afternotok:     body.dig('options', 'afternotok'),
-          afterany:       body.dig('options', 'afterany')
-        )
+                                              **submission_audit(body)) do
+        Handlers::Jobs.submit(**submission(body))
       end
       status 201
       { data: job_json(job_info, cluster) }.to_json
+    rescue JSON::ParserError
+      halt_bad_request('Invalid JSON in request body')
+    rescue Handlers::SchedulerUnavailableError => e
+      halt_service_unavailable(e.message)
+    rescue Handlers::AdapterError => e
+      halt_unprocessable(e.message)
+    end
+
+    # The same body as POST /api/v1/jobs. Slurm's answer, accept or refuse,
+    # is a 200; a job that could not be checked is an error, as for a
+    # submission.
+    post '/api/v1/jobs/test', tool: 'check_submit_job' do
+      body = submission_body
+      result = Handlers::Audit.log(op: 'check_submit_job', user: current_user, source: 'rest',
+                                   **submission_audit(body)) do
+        Handlers::JobCheck.check(**submission(body))
+      end
+      { data: Handlers::JobCheck.summary(result) }.to_json
     rescue JSON::ParserError
       halt_bad_request('Invalid JSON in request body')
     rescue Handlers::SchedulerUnavailableError => e
@@ -815,6 +802,36 @@ module OodApi
         adapter:    json_safe(cluster.job_config[:adapter]),
         login_host: json_safe(cluster.login&.host)
       }
+    end
+
+    # A submission's request body, checked for its shape. `script` and
+    # `options` are indexed with dig, which raises TypeError on a String and
+    # NoMethodError on a scalar. Valid JSON of the wrong shape is a client
+    # error, not a 500.
+    def submission_body
+      body = parse_json_object(read_body!)
+      halt_bad_request('Missing cluster in request body') if body['cluster'].to_s.strip.empty?
+      halt_bad_request('script must be an object') unless body['script'].nil? || body['script'].is_a?(Hash)
+      halt_bad_request('options must be an object') unless body['options'].nil? || body['options'].is_a?(Hash)
+      body
+    end
+
+    # The handler's arguments from a submission's body.
+    def submission(body)
+      { clusters: self.class.clusters, cluster_id: body['cluster'], script_content: body.dig('script', 'content'),
+        workdir: body.dig('script', 'workdir'),
+        **['job_name', 'queue_name', 'accounting_id', 'wall_time', 'output_path', 'error_path', 'native', 'after',
+           'afterok', 'afternotok', 'afterany'].to_h { |key| [key.to_sym, body.dig('options', key)] } }
+    end
+
+    # The paths the scheduler would write as the user, recorded with the
+    # cluster: a job's writes happen out of process, so a record without them
+    # names nothing that was written.
+    def submission_audit(body)
+      { cluster: body['cluster'], output_path: body.dig('options', 'output_path'),
+        error_path: body.dig('options', 'error_path'), workdir: body.dig('script', 'workdir'),
+        native: audit_native(body.dig('options', 'native')),
+        **Handlers::Jobs.script_audit(body.dig('script', 'content')) }
     end
 
     def job_json(info, cluster)

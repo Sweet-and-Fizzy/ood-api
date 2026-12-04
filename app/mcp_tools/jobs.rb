@@ -5,6 +5,7 @@ require_relative 'base'
 require_relative '../../lib/site_clusters'
 require_relative '../handlers/jobs'
 require_relative '../handlers/job_details'
+require_relative '../handlers/job_check'
 require_relative 'efficiency'
 
 module OodApi
@@ -422,6 +423,42 @@ module OodApi
         end
         text = "Job submitted successfully.\nJob ID: #{job_info.id}\nCluster: #{cluster.id}\nStatus: #{job_info.status}"
         text_response(text)
+      end
+    end
+
+    # MCP tool: ask Slurm whether it would accept a job, without submitting it.
+    class CheckSubmitJobTool < Base
+      tool_name 'check_submit_job'
+      # sbatch --test-only makes no job and changes nothing. Not idempotent:
+      # a check that finds a site's sbatch made a job turns checks off.
+      annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: false, open_world_hint: false)
+      description 'Ask Slurm whether it would accept a batch job now, without submitting it. Takes the same ' \
+                  "arguments as submit_job, except native, and gives Slurm's start estimate, or the reason Slurm " \
+                  'would refuse it. Slurm judges the options and #SBATCH lines, not the rest of the script.'
+      input_schema(SubmitJobTool.input_schema_value.to_h.then do |schema|
+        schema.merge(properties: schema[:properties].except(:native))
+      end)
+
+      def self.run(cluster_id:, script_content:, **params)
+        options = params.slice(*SubmitJobTool::OPTIONS)
+        result = audited('check_submit_job', **SubmitJobTool.audit_fields(cluster_id, script_content, options)) do
+          Handlers::JobCheck.check(clusters: SiteClusters.all, cluster_id: cluster_id,
+                                   script_content: script_content, **options)
+        end
+        MCP::Tool::Response.new([{ type: 'text', text: text(result) }],
+                                structured_content: Handlers::JobCheck.summary(result))
+      end
+
+      def self.text(result)
+        return "Slurm would refuse this job now: #{result.reason}" if result.verdict == :refuse
+
+        estimate = [("start #{result.start_time.strftime('%Y-%m-%d %H:%M %Z')}" if result.start_time),
+                    ("partition #{result.partition_name}" if result.partition_name),
+                    ("nodes #{result.nodes}" if result.nodes),
+                    ("#{result.processors} processors" if result.processors)].compact
+        return 'Slurm would accept this job now.' if estimate.empty?
+
+        "Slurm would accept this job now. Slurm's current estimate: #{estimate.join(', ')}."
       end
     end
 
