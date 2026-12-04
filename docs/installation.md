@@ -49,7 +49,7 @@ cd ood-api
 # Pin to a release (recommended). This guide describes 0.6.0 and later.
 # Releases before 0.5.0 have job submission and file writes on from the start
 # and do not read the settings described under "What to enable".
-# sudo git checkout v0.6.2
+# sudo git checkout v0.7.0
 
 sudo bundle config set --local path vendor/bundle
 sudo bundle config set --local without 'development test'
