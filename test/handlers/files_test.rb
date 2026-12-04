@@ -1774,6 +1774,35 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # A search keeps where the denied names really are, so it has to notice
+  # ~/.config being swapped for a link partway through, as a job or the
+  # user's shell could do.
+  def test_a_search_notices_a_denied_name_moved_by_a_link_while_it_runs
+    with_fake_home do |home|
+      FileUtils.mkdir_p(File.join(home, '.config'))
+      scratch = File.join(@test_dir, 'scratch')
+      FileUtils.mkdir_p(File.join(scratch, 'a'))
+      FileUtils.mkdir_p(File.join(scratch, 'cfg', 'ondemand'))
+      File.write(File.join(scratch, 'cfg', 'ondemand', 'secret.txt'), 'x')
+      list = Handlers::Files.method(:list)
+      Handlers::Files.define_singleton_method(:list) do |path:|
+        list.call(path: path).tap do
+          next unless path.end_with?('/a')
+
+          FileUtils.rm_rf(File.join(home, '.config'))
+          File.symlink(File.join(scratch, 'cfg'), File.join(home, '.config'))
+        end
+      end
+
+      result = Handlers::Files.find(path: scratch, name: '*')
+
+      refute_includes(result[:matches].map { |entry| entry.path.basename.to_s }, 'secret.txt')
+      assert_equal 1, result[:skipped]
+    ensure
+      Handlers::Files.define_singleton_method(:list, list)
+    end
+  end
+
   # A home mounted at a second path is the same directory under another name.
   def test_home_is_recognised_by_identity_not_only_by_spelling
     with_fake_home do |home|

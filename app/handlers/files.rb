@@ -317,6 +317,7 @@ module Handlers
       # A refused starting directory is the caller's error, as is a start
       # that is not a directory; a refused one below it is skipped and counted.
       def entries_of(dir, depth)
+        Files.recheck_alias_targets
         entries = Files.list(path: dir)
         unless entries.is_a?(Array)
           raise ValidationError, 'path is not a directory' if depth.zero?
@@ -334,7 +335,8 @@ module Handlers
       end
 
       def visit(entry, depth, hidden)
-        return if enough_matches?
+        # An entry left unlooked at means the search stopped short.
+        return @truncated = true if enough_matches?
 
         collect(entry)
         return unless entry.directory?
@@ -1127,15 +1129,49 @@ module Handlers
     end
 
     # Within the block, where the denied names really are is worked out once
-    # rather than for every path: a search checks hundreds of directories, and
-    # resolving every denied name for each one was most of its time. Each
-    # path is still checked against all of them.
+    # and kept rather than for every path: a search checks hundreds of
+    # directories, and resolving every denied name for each one was most of
+    # its time. Each path is still checked against all of them.
     def self.holding_alias_targets
       previous = Thread.current[:ood_api_files_alias_targets]
       Thread.current[:ood_api_files_alias_targets] = {}
       yield
     ensure
       Thread.current[:ood_api_files_alias_targets] = previous
+    end
+
+    # Drops what is kept if any denied name, or a directory the denied
+    # patterns match, is no longer the file it was: a name made a symlink, or
+    # a directory above one swapped for a link, during a search. Taking each
+    # one's lstat costs a fraction of resolving them all.
+    def self.recheck_alias_targets
+      held = Thread.current[:ood_api_files_alias_targets]
+      return unless held
+
+      now = reading { alias_fingerprint }
+      return if held[:fingerprint] == now
+
+      held.clear
+      held[:fingerprint] = now
+    end
+
+    def self.alias_fingerprint
+      home = Pathname.new(Dir.home)
+      names = denied_names + pattern_matches(home, DENIED_GLOBS).map { |match| match.relative_path_from(home).to_s }
+      [safe_realpath(home), *names.map { |rel| file_identity(home + rel) }]
+    end
+
+    def self.file_identity(path)
+      stat = File.lstat(path.to_s)
+      [path.to_s, stat.dev, stat.ino, stat.mode]
+    rescue SystemCallError
+      [path.to_s]
+    end
+
+    def self.safe_realpath(path)
+      path.realpath.to_s
+    rescue SystemCallError
+      path.to_s
     end
 
     def self.find_alias_targets

@@ -86,6 +86,16 @@ class HandlersFilesFindTest < Minitest::Test
     path
   end
 
+  def test_stopping_at_the_result_limit_inside_the_last_directory_is_truncated
+    only = File.join(@dir, 'only')
+    FileUtils.mkdir_p(only)
+    Handlers::Files::FIND_MAX_RESULTS.times { |i| FileUtils.touch(File.join(only, "m-#{i}")) }
+    refute Handlers::Files.find(path: only, name: 'm-*')[:truncated], 'every match was listed'
+
+    FileUtils.touch(File.join(only, 'm-last'))
+    assert Handlers::Files.find(path: only, name: 'm-*')[:truncated], 'one match was left unlooked at'
+  end
+
   def test_largest_lists_only_files_biggest_first_from_every_subdirectory
     write('project/logs/growth-13.out', 300)
     write('project/analyse.py', 50)

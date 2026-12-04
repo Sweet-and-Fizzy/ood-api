@@ -25,9 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.conda` and `.cache`, after the others, so a search of a home directory
   reaches the user's own directories before caches and package libraries use
   up its 500-directory limit. Searches are also faster: where the
-  sensitive-file rules' names really are is worked out once per search
-  rather than for every directory, which took a 500-directory search from
-  about 4 seconds to 0.3.
+  sensitive-file rules' names really are is worked out once per search and
+  checked for changes at each directory, rather than worked out again for
+  every path, which took a 500-directory search from about 4 seconds to
+  under 1.
+- `find_files` says its search stopped short when it reached its match limit
+  partway through the last directory it read. It had said nothing.
 
 ## [0.7.0] - 2026-12-04
 
