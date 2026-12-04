@@ -3,6 +3,7 @@
 require 'ood_core'
 require_relative 'errors'
 require_relative 'slurm_command'
+require_relative 'partition_access'
 
 module Handlers
   # Looks up the site's clusters and what their schedulers report: accounts,
@@ -65,14 +66,44 @@ module Handlers
     end
 
     # Queue names and, on Slurm, each partition's limits, from one scontrol
-    # call when it answers; ood_core's own queue list otherwise.
-    # @return [Array(Array<String>, Hash{String => Hash})]
+    # call when it answers, and who may submit to the partitions that
+    # restrict it; ood_core's own queue list otherwise.
+    # @return [Array(Array<String>, Hash{String => Hash}, Hash{String => PartitionAccess::Access})]
     def self.queues_with_limits(clusters:, id:)
       cluster = get(clusters: clusters, id: id)
       limits = partition_limits(cluster)
-      return [limits.keys, limits] unless limits.empty?
+      return [limits.keys, limits, partition_access(cluster, limits)] unless limits.empty?
 
-      [queues(clusters: [cluster], id: id).map(&:name), {}]
+      [queues(clusters: [cluster], id: id).map(&:name), {}, {}]
+    end
+
+    # Who may submit to each partition, from ood_core's queue list and the
+    # user's accounts, asked for only when some partition limits it.
+    # Without the accounts, the partitions' own account lists are given
+    # instead; without the queue list, nothing.
+    def self.partition_access(cluster, limits, queues = nil)
+      return {} unless PartitionAccess.any_limited?(limits)
+
+      adapter = cluster.job_adapter
+      queues ||= adapter.queues
+      accounts = begin
+        adapter.accounts
+      rescue StandardError
+        nil
+      end
+      PartitionAccess.for(queues, limits, accounts.nil? || accounts.empty? ? nil : accounts)
+    rescue StandardError
+      {}
+    end
+
+    # ood_core's queues and, on Slurm, who may submit to the partitions
+    # that restrict it.
+    # @return [Array(Array<OodCore::Job::QueueInfo>, Hash{String => PartitionAccess::Access})]
+    def self.queues_with_access(clusters:, id:)
+      cluster = get(clusters: clusters, id: id)
+      list = queues(clusters: [cluster], id: id)
+      limits = partition_limits(cluster)
+      [list, limits.empty? ? {} : partition_access(cluster, limits, list)]
     end
 
     # What Slurm says about each partition beyond its name, by name:

@@ -1373,10 +1373,32 @@ GET /api/v1/queues?cluster=:cluster_id
       "allow_accounts": null,
       "deny_accounts": [],
       "tres": {}
+    },
+    {
+      "name": "chem",
+      "allow_qos": [],
+      "deny_qos": [],
+      "allow_accounts": ["chem", "chem-pi"],
+      "deny_accounts": [],
+      "tres": {},
+      "access": { "you_can_submit": true, "accounts": ["chem"] }
     }
   ]
 }
 ```
+
+On Slurm, a partition that limits who may submit also has `access`:
+`{"you_can_submit": true, "accounts": [...]}` with the user's accounts that
+may submit there, or `{"you_can_submit": false, "why": "accounts"}`, where
+`why` is `accounts` or `root_only`. Where the partition limits QoS, `qos`
+gives the QoS each account may use there, such as `{"chem": ["gpu"]}`: Slurm
+judges the job's QoS, which is the account's default unless the job names
+one. When the user's accounts can't be looked up, `access` repeats the
+partition's `allow_accounts` or `deny_accounts` instead. Partitions closed to
+all of the user's groups aren't listed at all, as Slurm hides them. The account and
+QoS rules are the ones the Dashboard uses to filter queues in interactive app
+forms. This is what the partition's settings say: association limits, QoS
+limits and the site's `job_submit` plugins can still refuse a job.
 
 **Errors:**
 - 400 - Missing `cluster` parameter

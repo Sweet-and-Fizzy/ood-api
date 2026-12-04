@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores `--test-only` and a check makes a real job, the job runs nothing
   and is cancelled, the audit log records `check_submit_job_submitted`, and
   checks on that cluster stop until the app restarts.
+- `list_queues` says, for each Slurm partition that limits who may submit,
+  whether the user can and with which of their accounts, and the QoS each
+  may use there where the partition limits QoS, or that it isn't open to
+  their accounts. It uses the Dashboard's account and QoS rules, from
+  ood_core's queue list, and asks for the user's accounts only when a
+  partition limits them. `GET /api/v1/queues` gives the same as `access`.
 
 ### Changed
 

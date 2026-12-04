@@ -135,6 +135,67 @@ class ListQueuesToolTest < Minitest::Test
     assert_match(/^- scratch$/, text)
   end
 
+  def stub_partitions(lines)
+    slurm = Object.new
+    slurm.define_singleton_method(:call) { |*_args, **| "#{lines.join("\n")}\n" }
+    slurm.singleton_class.send(:private, :call)
+    @adapter.instance_variable_set(:@slurm, slurm)
+  end
+
+  def queue(name, **lists)
+    OodCore::Job::QueueInfo.new(name: name, **lists)
+  end
+
+  def account(name, qos = [])
+    OodCore::Job::AccountInfo.new(name: name, qos: qos)
+  end
+
+  # Who may submit comes from ood_core's lists and the user's accounts, and
+  # is said only for partitions that limit it.
+  def test_partitions_say_who_may_submit
+    stub_partitions(['PartitionName=cpu State=UP', 'PartitionName=chem State=UP AllowAccounts=chem,chem2',
+                     'PartitionName=bio State=UP AllowAccounts=bio', 'PartitionName=gpu State=UP AllowQos=gpu',
+                     'PartitionName=admin RootOnly=YES'])
+    @adapter.stubs(:queues).returns([queue('cpu'), queue('chem', allow_accounts: ['chem', 'chem2']),
+                                     queue('bio', allow_accounts: ['bio']), queue('gpu', allow_qos: ['gpu']),
+                                     queue('admin')])
+    @adapter.stubs(:accounts).returns([account('chem', ['normal']), account('chem2'),
+                                       account('phys', ['normal', 'gpu'])])
+
+    text = ListQueuesTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+
+    assert_includes text, "- cpu: up\n"
+    assert_includes text, '- chem: up, you can submit here with accounts chem, chem2'
+    assert_includes text, '- bio: up, not open to your accounts'
+    assert_includes text, '- gpu: up, you can submit here with account phys (QoS gpu)'
+    assert_includes text, '- admin: only root can submit here'
+  end
+
+  # A cluster whose partitions limit nothing asks for nothing more.
+  def test_open_partitions_ask_for_no_accounts
+    stub_partitions(['PartitionName=cpu State=UP AllowAccounts=ALL AllowQos=ALL'])
+    @adapter.expects(:queues).never
+    @adapter.expects(:accounts).never
+
+    text = ListQueuesTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+
+    assert_equal "Queues on cluster1:\n- cpu: up", text
+  end
+
+  # Without the user's accounts, the partition's own lists are given.
+  def test_partitions_give_their_lists_when_the_accounts_are_unknown
+    stub_partitions(['PartitionName=chem State=UP AllowAccounts=chem',
+                     'PartitionName=open State=UP DenyAccounts=guest,old'])
+    @adapter.stubs(:queues).returns([queue('chem', allow_accounts: ['chem']),
+                                     queue('open', deny_accounts: ['guest', 'old'])])
+    @adapter.stubs(:accounts).raises(OodCore::JobAdapterError, 'sacctmgr failed')
+
+    text = ListQueuesTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
+
+    assert_includes text, '- chem: up, only for account chem'
+    assert_includes text, '- open: up, not for accounts guest, old'
+  end
+
   def test_other_schedulers_list_names_only
     @adapter.stubs(:queues).returns([OodCore::Job::QueueInfo.new(name: 'batch')])
 

@@ -40,6 +40,22 @@ class ReadToolsApiTest < Minitest::Test
     json_response['data']
   end
 
+  # Each queue the user's access is limited on carries it, as data.
+  def test_queues_say_who_may_submit
+    @adapter.stubs(:queues).returns([OodCore::Job::QueueInfo.new(name: 'cpu'),
+                                     OodCore::Job::QueueInfo.new(name: 'chem', allow_accounts: ['chem'])])
+    @adapter.stubs(:accounts).returns([OodCore::Job::AccountInfo.new(name: 'chem')])
+    Handlers::SlurmCommand.stubs(:run)
+                          .returns("PartitionName=cpu State=UP\nPartitionName=chem State=UP AllowAccounts=chem\n")
+
+    get '/api/v1/queues', cluster: 'hpc'
+
+    assert_equal 200, last_response.status
+    by_name = data.to_h { |queue| [queue['name'], queue] }
+    refute by_name['cpu'].key?('access')
+    assert_equal({ 'you_can_submit' => true, 'accounts' => ['chem'] }, by_name['chem']['access'])
+  end
+
   # The tool switched off at the site: the route refuses before any handler runs.
   def assert_gated(tool, path)
     ENV['OOD_API_DISABLE'] = tool
