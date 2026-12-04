@@ -354,7 +354,7 @@ from establishing access that outlasts the conversation.
 | Tool | Parameters | Does | REST route |
 |---|---|---|---|
 | `list_files` | **path** | List a directory, with each file's size and when it last changed | `GET /api/v1/files` |
-| `find_files` | **path**, **name**, optional `order` | Find files by name under a directory, such as every `*.out` file in a project, with each file's size and when it last changed. The name is a pattern of at most 255 bytes, whose `{a,b}` groups expand to at most 64 patterns. `order` is `largest` or `newest`, for the biggest or most recently changed files anywhere under the directory | `GET /api/v1/files/find` |
+| `find_files` | **path**, **name**, optional `order` | Find files by name under a directory, such as every `*.out` file in a project, with each file's size and when it was last modified. The name is a pattern of at most 255 bytes, whose `{a,b}` groups expand to at most 64 patterns. `order` is `largest` or `newest`, for the biggest or most recently modified files the search reaches within its limits | `GET /api/v1/files/find` |
 | `read_file` | **path**, optional `max_size` | Read a file | `GET /api/v1/files/content` |
 | `write_file` | **path**, **content**, optional `append` | Write or append | `PUT /api/v1/files` |
 | `create_directory` | **path** | Make a directory | `POST /api/v1/files?type=directory` |

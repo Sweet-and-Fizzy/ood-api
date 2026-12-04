@@ -135,7 +135,7 @@ module Handlers
     #
     # With an `order`, :largest or :newest, only regular files count, the
     # search does not stop at FIND_MAX_RESULTS matches, and the
-    # FIND_MAX_RESULTS biggest or most recently changed are kept, in that
+    # FIND_MAX_RESULTS biggest or most recently modified are kept, in that
     # order.
     #
     # @return [Hash] :matches (Array<Entry>), :truncated, :skipped
@@ -149,7 +149,8 @@ module Handlers
         raise ValidationError, "name may be at most #{FIND_MAX_NAME_BYTES} bytes long"
       end
 
-      Search.new(expand_braces(pattern), order: find_order(order)).run(path.to_s)
+      search = Search.new(expand_braces(pattern), order: find_order(order))
+      holding_alias_targets { search.run(path.to_s) }
     end
 
     # The order a search keeps its matches in: nil, :largest or :newest.
@@ -254,24 +255,38 @@ module Handlers
         @order = ORDERS.fetch(order) if order
         @matches = []
         @found = 0
+        @hidden_dirs = {}
         @skipped = 0
         @searched = 0
         @truncated = false
       end
 
+      # Hidden directories, and everything below them, are searched after
+      # the rest. Names starting with a dot sort first, and in a home
+      # directory they are mostly caches and package libraries, which would
+      # otherwise use up the directory limit before the user's own work.
       def run(start)
-        queue = [[start, 0]]
-        until queue.empty? || full?
-          dir, depth = queue.shift
+        @queue = [[start, 0]]
+        @hidden = []
+        until done? || full?
+          dir, depth = @queue.shift || @hidden.shift
           entries = entries_of(dir, depth)
-          entries&.each { |entry| visit(entry, depth, queue) }
+          entries&.each { |entry| visit(entry, depth, hidden_below?(dir)) }
         end
-        @truncated ||= !queue.empty?
+        @truncated ||= !done?
         keep_first if @order
         { matches: @matches.first(FIND_MAX_RESULTS), found: @found, truncated: @truncated, skipped: @skipped }
       end
 
       private
+
+      def done?
+        @queue.empty? && @hidden.empty?
+      end
+
+      def hidden_below?(dir)
+        @hidden_dirs.key?(dir)
+      end
 
       def full?
         enough_matches? || @searched >= FIND_MAX_DIRECTORIES
@@ -318,14 +333,20 @@ module Handlers
         nil
       end
 
-      def visit(entry, depth, queue)
+      def visit(entry, depth, hidden)
         return if enough_matches?
 
         collect(entry)
         return unless entry.directory?
 
         if depth < FIND_MAX_DEPTH
-          queue << [entry.path.to_s, depth + 1]
+          dir = entry.path.to_s
+          if hidden || entry.basename.to_s.start_with?('.')
+            @hidden_dirs[dir] = true
+            @hidden << [dir, depth + 1]
+          else
+            @queue << [dir, depth + 1]
+          end
         else
           @truncated = true
         end
@@ -1099,6 +1120,25 @@ module Handlers
     #
     # @return [Hash{String => Pathname}] denied relative name => real location
     def self.denied_alias_targets
+      held = Thread.current[:ood_api_files_alias_targets]
+      return held[reading?] ||= find_alias_targets if held
+
+      find_alias_targets
+    end
+
+    # Within the block, where the denied names really are is worked out once
+    # rather than for every path: a search checks hundreds of directories, and
+    # resolving every denied name for each one was most of its time. Each
+    # path is still checked against all of them.
+    def self.holding_alias_targets
+      previous = Thread.current[:ood_api_files_alias_targets]
+      Thread.current[:ood_api_files_alias_targets] = {}
+      yield
+    ensure
+      Thread.current[:ood_api_files_alias_targets] = previous
+    end
+
+    def self.find_alias_targets
       home = Pathname.new(Dir.home)
       real_home = home.exist? ? home.realpath : home
       # A pattern names no single path, so the directories it matches stand in

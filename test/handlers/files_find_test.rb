@@ -131,16 +131,32 @@ class HandlersFilesFindTest < Minitest::Test
 
   # Files of one size, as after an untar, come back in the same order every
   # time, however often the held matches were trimmed.
+  # The search reaches the top directory's files before those in `a/`, but
+  # `a/` comes first by path, so only a tie-break by path, kept through every
+  # trim, lists `a/` first.
   def test_ties_are_broken_by_path
     stamp = Time.now - 60
-    names = Array.new(Handlers::Files::FIND_MAX_RESULTS * 3) { |i| format('same-%03d', i) }
-    names.shuffle.each { |name| write(name, 7, mtime: stamp) }
+    FileUtils.mkdir_p(File.join(@dir, 'a'))
+    count = Handlers::Files::FIND_MAX_RESULTS * 3 / 2
+    count.times { |i| write(format('z-%03d', i), 7, mtime: stamp) }
+    count.times { |i| write(format('a/z-%03d', i), 7, mtime: stamp) }
 
     ['largest', 'newest'].each do |order|
-      result = Handlers::Files.find(path: @dir, name: 'same-*', order: order)
-      assert_equal(names.first(Handlers::Files::FIND_MAX_RESULTS),
-                   result[:matches].map { |entry| entry.path.basename.to_s })
+      result = Handlers::Files.find(path: @dir, name: 'z-*', order: order)
+      assert_equal(Array.new(Handlers::Files::FIND_MAX_RESULTS) { |i| format('a/z-%03d', i) },
+                   result[:matches].map { |entry| entry.path.to_s.delete_prefix("#{@dir}/") })
     end
+  end
+
+  # A trim that kept whatever came first would drop the big file, which
+  # arrives before the first trim but after a hundred others.
+  def test_a_trim_keeps_the_biggest_reached_so_far
+    count = Handlers::Files::FIND_MAX_RESULTS * 3
+    count.times { |i| write(format('f-%03d', i), i == 150 ? 9000 : 1) }
+
+    result = Handlers::Files.find(path: @dir, name: 'f-*', order: 'largest')
+
+    assert_equal 'f-150', result[:matches].first.path.basename.to_s
   end
 
   def test_an_ordered_search_leaves_out_links_to_files
@@ -151,6 +167,38 @@ class HandlersFilesFindTest < Minitest::Test
 
     refute_includes names(result), 'link.out'
     assert_includes names(result), 'top.out'
+  end
+
+  # `.cache` sorts before `project`, and its file is nearer the top, but the
+  # user's own directories are searched first.
+  def test_directories_starting_with_a_dot_are_searched_last
+    FileUtils.mkdir_p(File.join(@dir, '.cache/pip'))
+    FileUtils.touch(File.join(@dir, '.cache/a.out'))
+    FileUtils.touch(File.join(@dir, '.cache/pip/b.out'))
+
+    result = Handlers::Files.find(path: @dir, name: '*.out')
+
+    assert_equal(['top.out', 'project/logs/fit-14.out', 'project/logs/growth-13.out', '.cache/a.out',
+                  '.cache/pip/b.out'],
+                 result[:matches].map { |entry| entry.path.to_s.delete_prefix("#{@dir}/") })
+  end
+
+  def test_a_search_works_out_where_the_denied_names_are_once
+    calls = 0
+    original = Handlers::Files.method(:find_alias_targets)
+    Handlers::Files.stubs(:find_alias_targets).with { calls += 1 }.returns(original.call)
+
+    Handlers::Files.list(path: @dir)
+    per_listing = calls
+    assert_operator per_listing, :>=, 1
+
+    calls = 0
+    Handlers::Files.find(path: @dir, name: '*.out')
+    assert_operator calls, :<=, 2, 'once for reading and at most once for the rest, over four directories'
+
+    calls = 0
+    2.times { Handlers::Files.list(path: @dir) }
+    assert_equal 2 * per_listing, calls, 'outside a search nothing is held'
   end
 
   def test_an_unknown_order_is_refused_and_an_empty_one_is_no_order

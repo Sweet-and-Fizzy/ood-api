@@ -51,8 +51,8 @@ class ListFilesToolTest < Minitest::Test
   end
 
   def test_sizes_are_in_binary_units
-    assert_equal(['unknown', '0 B', '1023 B', '1.0 KB', '1.5 MB', '2.0 TB'],
-                 [nil, 0, 1023, 1024, 1.5 * (1024**2), 2 * (1024**4)].map { |n| McpText.size(n&.to_i) })
+    assert_equal(['unknown', '0 B', '1023 B', '1.0 KB', '1.0 MB', '1.5 MB', '2.0 TB'],
+                 [nil, 0, 1023, 1024, 1_048_575, 1.5 * (1024**2), 2 * (1024**4)].map { |n| McpText.size(n&.to_i) })
   end
 
   def test_error_on_missing_path
@@ -321,8 +321,9 @@ class FindFilesToolNoteTest < Minitest::Test
     text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*',
                               order: 'largest').to_h[:content].first[:text]
 
-    assert_includes text, 'Found 300 match(es) for * under /tmp, biggest first; the first 0 are shown'
-    assert_includes text, 'so bigger or newer files may be elsewhere'
+    first = text.lines.first
+    assert_includes first, 'Found at least 300 match(es) for * under /tmp, biggest first; the first 0 are shown. '
+    assert_includes first, 'so bigger or newer files may be elsewhere'
   end
 
   def test_an_unknown_order_is_a_tool_error

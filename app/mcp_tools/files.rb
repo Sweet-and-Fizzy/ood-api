@@ -35,7 +35,8 @@ module OodApi
         units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
         value = bytes.to_f
         unit = 0
-        while value >= 1024 && unit < units.size - 1
+        # Rounded first, so 1048575 bytes is 1.0 MB rather than 1024.0 KB.
+        while value.round(1) >= 1024 && unit < units.size - 1
           value /= 1024
           unit += 1
         end
@@ -100,25 +101,28 @@ module OodApi
       tool_name 'find_files'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'Find files and directories by name under a directory, searching its subdirectories, ' \
-                  'for example every *.out file under a project. Directories the site does not allow are ' \
-                  'skipped, links to directories are not followed, and the search stops at ' \
-                  "#{Handlers::Files::FIND_MAX_RESULTS} matches, " \
-                  "#{Handlers::Files::FIND_MAX_DIRECTORIES} directories " \
-                  "or #{Handlers::Files::FIND_MAX_DEPTH} levels. Each file is shown with its size and when it " \
-                  'last changed. With order, it lists the biggest or most recently changed files in the whole tree.'
+                  'for example every *.out file under a project. Each file is shown with its size and when ' \
+                  'it was last modified. Directories the site does not allow are skipped, links to ' \
+                  'directories are not followed, directories whose names start with a dot are searched ' \
+                  'after the others, and the search stops at ' \
+                  "#{Handlers::Files::FIND_MAX_DIRECTORIES} directories or " \
+                  "#{Handlers::Files::FIND_MAX_DEPTH} levels, and without order at " \
+                  "#{Handlers::Files::FIND_MAX_RESULTS} matches. With order, it lists the " \
+                  "#{Handlers::Files::FIND_MAX_RESULTS} biggest or most recently modified files among those " \
+                  'it reached.'
       input_schema({
         type:       'object',
         properties: {
           path:  { type: 'string', description: 'Absolute path of the directory to search' },
           name:  { type: 'string', description: 'Shell pattern for the name, such as *.out or results_*.csv' },
           order: { type: 'string', enum: ['largest', 'newest'],
-                   description: 'List only files, biggest or most recently changed first. Every directory ' \
-                                'within the limits is searched, not just until the first matches.' }
+                   description: 'List only files, biggest or most recently modified first. The search ' \
+                                'goes on past the first matches, up to its directory and depth limits.' }
         },
         required:   ['path', 'name']
       })
 
-      ORDER_WORDS = { 'largest' => 'biggest first', 'newest' => 'most recently changed first' }.freeze
+      ORDER_WORDS = { 'largest' => 'biggest first', 'newest' => 'most recently modified first' }.freeze
 
       def self.run(path:, name:, order: nil, **_params)
         result = audited('find_files', path: path) do
@@ -128,12 +132,21 @@ module OodApi
         notes = []
         notes << truncated_note(order) if result[:truncated]
         notes << "#{result[:skipped]} directories could not be searched." if result[:skipped].positive?
-        header = "Found #{result[:found]} match(es) for #{McpText.safe_text(name)} " \
-                 "under #{McpText.safe_text(path)}#{", #{ORDER_WORDS[order]}" if ORDER_WORDS[order]}"
-        header += "; the first #{result[:matches].size} are shown" if result[:found] > result[:matches].size
-        text_response([header, *lines, *notes].join("\n"))
+        text_response([header(result, name, path, order), *lines, *notes].join("\n"))
       rescue ArgumentError => e
         error_response("Invalid path: #{e.message}")
+      end
+
+      # A count from a search that stopped early is only what it reached, and
+      # an ordered one says so before its list, where a reader looks first.
+      def self.header(result, name, path, order)
+        ordered = ORDER_WORDS[order]
+        count = result[:truncated] && ordered ? "at least #{result[:found]}" : result[:found].to_s
+        text = "Found #{count} match(es) for #{McpText.safe_text(name)} under #{McpText.safe_text(path)}"
+        text += ", #{ordered}" if ordered
+        text += "; the first #{result[:matches].size} are shown" if result[:found] > result[:matches].size
+        text += ". #{truncated_note(order)}" if result[:truncated] && ordered
+        text
       end
 
       # An ordered search that stopped early ranked only what it reached.
@@ -141,7 +154,8 @@ module OodApi
         return 'The search stopped at its limit. A narrower directory would show more.' unless ORDER_WORDS[order]
 
         'The search stopped at its limit before reaching every directory, so bigger or newer files may be ' \
-          'elsewhere. A narrower directory would be searched in full.'
+          'elsewhere, such as in directories whose names start with a dot, which are searched last. A ' \
+          'narrower directory is searched further.'
       end
 
       # One match: a file with its size and when it last changed.
