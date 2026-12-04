@@ -145,31 +145,23 @@ logged.
 ood-api adds no new trust boundary. It sits inside the machinery OOD already
 uses to run apps as the signed-in user, and is reached in one of two ways.
 
-```
-  In the portal                          Outside the portal
-  the user's browser                     curl · scripts · CI · Claude Desktop · Cursor
-             │                                       │
-             │  session cookie                       │  Authorization: Bearer <jwt>
-             ▼                                       ▼
-  ┌───────────────────────────────────────────────────────────────────────────┐
-  │  Apache                                                                   │
-  │  the portal's usual login                mod_auth_openidc validates the   │
-  │                                          JWT against your IdP             │
-  └──────────┬───────────────────────────────────────┬────────────────────────┘
-             │  REMOTE_USER = alice                  │  REMOTE_USER = alice
-             ▼                                       ▼
-  ┌───────────────────────────────────────────────────────────────────────────┐
-  │  alice's PUN, OOD's per-user server, running as alice                     │
-  │                                                                           │
-  │  ood-agent ─ starts ─▶ bin/mcp-stdio         /api/v1/*  and  /mcp         │
-  │                             │                        │                    │
-  │                             └───────────┬────────────┘                    │
-  │                                         ▼                                 │
-  │                ood-api: the same tools, settings and audit log            │
-  └─────────────────────────────────────────┬─────────────────────────────────┘
-                                            │  ood_core, and the files the Dashboard reads
-                                            ▼
-                    Slurm · PBS · LSF · Torque · SGE, and the user's files
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320, "rankSpacing": 35, "nodeSpacing": 30}}}%%
+flowchart TB
+  browser(["The user's browser<br/>session cookie"])
+  outside(["curl, scripts, CI, Claude Desktop, Cursor<br/>bearer token"])
+  apache{{"Apache: portal login or OIDC token check,<br/>then REMOTE_USER"}}
+  subgraph pun["The user's PUN, running as the user"]
+    agent["ood-agent"]
+    endpoints["/api/v1 and /mcp"]
+    agent -- "starts bin/mcp-stdio" --> api["ood-api<br/>one set of tools, settings and audit log"]
+    endpoints --> api
+  end
+  browser --> apache
+  outside --> apache
+  apache --> agent
+  apache --> endpoints
+  api --> sched[("Slurm, PBS, LSF, Torque, SGE,<br/>and the user's files")]
 ```
 
 On the left, the user talks to ood-agent in the Dashboard. ood-agent runs in
