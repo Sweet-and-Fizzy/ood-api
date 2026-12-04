@@ -87,8 +87,9 @@ name. A site's settings refer to tools by that name, so turning a tool off
 removes it from both.
 
 - **Clusters.** The clusters the user can reach, each one's details, the
-  accounts they can charge, queues and partitions, and current node, CPU and
-  GPU load.
+  accounts they can charge, queues and partitions (on Slurm, which ones the
+  user can submit to and with which accounts), and current node, CPU and GPU
+  load.
 - **Jobs.** List, get, history, submit (optionally with dependencies), cancel,
   hold and release. On Slurm, `check_submit_job` asks whether Slurm would
   accept a job, and when it would start, without submitting it. `get_job`
