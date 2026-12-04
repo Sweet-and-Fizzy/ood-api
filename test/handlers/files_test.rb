@@ -317,6 +317,107 @@ class HandlersFilesTest < Minitest::Test
     end
   end
 
+  # The kernel's filesystems are refused whatever the allowed directories
+  # are, even when a site names them as allowed.
+  def test_system_directories_are_refused_even_when_allowed
+    with_fake_home do |home|
+      OodApi::SiteConfig.stubs(:allowlist_paths)
+                        .returns(['/proc', '/sys', '/dev', home].map { |path| Pathname.new(path) })
+      link = File.join(home, 'env-link')
+      File.symlink('/proc/self/environ', link)
+      stdin_link = File.join(home, 'stdin-link')
+      File.symlink('/dev/stdin', stdin_link)
+
+      ['/proc', '/proc/self/environ', '/proc/self/fd', '/sys', '/sys/kernel', '/dev', '/dev/null',
+       '/proc/../proc/self/environ', '//proc/self/environ', '///dev/null'].each do |path|
+        assert_raises(Handlers::ForbiddenError, path) { Handlers::Files.list(path: path) }
+        assert_raises(Handlers::ForbiddenError, path) { Handlers::Files.read(path: path) }
+      end
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.read(path: link) }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.read(path: stdin_link) }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.find(path: '/proc', name: 'environ') }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.write(path: '/dev/mqueue/x', content: 'x') }
+
+      # Only those directories: a name that merely starts the same way is not one.
+      ['/device-data/x', '/system/x', '/devel', '/proc-data', '/sysadmin/x', '/dev/shm', '/dev/shm/x',
+       '//dev//shm/x'].each do |path|
+        Handlers::Files.deny_system_directories!(Pathname.new(path))
+      end
+    end
+  end
+
+  # Through /proc/<pid>/root a file's kernel path has no /proc in it, so
+  # each symlink hop's own spelling is checked.
+  def test_a_link_through_another_processes_root_is_refused
+    skip 'needs /proc' unless File.directory?('/proc/self/root')
+
+    with_fake_home do |home|
+      File.write(File.join(home, 'f'), 'secret')
+      link = File.join(home, 'leaf')
+      File.symlink("/proc/self/root#{File.realpath(home)}/f", link)
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.read(path: link) }
+    end
+  end
+
+  # A user's own link into /proc or /dev, such as a history file pointed at
+  # /dev/null, can still be removed: removing it never touches the target.
+  def test_a_link_into_a_system_directory_can_be_removed
+    with_fake_home do |home|
+      link = File.join(home, 'history-link')
+      File.symlink(File.directory?('/proc/self') ? '/proc/self/environ' : File::NULL, link)
+
+      Handlers::Files.delete(path: link)
+
+      refute File.symlink?(link)
+    end
+  end
+
+  # /dev/shm is a temp directory, served like /tmp where the site allows it.
+  def test_dev_shm_is_left_to_the_allowed_directories
+    skip 'needs /dev/shm' unless File.directory?('/dev/shm') && File.writable?('/dev/shm')
+
+    with_fake_home do |home|
+      OodApi::SiteConfig.stubs(:allowlist_paths).returns([Pathname.new('/dev/shm'), Pathname.new(home)])
+      own = File.join('/dev/shm', "ood-api-test-#{Process.pid}")
+      Dir.mkdir(own, 0o700)
+      path = File.join(own, 'f')
+      Handlers::Files.write(path: path, content: 'x')
+
+      assert_equal 'x', Handlers::Files.read(path: path)
+    ensure
+      FileUtils.rm_rf(own) if own
+    end
+  end
+
+  # Wherever the kernel's filesystems are mounted, they are known by the
+  # device they are on.
+  def test_system_filesystems_are_refused_wherever_they_are_mounted
+    with_fake_home do |home|
+      FileUtils.mkdir_p(File.join(home, 'mnt'))
+      File.write(File.join(home, 'mnt', 'environ'), 'TOKEN=x')
+      stat = File.stat(File.join(home, 'mnt'))
+      Handlers::Files.stubs(:system_devices).returns([[stat.dev_major, stat.dev_minor]])
+
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.read(path: File.join(home, 'mnt', 'environ')) }
+      assert_raises(Handlers::ForbiddenError) { Handlers::Files.list(path: File.join(home, 'mnt')) }
+    end
+  end
+
+  def test_system_devices_come_from_the_mount_table
+    mountinfo = <<~MOUNTS
+      22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw
+      23 22 0:22 / /proc rw,nosuid shared:12 - proc proc rw
+      24 22 0:23 / /sys rw,nosuid shared:7 - sysfs sysfs rw
+      25 22 0:5 / /dev rw,nosuid shared:2 - devtmpfs devtmpfs rw,size=4k
+      26 25 0:24 / /dev/shm rw,nosuid shared:3 - tmpfs tmpfs rw
+      40 22 0:22 / /mnt/p rw,nosuid shared:12 - proc proc rw
+      41 22 0:48 / /scratch rw,relatime - nfs4 server:/scratch rw
+    MOUNTS
+
+    assert_equal [[0, 22], [0, 23], [0, 5]], Handlers::Files.system_devices_in(mountinfo)
+  end
+
   def test_denies_ssh_directory_and_contents
     assert_denied('.ssh')
     assert_denied('.ssh/authorized_keys')

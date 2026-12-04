@@ -28,6 +28,7 @@ module Handlers
           raise ValidationError, 'Not a regular file' unless file.stat.file?
 
           Files.deny_inode!(file.stat)
+          Files.deny_system_filesystem!(file.stat, path)
           Files.read_open(file, limit: limit, refuse_larger: refuse_larger, from_end: from_end)
         end
       end
@@ -43,6 +44,7 @@ module Handlers
           raise ValidationError, 'Not a regular file' unless file.stat.file?
 
           Files.deny_inode!(file.stat)
+          Files.deny_system_filesystem!(file.stat, path)
           Files.deny_shared_conda_file!(real, file.stat)
           file.truncate(0) unless append
           file.write(content)
@@ -145,6 +147,7 @@ module Handlers
     def self.children(path)
       dir = PinnedDir.open(path)
       Files.validate_real!(dir.real)
+      Files.deny_system_filesystem!(dir.stat, path)
       Dir.children(dir.entry('.')).filter_map do |name|
         stat = dir.lstat(name)
         [name, stat, (File.readlink(dir.entry(name)) if stat.symlink?)] if stat
@@ -168,6 +171,7 @@ module Handlers
 
       dir = PinnedDir.open(existing)
       Files.validate_real!(dir.real)
+      Files.deny_system_filesystem!(dir.stat, path)
       missing.each do |part|
         deeper = descend_checked(dir, part, creating)
         dir.close
@@ -210,6 +214,10 @@ module Handlers
     # pinning and checking each hop, and also yields the entry's lstat.
     def self.with_target(path, create_parents: false, creating: nil, &block)
       Files::MAX_SYMLINK_HOPS.times do
+        # Each symlink hop's own spelling is checked as well as where the
+        # kernel says it is: through /proc/<pid>/root, another mount
+        # namespace's file has a kernel path with no /proc in it.
+        Files.deny_system_directories!(path)
         link = nil
         result = pin(path, create_parents: create_parents, creating: creating) do |dir, name, real|
           stat = dir.lstat(name)
