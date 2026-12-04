@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their accounts. It uses the Dashboard's account and QoS rules, from
   ood_core's queue list, and asks for the user's accounts only when a
   partition limits them. `GET /api/v1/queues` gives the same as `access`.
+- `get_job` names the Slurm reservations keeping the user's waiting job
+  from starting, when the job's reason points at one: when each starts and
+  ends, and the longest time limit that would let the job finish before the
+  soonest begins. Only maintenance reservations and those that take in the
+  job's account or user are named. `GET /api/v1/jobs/:id` gives the same as
+  `details.reservations`.
 
 ### Changed
 

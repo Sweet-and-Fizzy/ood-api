@@ -22,6 +22,7 @@ require_relative 'handlers/audit'
 require_relative 'handlers/clusters'
 require_relative 'handlers/jobs'
 require_relative 'handlers/job_check'
+require_relative 'handlers/reservations'
 require_relative 'handlers/job_details'
 require_relative 'handlers/files'
 require_relative 'handlers/env'
@@ -469,6 +470,8 @@ module OodApi
       end
       details = Handlers::JobDetails.of(job, cluster.job_config[:adapter],
                                         read_files: Handlers::JobDetails.own?(job))
+      reservations = Handlers::Reservations.in_the_way(cluster, job).map { |found| Handlers::Reservations.summary(found) }
+      details[:reservations] = reservations unless reservations.empty?
       { data: job_json(job, cluster).merge(details: details) }.to_json
     end
 

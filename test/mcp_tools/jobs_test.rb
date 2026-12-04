@@ -176,6 +176,32 @@ class GetJobToolTest < Minitest::Test
     assert_includes text, 'drew'
   end
 
+  def test_a_job_waiting_for_a_reservation_names_it
+    job = mock_job_info(id: '123', status: :queued, job_owner: 'testuser',
+                        native: { reason: 'ReqNodeNotAvail, Reserved for maintenance', partition: 'cpu' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).with('123').returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    now = Time.now
+    start = Time.at(((now + (3 * 86_400) + 7200).to_i / 60) * 60)
+    found = Handlers::Reservations::Reservation.new(name: 'maint', start_time: start, end_time: start + 43_200,
+                                                    maintenance: true, fits_within: (3 * 86_400) + 3600)
+    Handlers::Reservations.stubs(:in_the_way).returns([found])
+
+    text = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '123').to_h[:content].first[:text]
+
+    assert_match(/^Reservation in the way: maint \(maintenance\), from .* until .*\. A job that starts within 5 /, text)
+    assert_match(/ time limit of at most 3d 01h \(--time=3-01:00\) would end before it begins\.$/, text)
+  end
+
+  def test_a_reservation_in_place_now_says_so
+    now = Time.now
+    found = Handlers::Reservations::Reservation.new(name: 'maint', start_time: now - 60, end_time: now + 3600,
+                                                    maintenance: false)
+
+    assert_match(/\AReservation in the way: maint, in place now until .*\.\z/, GetJobTool.reservation_text(found, now))
+  end
+
   # Another user's job, which a scheduler may show to anyone, is described
   # from the scheduler alone: its script and output aren't opened.
   def test_another_users_job_is_described_without_reading_its_files

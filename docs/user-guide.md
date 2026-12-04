@@ -301,7 +301,7 @@ check yours before trusting it with write access.
 | Tool | Parameters | Does | REST route |
 |---|---|---|---|
 | `list_jobs` | **cluster_id** | List your active jobs | `GET /api/v1/jobs` |
-| `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job | `GET /api/v1/jobs/:id` |
+| `get_job` | **cluster_id**, **job_id** | Get job details, including the scheduler's own state and reason, what a waiting job is waiting for and when it is expected to start, and on Slurm the reservation holding your waiting job back and the longest time limit that would let it run first, run time against the time limit, the working directory and script, and on Slurm the output and error files, with their last lines for a running, suspended or failed job | `GET /api/v1/jobs/:id` |
 | `list_historic_jobs` | **cluster_id** | List completed jobs (accounting), from the last 90 days at most | `GET /api/v1/jobs/historic` |
 | `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: failed jobs, including memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |

@@ -6,6 +6,7 @@ require_relative '../../lib/site_clusters'
 require_relative '../handlers/jobs'
 require_relative '../handlers/job_details'
 require_relative '../handlers/job_check'
+require_relative '../handlers/reservations'
 require_relative 'efficiency'
 
 module OodApi
@@ -73,7 +74,8 @@ module OodApi
       tool_name 'get_job'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description 'Get details for a specific job on a cluster: its status and the scheduler\'s own state, ' \
-                  'why it ended or is waiting, its working directory and script, and, on Slurm, the files ' \
+                  'why it ended or is waiting, on Slurm the reservation holding a waiting job back, its working ' \
+                  'directory and script, and, on Slurm, the files ' \
                   'its output and errors were written to, with their last lines for a job that is running ' \
                   'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
                   'they used against what they asked for, with suggested changes. When a finding says a resubmit ' \
@@ -102,8 +104,36 @@ module OodApi
         details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own)
         tails = {}
         output = own ? recent_output(job, details, tails) : [not_read_line(job)]
-        rows = [describe(job, cluster, details), *usage_lines(job, cluster, tails[details[:error_path]])]
+        rows = [describe(job, cluster, details), *reservation_lines(job, cluster),
+                *usage_lines(job, cluster, tails[details[:error_path]])]
         text_response([rows.join("\n"), *output].join("\n\n"))
+      end
+
+      # The reservation a waiting Slurm job's reason points at, when it is
+      # one that affects everyone or names the job's account or user.
+      def self.reservation_lines(job, cluster, now = Time.now)
+        Handlers::Reservations.in_the_way(cluster, job, now).map { |found| reservation_text(found, now) }
+      end
+
+      def self.reservation_text(found, now)
+        named = "Reservation in the way: #{found.name}#{' (maintenance)' if found.maintenance}"
+        ending = found.end_time ? " until #{Handlers::JobDetails.clock_text(found.end_time)}" : ''
+        return "#{named}, in place now#{ending}." if found.start_time <= now
+
+        text = "#{named}, from #{Handlers::JobDetails.when_text(found.start_time, now)}#{ending}."
+        return text unless found.fits_within
+
+        "#{text} A job that starts within 5 minutes with a time limit of at most " \
+          "#{Handlers::JobDetails.span(found.fits_within)} (--time=#{slurm_limit(found.fits_within)}) would end " \
+          'before it begins.'
+      end
+
+      # Seconds as Slurm's days-hours:minutes.
+      def self.slurm_limit(seconds)
+        minutes = seconds / 60
+        hours, minutes = minutes.divmod(60)
+        days, hours = hours.divmod(24)
+        format('%<d>d-%<h>02d:%<m>02d', d: days, h: hours, m: minutes)
       end
 
       def self.not_read_line(job)
