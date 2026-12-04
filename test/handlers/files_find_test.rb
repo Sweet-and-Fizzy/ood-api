@@ -79,6 +79,88 @@ class HandlersFilesFindTest < Minitest::Test
     assert result[:truncated]
   end
 
+  def write(rel, bytes, mtime: nil)
+    path = File.join(@dir, rel)
+    File.write(path, 'x' * bytes)
+    File.utime(mtime, mtime, path) if mtime
+    path
+  end
+
+  def test_largest_lists_only_files_biggest_first_from_every_subdirectory
+    write('project/logs/growth-13.out', 300)
+    write('project/analyse.py', 50)
+    write('top.out', 120)
+    FileUtils.mkdir_p(File.join(@dir, 'empty.out'))
+
+    result = Handlers::Files.find(path: @dir, name: '*', order: 'largest')
+    paths = result[:matches].map { |entry| entry.path.to_s.delete_prefix("#{@dir}/") }
+
+    assert_equal ['project/logs/growth-13.out', 'top.out', 'project/analyse.py'], paths.first(3)
+    refute_includes paths, 'empty.out'
+    refute_includes paths, 'project'
+  end
+
+  def test_newest_lists_files_most_recently_changed_first
+    now = Time.now
+    write('project/logs/fit-14.out', 1, mtime: now - 60)
+    write('project/logs/growth-13.out', 1, mtime: now - 3600)
+    write('top.out', 1, mtime: now - 7200)
+    write('project/analyse.py', 1, mtime: now - 86_400)
+
+    result = Handlers::Files.find(path: @dir, name: '*', order: :newest)
+
+    assert_equal(['project/logs/fit-14.out', 'project/logs/growth-13.out', 'top.out', 'project/analyse.py'],
+                 result[:matches].map { |entry| entry.path.to_s.delete_prefix("#{@dir}/") })
+  end
+
+  # An ordered search can't stop at the first matches: the biggest file may be
+  # the last one it reaches.
+  def test_an_ordered_search_looks_past_the_result_limit_and_keeps_the_limit
+    (Handlers::Files::FIND_MAX_RESULTS * 3).times { |i| write("many-#{i}.txt", 1) }
+    FileUtils.mkdir_p(File.join(@dir, 'project/deep/er'))
+    write('project/deep/er/huge.dat', 5000)
+
+    result = Handlers::Files.find(path: @dir, name: '*', order: 'largest')
+
+    assert_equal Handlers::Files::FIND_MAX_RESULTS, result[:matches].size
+    assert_equal 'huge.dat', result[:matches].first.path.basename.to_s
+    # The many files, huge.dat and the four from setup.
+    assert_equal (Handlers::Files::FIND_MAX_RESULTS * 3) + 5, result[:found]
+    refute result[:truncated]
+  end
+
+  # Files of one size, as after an untar, come back in the same order every
+  # time, however often the held matches were trimmed.
+  def test_ties_are_broken_by_path
+    stamp = Time.now - 60
+    names = Array.new(Handlers::Files::FIND_MAX_RESULTS * 3) { |i| format('same-%03d', i) }
+    names.shuffle.each { |name| write(name, 7, mtime: stamp) }
+
+    ['largest', 'newest'].each do |order|
+      result = Handlers::Files.find(path: @dir, name: 'same-*', order: order)
+      assert_equal(names.first(Handlers::Files::FIND_MAX_RESULTS),
+                   result[:matches].map { |entry| entry.path.basename.to_s })
+    end
+  end
+
+  def test_an_ordered_search_leaves_out_links_to_files
+    write('top.out', 9000)
+    File.symlink(File.join(@dir, 'top.out'), File.join(@dir, 'link.out'))
+
+    result = Handlers::Files.find(path: @dir, name: '*.out', order: 'largest')
+
+    refute_includes names(result), 'link.out'
+    assert_includes names(result), 'top.out'
+  end
+
+  def test_an_unknown_order_is_refused_and_an_empty_one_is_no_order
+    error = assert_raises(Handlers::ValidationError) { Handlers::Files.find(path: @dir, name: '*', order: 'oldest') }
+    assert_equal 'order must be largest or newest', error.message
+
+    assert_equal ['project/logs/fit-14.out', 'project/logs/growth-13.out', 'top.out'],
+                 names(Handlers::Files.find(path: @dir, name: '*.out', order: ''))
+  end
+
   def test_it_stops_at_the_depth_limit_and_says_so
     deep = File.join(@dir, *Array.new(Handlers::Files::FIND_MAX_DEPTH + 2) { |i| "d#{i}" })
     FileUtils.mkdir_p(deep)

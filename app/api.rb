@@ -600,11 +600,12 @@ module OodApi
       path = path_param!
       name = text_param!(:name)
       halt_bad_request('Missing name parameter') if name.nil? || name.empty?
+      order = text_param!(:order)
 
       result = Handlers::Audit.log(op: 'find_files', user: current_user, source: 'rest', path: path) do
-        Handlers::Files.find(path: path, name: name)
+        Handlers::Files.find(path: path, name: name, order: order)
       end
-      { data: { matches:   result[:matches].map { |entry| file_json(entry) },
+      { data: { matches:   result[:matches].map { |entry| file_json(entry) }, found: result[:found],
                 truncated: result[:truncated], skipped: result[:skipped] } }.to_json
     end
 

@@ -1013,6 +1013,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
 **Parameters:**
 - `path` (query, required) - Directory to search
 - `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
+- `order` (query, optional) - `largest` or `newest`. Lists only files, biggest or most recently changed first, such as `name=*&order=largest` for the biggest files under `path`. The search does not stop at the first matches: it reaches every directory within its limits and keeps the first matches in that order.
 
 **Response:**
 ```json
@@ -1032,6 +1033,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
         "mtime": "2024-01-15T10:30:00Z"
       }
     ],
+    "found": 1,
     "truncated": false,
     "skipped": 0
   }
@@ -1040,12 +1042,18 @@ GET /api/v1/files/find?path=:path&name=:pattern
 
 Each match is described as [List Directory](#list-directory--get-file-info)
 describes an entry. `truncated` is `true` when the search stopped at one of
-its limits, so a narrower directory would find more. `skipped` counts the
+its limits, so a narrower directory would find more; with `order`, the files
+it didn't reach may include bigger or newer ones. `found` counts every match
+the search reached, which with `order` can be more than the matches listed.
+`largest` goes by a file's size as `ls -l` shows it, which for a sparse or
+compressed file is not the space it takes from a quota. Files of the same
+size or time are listed by path. `skipped` counts the
 directories below `path` that could not be searched.
 
 **Errors:**
 - 400 - Missing `path` or `name`, a `name` that is empty, contains `/` or is
-  not valid UTF-8, or a `path` that is not a directory
+  not valid UTF-8, an `order` other than `largest` or `newest`, or a `path`
+  that is not a directory
 - 403 - `path` outside the allowed roots, or on the sensitive-path deny-list
 - 404 - `path` not found
 

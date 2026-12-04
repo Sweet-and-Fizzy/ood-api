@@ -27,13 +27,39 @@ module OodApi
       def self.line(value)
         safe_text(value).gsub(/[[:space:][:cntrl:]]+/, ' ').strip
       end
+
+      # A byte count in binary units, as the Dashboard shows them.
+      def self.size(bytes)
+        return 'unknown' unless bytes
+
+        units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+        value = bytes.to_f
+        unit = 0
+        while value >= 1024 && unit < units.size - 1
+          value /= 1024
+          unit += 1
+        end
+        unit.zero? ? "#{bytes} B" : format('%<v>.1f %<u>s', v: value, u: units[unit])
+      end
+
+      # A file's size and when it last changed, from its stat.
+      def self.size_and_time(stat)
+        "#{size(stat.size).rjust(9)}  #{time(stat.mtime)}"
+      end
+
+      # A file time with its zone, so a reader in another zone converts it
+      # rather than guessing.
+      def self.time(value)
+        value.strftime('%Y-%m-%d %H:%M %z')
+      end
     end
 
     # MCP tool: list a directory or describe a file.
     class ListFilesTool < Base
       tool_name 'list_files'
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
-      description 'List contents of a directory or get file metadata'
+      description "List a directory's contents, with each file's size and when it last changed, " \
+                  'or give one file\'s size and when it last changed'
       input_schema({
         type:       'object',
         properties: {
@@ -49,20 +75,23 @@ module OodApi
         text = if result.is_a?(Array)
                  "Directory: #{path}\n#{result.map { |entry| line_for(entry) }.join("\n")}"
                else
-                 "File: #{result.basename}\nPath: #{result}"
+                 "File: #{McpText.safe_text(result.basename.to_s)}\nPath: #{McpText.safe_text(result.to_s)}\n" \
+                   "Size: #{McpText.size(result.stat.size)}\n" \
+                   "Modified: #{McpText.time(result.stat.mtime)}"
                end
         text_response(text)
       rescue ArgumentError => e
         error_response("Invalid path: #{e.message}")
       end
 
-      # One line of a listing. A symlink shows the path written in it.
+      # One line of a listing. A file shows its size and when it last
+      # changed; a symlink shows the path written in it.
       def self.line_for(entry)
         name = McpText.safe_text(entry.basename.to_s)
         return "  dir   #{name}" if entry.directory?
         return "  link  #{name} -> #{McpText.safe_text(entry.link_target)}" if entry.symlink?
 
-        "  file  #{name}"
+        "  file  #{McpText.size_and_time(entry.stat)}  #{name}"
       end
     end
 
@@ -75,35 +104,53 @@ module OodApi
                   'skipped, links to directories are not followed, and the search stops at ' \
                   "#{Handlers::Files::FIND_MAX_RESULTS} matches, " \
                   "#{Handlers::Files::FIND_MAX_DIRECTORIES} directories " \
-                  "or #{Handlers::Files::FIND_MAX_DEPTH} levels"
+                  "or #{Handlers::Files::FIND_MAX_DEPTH} levels. Each file is shown with its size and when it " \
+                  'last changed. With order, it lists the biggest or most recently changed files in the whole tree.'
       input_schema({
         type:       'object',
         properties: {
-          path: { type: 'string', description: 'Absolute path of the directory to search' },
-          name: { type: 'string', description: 'Shell pattern for the name, such as *.out or results_*.csv' }
+          path:  { type: 'string', description: 'Absolute path of the directory to search' },
+          name:  { type: 'string', description: 'Shell pattern for the name, such as *.out or results_*.csv' },
+          order: { type: 'string', enum: ['largest', 'newest'],
+                   description: 'List only files, biggest or most recently changed first. Every directory ' \
+                                'within the limits is searched, not just until the first matches.' }
         },
         required:   ['path', 'name']
       })
 
-      def self.run(path:, name:, **_params)
+      ORDER_WORDS = { 'largest' => 'biggest first', 'newest' => 'most recently changed first' }.freeze
+
+      def self.run(path:, name:, order: nil, **_params)
         result = audited('find_files', path: path) do
-          Handlers::Files.find(path: path, name: name)
+          Handlers::Files.find(path: path, name: name, order: order)
         end
-        lines = result[:matches].map do |entry|
-          kind = if entry.directory? then 'dir '
-                 elsif entry.symlink? then 'link'
-                 else 'file'
-                 end
-          "  #{kind}  #{McpText.safe_text(entry.path.to_s)}"
-        end
+        lines = result[:matches].map { |entry| match_line(entry) }
         notes = []
-        notes << 'The search stopped at its limit. A narrower directory would show more.' if result[:truncated]
+        notes << truncated_note(order) if result[:truncated]
         notes << "#{result[:skipped]} directories could not be searched." if result[:skipped].positive?
-        header = "Found #{result[:matches].size} match(es) for #{McpText.safe_text(name)} " \
-                 "under #{McpText.safe_text(path)}"
+        header = "Found #{result[:found]} match(es) for #{McpText.safe_text(name)} " \
+                 "under #{McpText.safe_text(path)}#{", #{ORDER_WORDS[order]}" if ORDER_WORDS[order]}"
+        header += "; the first #{result[:matches].size} are shown" if result[:found] > result[:matches].size
         text_response([header, *lines, *notes].join("\n"))
       rescue ArgumentError => e
         error_response("Invalid path: #{e.message}")
+      end
+
+      # An ordered search that stopped early ranked only what it reached.
+      def self.truncated_note(order)
+        return 'The search stopped at its limit. A narrower directory would show more.' unless ORDER_WORDS[order]
+
+        'The search stopped at its limit before reaching every directory, so bigger or newer files may be ' \
+          'elsewhere. A narrower directory would be searched in full.'
+      end
+
+      # One match: a file with its size and when it last changed.
+      def self.match_line(entry)
+        shown = McpText.safe_text(entry.path.to_s)
+        return "  dir   #{shown}" if entry.directory?
+        return "  link  #{shown}" if entry.symlink?
+
+        "  file  #{McpText.size_and_time(entry.stat)}  #{shown}"
       end
     end
 

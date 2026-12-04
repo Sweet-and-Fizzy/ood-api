@@ -104,8 +104,8 @@ removes it from both.
   including memory and time failures, and cores, memory, GPUs or time asked for but left unused. This is
   what answers "How are my jobs doing?". See
   [job efficiency findings](docs/efficiency.md).
-- **Files.** List, read, find by name, write, append, make directories and
-  delete, confined to the site's allowed roots.
+- **Files.** List, read, find by name or the biggest and newest files, write,
+  append, make directories and delete, confined to the site's allowed roots.
 - **Interactive sessions and apps.** The user's sessions with their status and
   the Dashboard page to connect, and the interactive apps the site offers with
   what each form asks for. Nothing is started or stopped.

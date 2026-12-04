@@ -133,8 +133,13 @@ module Handlers
     # matches, FIND_MAX_DIRECTORIES directories or FIND_MAX_DEPTH levels and
     # says so.
     #
+    # With an `order`, :largest or :newest, only regular files count, the
+    # search does not stop at FIND_MAX_RESULTS matches, and the
+    # FIND_MAX_RESULTS biggest or most recently changed are kept, in that
+    # order.
+    #
     # @return [Hash] :matches (Array<Entry>), :truncated, :skipped
-    def self.find(path:, name:)
+    def self.find(path:, name:, order: nil)
       pattern = name.to_s
       if pattern.strip.empty? || pattern.include?('/') || pattern.include?("\0")
         raise ValidationError, 'name must be a file name pattern without a slash, such as *.out'
@@ -144,7 +149,15 @@ module Handlers
         raise ValidationError, "name may be at most #{FIND_MAX_NAME_BYTES} bytes long"
       end
 
-      Search.new(expand_braces(pattern)).run(path.to_s)
+      Search.new(expand_braces(pattern), order: find_order(order)).run(path.to_s)
+    end
+
+    # The order a search keeps its matches in: nil, :largest or :newest.
+    def self.find_order(order)
+      return nil if order.nil? || order.to_s.empty?
+      return order.to_sym if Search::ORDERS.key?(order.to_s.to_sym)
+
+      raise ValidationError, 'order must be largest or newest'
     end
 
     # The most nodes of a name's brace structure that expanding it may visit.
@@ -230,9 +243,17 @@ module Handlers
 
     # One run of #find, breadth first.
     class Search
-      def initialize(patterns)
+      ORDERS = {
+        # Ties go by path, so the same tree always gives the same answer.
+        largest: ->(entry) { [-entry.stat.size, entry.path.to_s] },
+        newest:  ->(entry) { [-entry.stat.mtime.to_r, entry.path.to_s] }
+      }.freeze
+
+      def initialize(patterns, order: nil)
         @patterns = patterns
+        @order = ORDERS.fetch(order) if order
         @matches = []
+        @found = 0
         @skipped = 0
         @searched = 0
         @truncated = false
@@ -246,13 +267,36 @@ module Handlers
           entries&.each { |entry| visit(entry, depth, queue) }
         end
         @truncated ||= !queue.empty?
-        { matches: @matches.first(FIND_MAX_RESULTS), truncated: @truncated, skipped: @skipped }
+        keep_first if @order
+        { matches: @matches.first(FIND_MAX_RESULTS), found: @found, truncated: @truncated, skipped: @skipped }
       end
 
       private
 
       def full?
-        @matches.size >= FIND_MAX_RESULTS || @searched >= FIND_MAX_DIRECTORIES
+        enough_matches? || @searched >= FIND_MAX_DIRECTORIES
+      end
+
+      # An ordered search can't stop early: the file it wants may come last.
+      def enough_matches?
+        !@order && @matches.size >= FIND_MAX_RESULTS
+      end
+
+      # Only the first FIND_MAX_RESULTS in the order are held, so a large
+      # tree costs no more memory than an ordinary search.
+      def keep_first
+        @matches = @matches.sort_by(&@order).first(FIND_MAX_RESULTS)
+      end
+
+      def collect(entry)
+        return if @order && !entry.stat.file?
+
+        base = entry.basename.to_s
+        return unless base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
+
+        @matches << entry
+        @found += 1
+        keep_first if @order && @matches.size >= 2 * FIND_MAX_RESULTS
       end
 
       # A refused starting directory is the caller's error, as is a start
@@ -275,10 +319,9 @@ module Handlers
       end
 
       def visit(entry, depth, queue)
-        return if @matches.size >= FIND_MAX_RESULTS
+        return if enough_matches?
 
-        base = entry.basename.to_s
-        @matches << entry if base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
+        collect(entry)
         return unless entry.directory?
 
         if depth < FIND_MAX_DEPTH

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `list_files` and `find_files` give each file's size, in units such as KB
+  and GB, and when it last changed, with its time zone. An assistant could
+  not see sizes before, so it could not answer which files are biggest.
+- `find_files` takes `order`, `largest` or `newest`, to list only files,
+  biggest or most recently changed first. It searches every directory within
+  its limits rather than stopping at the first matches, and says how many
+  files matched in all. When it reaches a limit first, it says that bigger or
+  newer files may be elsewhere. `GET /api/v1/files/find` takes the same
+  `order` and gives the count as `found`.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

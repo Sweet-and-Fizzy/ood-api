@@ -28,6 +28,33 @@ class ListFilesToolTest < Minitest::Test
     assert_includes text, 'subdir'
   end
 
+  def test_a_listing_gives_each_files_size_and_when_it_changed_with_its_zone
+    File.write(File.join(@tmpdir, 'a.txt'), 'x' * 2048)
+    File.utime(Time.utc(2026, 3, 4, 5, 6), Time.utc(2026, 3, 4, 5, 6), File.join(@tmpdir, 'a.txt'))
+
+    text = ListFilesTool.call(server_context: nil, path: @tmpdir).to_h[:content].first[:text]
+
+    stamp = Time.utc(2026, 3, 4, 5, 6).localtime.strftime('%Y-%m-%d %H:%M %z')
+    assert_match(/ [+-]\d{4}\z/, stamp)
+    assert_match(/^  file\s+2\.0 KB  #{Regexp.escape(stamp)}  a\.txt$/, text)
+    assert_match(/^  file\s+0 B  .*  b\.txt$/, text)
+    assert_match(/^  dir   subdir$/, text)
+  end
+
+  def test_one_file_gives_its_size_and_when_it_changed
+    File.write(File.join(@tmpdir, 'a.txt'), 'x' * 10)
+
+    text = ListFilesTool.call(server_context: nil, path: File.join(@tmpdir, 'a.txt')).to_h[:content].first[:text]
+
+    assert_includes text, 'Size: 10 B'
+    assert_match(/^Modified: \d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{4}$/, text)
+  end
+
+  def test_sizes_are_in_binary_units
+    assert_equal(['unknown', '0 B', '1023 B', '1.0 KB', '1.5 MB', '2.0 TB'],
+                 [nil, 0, 1023, 1024, 1.5 * (1024**2), 2 * (1024**4)].map { |n| McpText.size(n&.to_i) })
+  end
+
   def test_error_on_missing_path
     result = ListFilesTool.call(server_context: nil, path: File.join(@tmpdir, 'nope'))
     content = result.to_h
@@ -240,7 +267,7 @@ class FindFilesToolNoteTest < Minitest::Test
   include OodApi::Tools
 
   def test_a_truncated_search_says_what_would_show_more
-    Handlers::Files.stubs(:find).returns({ matches: [], truncated: true, skipped: 0 })
+    Handlers::Files.stubs(:find).returns({ matches: [], found: 0, truncated: true, skipped: 0 })
 
     text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*.out').to_h[:content].first[:text]
 
@@ -269,5 +296,39 @@ class FindFilesToolNoteTest < Minitest::Test
     assert_equal 'path is not a directory', result[:content].first[:text]
   ensure
     FileUtils.rm_f(file)
+  end
+
+  def test_an_ordered_search_says_its_order_and_gives_sizes
+    dir = Dir.mktmpdir('mcp_find_order')
+    File.write(File.join(dir, 'small.out'), 'x')
+    FileUtils.mkdir(File.join(dir, 'logs'))
+    File.write(File.join(dir, 'logs', 'big.out'), 'x' * 4096)
+
+    text = FindFilesTool.call(server_context: nil, path: dir, name: '*.out',
+                              order: 'largest').to_h[:content].first[:text]
+
+    lines = text.lines.map(&:chomp)
+    assert_equal "Found 2 match(es) for *.out under #{dir}, biggest first", lines[0]
+    assert_match(%r{^  file\s+4\.0 KB  .*  #{Regexp.escape(dir)}/logs/big\.out$}, lines[1])
+    assert_match(%r{^  file\s+1 B  .*  #{Regexp.escape(dir)}/small\.out$}, lines[2])
+  ensure
+    FileUtils.rm_rf(dir)
+  end
+
+  def test_an_ordered_search_says_how_many_matched_and_that_a_cut_short_one_may_miss_files
+    Handlers::Files.stubs(:find).returns({ matches: [], found: 300, truncated: true, skipped: 0 })
+
+    text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*',
+                              order: 'largest').to_h[:content].first[:text]
+
+    assert_includes text, 'Found 300 match(es) for * under /tmp, biggest first; the first 0 are shown'
+    assert_includes text, 'so bigger or newer files may be elsewhere'
+  end
+
+  def test_an_unknown_order_is_a_tool_error
+    result = FindFilesTool.call(server_context: nil, path: Dir.tmpdir, name: '*', order: 'oldest').to_h
+
+    assert result[:isError]
+    assert_equal 'order must be largest or newest', result[:content].first[:text]
   end
 end
