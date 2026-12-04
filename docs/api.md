@@ -311,6 +311,32 @@ GET /api/v1/jobs/:id?cluster=:cluster_id
 }
 ```
 
+The response also has `details`, with what the scheduler says beyond the
+fields above, such as its state and reason, the expected start of a waiting
+job, and its working directory and files. On Slurm, your own waiting job
+whose reason names a reservation other than its own, such as
+`ReqNodeNotAvail, Reserved for maintenance`, has `details.reservations`, the
+soonest first:
+
+```json
+"reservations": [
+  {
+    "name": "maint_dec8",
+    "start_time": "2026-12-08T06:00:00-05:00",
+    "end_time": "2026-12-08T18:00:00-05:00",
+    "maintenance": true,
+    "longest_time_limit": 324000
+  }
+]
+```
+
+`longest_time_limit`, given for the soonest reservation only, is the longest
+time limit in seconds, in whole minutes, that would end before the reservation
+begins for a job that starts within five minutes. It is left out when the
+soonest reservation is already in place. Only maintenance reservations and
+those that take in the job's account or user are listed. Where Slurm's
+`PrivateData` hides reservations, none are.
+
 **Example:**
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
