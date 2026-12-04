@@ -138,7 +138,8 @@ state site policy ("submit test jobs to the `debug` partition"), not as a
 security control. Every user's assistant reads these files, so the directory
 and each file must be owned by root and writable by neither the group nor
 everyone; anything else is replaced with a note saying it was omitted, and
-logged.
+logged. [Writing site context](docs/site-context.md) says what to put in these
+files, with templates and an example.
 
 ## How it works
 
