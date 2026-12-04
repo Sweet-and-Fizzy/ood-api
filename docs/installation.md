@@ -296,7 +296,7 @@ root, and must be readable by every portal user.
 | Group | Tools |
 |-------|-------|
 | `read` (always on) | `list_clusters`, `get_cluster`, `list_accounts`, `list_queues`, `get_cluster_info`, `list_jobs`, `get_job`, `list_historic_jobs`, `check_my_jobs`, `list_files`, `find_files`, `read_file`, `list_env`, `get_env`, `list_interactive_sessions`, `list_interactive_apps`, `list_software`, `get_quota_and_balance`, `list_projects`, `get_project`, `open_launcher` |
-| `jobs` | `submit_job`, `cancel_job`, `hold_job`, `release_job` |
+| `jobs` | `submit_job`, `check_submit_job`, `cancel_job`, `hold_job`, `release_job` |
 | `files_write` | `write_file`, `create_directory`, `delete_file` |
 
 `disable` removes single tools, including read tools, from whatever the groups
@@ -485,9 +485,9 @@ ood_api_audit ts=2026-11-21T15:25:15.624Z op=list_files user=alice source=rest s
 | Field | Meaning |
 |---|---|
 | `ts` | UTC time of the record |
-| `op` | The tool name (`cluster_info` for `get_cluster_info`, and `touch_file` for creating an empty file over REST), or `authenticate`, `origin_check`, `read_context`, `capabilities`, `site_config`, `file_access`, `efficiency`, `efficiency_settings`, `env_allowlist`, `token_load`, `token_touch`, `mcp_initialize`, `mcp_clients_limit`, `mcp_request_failed`, `mcp_instrumentation_failed`, `submit_job_status_unavailable`, `audit_emit_failed`, `unhandled_error` |
+| `op` | The tool name (`cluster_info` for `get_cluster_info`, and `touch_file` for creating an empty file over REST), or `authenticate`, `origin_check`, `read_context`, `capabilities`, `site_config`, `file_access`, `efficiency`, `efficiency_settings`, `env_allowlist`, `token_load`, `token_touch`, `mcp_initialize`, `mcp_clients_limit`, `mcp_request_failed`, `mcp_instrumentation_failed`, `submit_job_status_unavailable`, `check_submit_job_submitted`, `audit_emit_failed`, `unhandled_error` |
 | `user` | The user the PUN runs as |
-| `source` | `rest` or `mcp` (`internal` for `submit_job_status_unavailable`) |
+| `source` | `rest` or `mcp` (`internal` for `submit_job_status_unavailable` and `check_submit_job_submitted`) |
 | `transport` | `stdio` for calls through the `bin/mcp-stdio` helper; absent for REST and `/mcp` |
 | `status` | `ok`; `error` (the operation failed or was refused by the path rules, with the reason in `error`); `disabled` (the tool is switched off at this site); `denied` (no valid application token); `expired` (an expired application token) |
 | `duration` | Seconds, for operations that ran |

@@ -106,6 +106,7 @@ class McpServerTest < Minitest::Test
     'list_env'                  => [true,  false, true],
     'get_env'                   => [true,  false, true],
     'submit_job'                => [false, true, false],
+    'check_submit_job'          => [true,  false, false],
     'hold_job'                  => [false, false, true],
     'release_job'               => [false, false, true],
     'create_directory'          => [false, false, true],

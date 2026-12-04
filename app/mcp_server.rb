@@ -64,7 +64,7 @@ module OodApi
     Tools::ListClustersTool, Tools::GetClusterTool, Tools::ListAccountsTool, Tools::ListQueuesTool,
     Tools::GetClusterInfoTool,
     Tools::ListJobsTool, Tools::GetJobTool, Tools::ListHistoricJobsTool, Tools::CheckMyJobsTool, Tools::SubmitJobTool,
-    Tools::CancelJobTool, Tools::HoldJobTool, Tools::ReleaseJobTool,
+    Tools::CheckSubmitJobTool, Tools::CancelJobTool, Tools::HoldJobTool, Tools::ReleaseJobTool,
     Tools::ListFilesTool, Tools::FindFilesTool, Tools::ReadFileTool, Tools::WriteFileTool, Tools::CreateDirectoryTool,
     Tools::DeleteFileTool,
     Tools::ListEnvTool, Tools::GetEnvTool,

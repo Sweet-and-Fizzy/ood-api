@@ -341,6 +341,29 @@ class ApiTest < Minitest::Test
     end
   end
 
+  def test_test_job_gives_slurms_answer
+    token = create_test_token
+    refusal = Handlers::JobCheck::Result.new(verdict: :refuse, reason: 'Invalid partition name specified')
+    Handlers::JobCheck.expects(:check).with { |**args| args[:cluster_id] == 'cluster1' && args[:queue_name] == 'gpu' }
+                      .returns(refusal)
+
+    post '/api/v1/jobs/test', { cluster: 'cluster1', script: { content: 'x' }, options: { queue_name: 'gpu' } }.to_json,
+         auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+
+    assert_equal 200, last_response.status
+    assert_equal({ 'slurm' => 'refuse', 'reason' => 'Invalid partition name specified' }, json_response['data'])
+  end
+
+  def test_test_job_that_could_not_be_checked_is_an_error
+    token = create_test_token
+    Handlers::JobCheck.stubs(:check).raises(Handlers::NotSupportedError, 'needs Slurm')
+
+    post '/api/v1/jobs/test', { cluster: 'cluster1', script: { content: 'x' } }.to_json,
+         auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+
+    assert_equal 501, last_response.status
+  end
+
   # A wrong-typed field is a client mistake and must never be a 5xx. This is
   # the general form of a bug that shipped: `options.native` as a String hit
   # an unguarded `join` and returned 500. Enumerating every caller-supplied

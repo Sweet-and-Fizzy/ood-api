@@ -27,7 +27,7 @@ module OodApi
                         'read_file',
                         'list_env', 'get_env', 'list_interactive_sessions', 'list_interactive_apps',
                         'list_software', 'get_quota_and_balance', 'list_projects', 'get_project', 'open_launcher'],
-      'jobs'        => ['submit_job', 'cancel_job', 'hold_job', 'release_job'],
+      'jobs'        => ['submit_job', 'check_submit_job', 'cancel_job', 'hold_job', 'release_job'],
       'files_write' => ['write_file', 'create_directory', 'delete_file']
     }.freeze
 

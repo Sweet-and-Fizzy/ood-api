@@ -262,7 +262,7 @@ and Cursor — including auto-refreshing tokens — is in
 
 ### 3.2 Available tools
 
-Up to 28 tools, grouped by area, required parameters in **bold**. A site
+Up to 29 tools, grouped by area, required parameters in **bold**. A site
 chooses which to enable: by default only the ones that list and read, with job
 submission and file writes turned on separately. Your client shows the ones
 your site offers. Chatting
@@ -305,6 +305,7 @@ check yours before trusting it with write access.
 | `list_historic_jobs` | **cluster_id** | List completed jobs (accounting), from the last 90 days at most | `GET /api/v1/jobs/historic` |
 | `check_my_jobs` | — | Report the few things most worth changing across your recent finished jobs on Slurm: failed jobs, including memory and time failures, and resources asked for but unused | `GET /api/v1/jobs/check` |
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |
+| `check_submit_job` | the same as `submit_job` | Ask Slurm whether it would accept the job now, without submitting it: Slurm's start estimate, or the reason it would refuse the job. Slurm judges against the nodes available now, so a job it refuses may still be accepted and wait when submitted | `POST /api/v1/jobs/test` |
 | `cancel_job` | **cluster_id**, **job_id** | Cancel one of your jobs | `DELETE /api/v1/jobs/:id` |
 | `hold_job` | **cluster_id**, **job_id** | Hold one of your queued jobs | `POST /api/v1/jobs/:id/hold` |
 | `release_job` | **cluster_id**, **job_id** | Release one of your held jobs | `POST /api/v1/jobs/:id/release` |
