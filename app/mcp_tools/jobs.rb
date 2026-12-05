@@ -477,6 +477,18 @@ module OodApi
         end
         MCP::Tool::Response.new([{ type: 'text', text: text(result) }],
                                 structured_content: Handlers::JobCheck.summary(result))
+      rescue Handlers::Error => e
+        # The kind lets a client tell a job made by mistake from a check that
+        # could not be made, without reading the message.
+        MCP::Tool::Response.new([{ type: 'text', text: e.message }], error:              true,
+                                                                     structured_content: Handlers::JobCheck.error_summary(e))
+      end
+
+      def self.refuse_disabled
+        refused = super
+        MCP::Tool::Response.new(refused.content, error:              true,
+                                                 structured_content: { slurm: 'error', kind: 'disabled',
+                                                      message: refused.content.first[:text] })
       end
 
       def self.text(result)

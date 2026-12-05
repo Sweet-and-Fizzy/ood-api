@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- When `check_submit_job` fails, its result carries structured content
+  `{slurm: "error", kind, message}`, so a client can tell why without reading
+  the message: `submitted` (the check made a real job, with `job_id` and
+  `cancelled`), `turned_off`, `not_supported`, `unavailable`, `invalid`,
+  `disabled` or `failed`. `POST /api/v1/jobs/test` adds the same `kind`,
+  `job_id` and `cancelled` to the errors from the check itself. A cluster
+  whose job adapter cannot be loaded is now one of these errors, 422 with the
+  kind `failed`, where it was a 500.
+
 - `list_files` and `find_files` give each file's size, in units such as KB
   and GB, and when it was last modified, with its UTC offset. An assistant could
   not see sizes before, so it could not answer which files are biggest.
@@ -31,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under 1.
 - `find_files` says its search stopped short when it reached its match limit
   partway through the last directory it read. It had said nothing.
+
+### Fixed
+
+- `check_submit_job`'s start estimate is right on a cluster whose submit host
+  is in another time zone. `sbatch` prints the time with no zone, and it was
+  read in the app's own zone. It now runs with `SLURM_TIME_FORMAT=%s`, through
+  `env` on the submit host when there is one, and gives seconds since 1970. A
+  site whose own `SLURM_TIME_FORMAT` was not an ISO time had no start time at
+  all. A site that limits what may run over its submit host's ssh connection
+  has to allow `env SLURM_TIME_FORMAT=%s` before `sbatch`.
 
 ## [0.7.0] - 2026-12-04
 

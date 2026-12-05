@@ -40,7 +40,7 @@ class HandlersJobCheckTest < Minitest::Test
     File.binwrite(path, <<~SH.b)
       #!/bin/sh
       printf '%s\\n' "$@" > '#{@args_file}'
-      printf '%s' "$SLURM_CONF" > '#{@env_file}'
+      printf '%s\\n%s\\n%s' "$SLURM_CONF" "$TZ" "$SLURM_TIME_FORMAT" > '#{@env_file}'
       cat > '#{@stdin_file}'
       cat '#{@dir}/out'
       cat '#{@dir}/err' >&2
@@ -98,7 +98,7 @@ class HandlersJobCheckTest < Minitest::Test
     assert_equal '--test-only', checked.first
     assert_equal submitted, checked.drop(1)
     assert_equal ['-M', 'hpc'], checked.last(2)
-    assert_equal '/etc/slurm/site.conf', File.read(@env_file)
+    assert_equal '/etc/slurm/site.conf', File.read(@env_file).lines.first.chomp
   end
 
   # sbatch judges only the #SBATCH lines, so it is given those under a
@@ -192,6 +192,87 @@ class HandlersJobCheckTest < Minitest::Test
     assert_match(/No route to host/, err.message)
   end
 
+  # The estimate is asked for as seconds since 1970, which mean the same in
+  # any zone; this host's zone is not UTC here, so a misread would show.
+  def test_the_estimate_is_asked_for_as_seconds_since_1970
+    cluster, = cluster_with(fake_sbatch(stderr: ESTIMATE.sub('2026-12-04T13:02:04', '1796428720')))
+    result = in_zone('America/Los_Angeles') { check(cluster) }
+
+    assert_equal '%s', File.read(@env_file).split("\n", -1).last
+    assert_equal Time.at(1_796_428_720), result.start_time
+  end
+
+  # A site's own sbatch wrapper may run sbatch over ssh, where the format does
+  # not reach it: the time it prints is read in this host's zone, as before.
+  def test_a_time_with_no_zone_is_read_in_this_hosts_zone
+    cluster, = cluster_with(fake_sbatch(stderr: ESTIMATE))
+    result = in_zone('America/Los_Angeles') { check(cluster) }
+
+    assert_equal '2026-12-04 13:02:04 -0800', result.start_time.strftime('%F %T %z')
+  end
+
+  # ssh does not pass variables on, and `export` fails in csh, so on a
+  # submit host sbatch is run through env.
+  def test_through_a_submit_host_the_format_is_set_on_the_far_side
+    ssh = File.join(@dir, 'ssh')
+    File.write(ssh, <<~SH)
+      #!/bin/sh
+      printf '%s\\n' "$@" > '#{@args_file}'
+      cat > /dev/null
+      echo '#{ESTIMATE.sub('2026-12-04T13:02:04', '1796428720')}' >&2
+    SH
+    File.chmod(0o755, ssh)
+    cluster, = cluster_with(fake_sbatch, submit_host: 'submit1')
+
+    path = ENV.fetch('PATH')
+    ENV['PATH'] = "#{@dir}:#{path}"
+    result = begin
+      check(cluster)
+    ensure
+      ENV['PATH'] = path
+    end
+
+    args = recorded_args
+    host_at = args.index('submit1')
+    assert_equal ['env', 'SLURM_TIME_FORMAT=%s'], args[host_at + 1, 2]
+    assert args[host_at + 3].end_with?('/sbatch')
+    assert_equal '--test-only', args[host_at + 4]
+    assert_equal Time.at(1_796_428_720), result.start_time
+  end
+
+  def test_a_long_number_is_a_sites_own_format_not_seconds
+    cluster, = cluster_with(fake_sbatch(stderr: ESTIMATE.sub('2026-12-04T13:02:04', '20261204130204')))
+
+    assert_nil check(cluster).start_time
+  end
+
+  # A made job whose id could not be read was never sent a cancel, and says
+  # so as false rather than nothing.
+  def test_a_made_job_with_no_id_is_reported_as_not_cancelled
+    cluster, = cluster_with(fake_sbatch(stdout: "queued, thanks\n"))
+
+    err = assert_raises(Handlers::JobCheck::SubmittedError) { check(cluster) }
+    assert_equal({ kind: 'submitted', job_id: nil, cancelled: false },
+                 Handlers::JobCheck.error_summary(err).slice(:kind, :job_id, :cancelled))
+  end
+
+  def test_an_adapter_that_cannot_be_built_is_a_failed_check
+    cluster = mock_cluster(id: 'hpc')
+    cluster.stubs(:job_adapter).raises(LoadError, 'cannot load such file -- ood_core/job/adapters/pbs')
+
+    err = assert_raises(Handlers::AdapterError) { check(cluster) }
+    assert_match(/misconfigured job adapter/, err.message)
+    assert_equal 'failed', Handlers::JobCheck.error_summary(err)[:kind]
+  end
+
+  def in_zone(zone)
+    previous = ENV.fetch('TZ', nil)
+    ENV['TZ'] = zone
+    yield
+  ensure
+    ENV['TZ'] = previous
+  end
+
   # A site's sbatch wrapper that drops --test-only makes a real job. That
   # job is cancelled, the event is logged, and checks stop for the cluster.
   def test_a_check_that_makes_a_job_cancels_it_and_turns_checks_off
@@ -201,13 +282,16 @@ class HandlersJobCheckTest < Minitest::Test
       fields[:op] == 'check_submit_job_submitted' && fields[:job_id] == '4300099' && fields[:cancelled]
     end
 
-    err = assert_raises(Handlers::AdapterError) { check(cluster) }
-    assert_match(/made a real one/, err.message)
+    err = assert_raises(Handlers::JobCheck::SubmittedError) { check(cluster) }
+    assert_match(/Checking this job made a real one/, err.message)
     assert_match(/Job 4300099 was sent a cancel/, err.message)
+    assert_equal({ slurm: 'error', kind: 'submitted', message: err.message, job_id: '4300099', cancelled: true },
+                 Handlers::JobCheck.error_summary(err))
     assert Handlers::JobCheck.off?('hpc')
 
-    err = assert_raises(Handlers::AdapterError) { check(cluster) }
-    assert_match(/turned off for cluster 'hpc'/, err.message)
+    err = assert_raises(Handlers::JobCheck::TurnedOffError) { check(cluster) }
+    assert_match(/Checking jobs is turned off for cluster 'hpc'/, err.message)
+    assert_equal 'turned_off', Handlers::JobCheck.error_summary(err)[:kind]
   end
 
   # Any output a test-only run never gives counts as a job made, on either
