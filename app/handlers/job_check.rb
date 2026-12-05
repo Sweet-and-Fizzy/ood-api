@@ -26,6 +26,27 @@ module Handlers
   # a job made: the job is cancelled, the event logged, and checks on that
   # cluster stop.
   module JobCheck
+    # A check made a real job: the job, if its id could be read, and whether
+    # it was sent a cancel.
+    class SubmittedError < AdapterError
+      attr_reader :job_id, :cancelled
+
+      def initialize(message, job_id:, cancelled:)
+        super(message)
+        @job_id = job_id
+        @cancelled = cancelled
+      end
+    end
+
+    # Checks are off for a cluster where one made a real job.
+    class TurnedOffError < AdapterError; end
+
+    # sbatch prints its estimate in SLURM_TIME_FORMAT, in the zone of the
+    # host it runs on. As seconds since 1970 it means the same in any zone.
+    # Where the variable does not reach sbatch, such as through a site's own
+    # wrapper that runs it over ssh, the time is read in this host's zone.
+    TIME_FORMAT = 'SLURM_TIME_FORMAT=%s'
+
     # What Slurm said: :accept with its estimate, or :refuse with its reason.
     Result = Struct.new(:verdict, :start_time, :partition_name, :nodes, :processors, :reason, keyword_init: true)
 
@@ -58,7 +79,7 @@ module Handlers
       cluster, script, dependencies = Jobs.prepare_submission(clusters: clusters, cluster_id: cluster_id,
                                                               script_content: script_content, workdir: workdir,
                                                               **options)
-      adapter = cluster.job_adapter
+      adapter = Handlers.with_adapter(cluster, 'check job') { cluster.job_adapter }
       batch = adapter.instance_variable_get(:@slurm)
       unless batch.is_a?(OodCore::Job::Adapters::Slurm::Batch)
         raise NotSupportedError, "Checking a job before it is submitted needs Slurm; cluster '#{cluster.id}' " \
@@ -95,6 +116,33 @@ module Handlers
         nodes: result.nodes, processors: result.processors }.compact
     end
 
+    # Why a check failed, as data, so a client can tell a job made by mistake
+    # from a check that simply could not be made:
+    #   submitted      a check made a real job (with job_id and cancelled)
+    #   disabled       the site has not turned check_submit_job on
+    #   turned_off     checks are off for the cluster after one made a job
+    #   not_supported  the cluster's scheduler is not Slurm
+    #   unavailable    Slurm could not be reached
+    #   invalid        the request was refused before Slurm was asked
+    #   failed         anything else
+    def error_summary(error)
+      summary = { slurm: 'error', kind: error_kind(error), message: error.message.to_s.scrub }
+      return summary unless error.is_a?(SubmittedError)
+
+      summary.merge(job_id: error.job_id, cancelled: error.cancelled ? true : false)
+    end
+
+    def error_kind(error)
+      case error
+      when SubmittedError then 'submitted'
+      when TurnedOffError then 'turned_off'
+      when NotSupportedError then 'not_supported'
+      when SchedulerUnavailableError then 'unavailable'
+      when ValidationError, NotFoundError, ForbiddenError then 'invalid'
+      else 'failed'
+      end
+    end
+
     def off?(cluster_id)
       @off_lock.synchronize { @off.key?(cluster_id.to_s) }
     end
@@ -106,8 +154,8 @@ module Handlers
     def refuse_if_off!(cluster)
       return unless off?(cluster.id)
 
-      raise AdapterError, "Checking jobs is turned off for cluster '#{cluster.id}' because a check made a real " \
-                          'job. It stays off until the app restarts.'
+      raise TurnedOffError, "Checking jobs is turned off for cluster '#{cluster.id}' because a check made a real " \
+                            'job. It stays off until the app restarts.'
     end
 
     # sbatch wrote what only a real submission writes, so whatever ran it
@@ -118,10 +166,11 @@ module Handlers
       job_id = probe.job_id
       cancelled = job_id && cancel(adapter, job_id)
       audit_submitted(cluster, job_id, cancelled)
-      raise AdapterError, "Checking this job made a real one on cluster '#{cluster.id}': sbatch there ignores " \
-                          "--test-only. #{cancel_text(job_id, cancelled)} It was given only the script's #SBATCH " \
-                          'lines and `exit 0`, so it runs nothing. Checking jobs is turned off for this cluster ' \
-                          'until the app restarts.'
+      raise SubmittedError.new("Checking this job made a real one on cluster '#{cluster.id}': sbatch there " \
+                               "ignores --test-only. #{cancel_text(job_id, cancelled)} It was given only the " \
+                               "script's #SBATCH lines and `exit 0`, so it runs nothing. Checking jobs is turned " \
+                               'off for this cluster until the app restarts.',
+                               job_id: job_id, cancelled: cancelled)
     end
 
     # The job is reported to the caller whether or not the audit log takes it.
@@ -189,8 +238,13 @@ module Handlers
       errors.join(' ') unless errors.empty?
     end
 
-    # sbatch prints the time in its own local time, with no zone.
+    # Seconds since 1970, as TIME_FORMAT asks for, or a time with no zone
+    # where the format did not reach sbatch, read in this host's zone.
     def start_time(text)
+      # 9 to 11 digits are this century's; a longer number is a site's own
+      # format, such as %Y%m%d%H%M%S, and is not read as seconds.
+      return Time.at(text.to_i) if text.match?(/\A\d{9,11}\z/)
+
       Time.strptime(text, '%Y-%m-%dT%H:%M:%S')
     rescue ArgumentError
       nil
@@ -216,7 +270,8 @@ module Handlers
     # ood_core's runner would (the site's bin, bin_overrides, conf, cluster
     # and submit host, with the arguments in the same order), with
     # --test-only first, and never raises, so a refusal is an answer rather
-    # than an error.
+    # than an error. On a submit host it goes through env, so a shell
+    # function or alias named sbatch there is not used.
     class Probe
       attr_reader :stdout, :stderr, :success
 
@@ -258,6 +313,14 @@ module Handlers
         helper = OodCore::Job::Adapters::Helper
         cmd = helper.bin_path('sbatch', @batch.bin, @batch.bin_overrides)
         env['SLURM_CONF'] = @batch.conf.to_s if @batch.conf
+        env['SLURM_TIME_FORMAT'] = TIME_FORMAT.split('=', 2).last
+        # ssh does not pass the variable on, so on a submit host sbatch is run
+        # through env, which works whatever the login shell is. env would
+        # take a path with `=` in it for another variable.
+        if @batch.submit_host.to_s != '' && !cmd.to_s.include?('=')
+          args = [TIME_FORMAT, cmd, *args]
+          cmd = 'env'
+        end
         cmd, args = helper.ssh_wrap(@batch.submit_host, cmd, args, @batch.strict_host_checking)
         Open3.capture3(env, cmd, *args.map(&:to_s), stdin_data: stdin)
       end

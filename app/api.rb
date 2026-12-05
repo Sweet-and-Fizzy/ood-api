@@ -285,7 +285,7 @@ module OodApi
     # NotFoundError, POST /files on StorageError, GET /files on
     # ValidationError. Enumerating them centrally is what keeps that from
     # silently recurring as routes are added.
-    {
+    HANDLER_ERRORS = {
       Handlers::NotFoundError                 => [404, 'not_found'],
       Handlers::ValidationError               => [400, 'bad_request'],
       Handlers::ForbiddenError                => [403, 'forbidden'],
@@ -299,7 +299,8 @@ module OodApi
       Handlers::SchedulerUnavailableError     => [503, 'service_unavailable'],
       Handlers::Projects::LauncherUnavailable => [503, 'service_unavailable'],
       Handlers::Projects::ProjectUnavailable  => [503, 'service_unavailable']
-    }.each do |klass, (code, type)|
+    }.freeze
+    HANDLER_ERRORS.each do |klass, (code, type)|
       error klass do
         halt_error(code, type, env['sinatra.error'].message)
       end
@@ -503,10 +504,8 @@ module OodApi
       { data: Handlers::JobCheck.summary(result) }.to_json
     rescue JSON::ParserError
       halt_bad_request('Invalid JSON in request body')
-    rescue Handlers::SchedulerUnavailableError => e
-      halt_service_unavailable(e.message)
-    rescue Handlers::AdapterError => e
-      halt_unprocessable(e.message)
+    rescue Handlers::Error => e
+      halt_check_error(e)
     end
 
     delete '/api/v1/jobs/:id', tool: 'cancel_job' do
@@ -1074,6 +1073,19 @@ module OodApi
 
     def halt_unauthorized
       halt_error(401, 'unauthorized', 'Invalid or missing API token')
+    end
+
+    # A failed check carries its kind, as check_submit_job's structured
+    # content does, alongside the usual error and message.
+    def halt_check_error(error)
+      code, type = case error
+                   when Handlers::SchedulerUnavailableError then [503, 'service_unavailable']
+                   when Handlers::AdapterError then [422, 'unprocessable_entity']
+                   when Handlers::NotSupportedError then [501, 'not_implemented']
+                   else HANDLER_ERRORS.find { |klass, _| error.is_a?(klass) }&.last || [500, 'internal_error']
+                   end
+      details = Handlers::JobCheck.error_summary(error).except(:slurm, :message)
+      halt code, { error: type, message: json_safe(error.message), **details }.to_json
     end
 
     def halt_unprocessable(message)

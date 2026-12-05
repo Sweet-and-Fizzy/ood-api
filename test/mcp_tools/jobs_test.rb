@@ -747,12 +747,46 @@ class CheckSubmitJobToolTest < Minitest::Test
     assert_equal({ slurm: 'refuse', reason: 'Invalid partition name specified' }, content[:structuredContent])
   end
 
-  def test_a_job_that_could_not_be_checked_is_an_error
-    Handlers::JobCheck.stubs(:check).raises(Handlers::NotSupportedError, 'needs Slurm')
+  def check_failing_with(error)
+    Handlers::JobCheck.stubs(:check).raises(error)
+    CheckSubmitJobTool.call(server_context: nil, cluster_id: 'cluster1', script_content: 'x').to_h
+  end
+
+  def test_a_job_that_could_not_be_checked_is_an_error_with_its_kind
+    {
+      Handlers::NotSupportedError.new('needs Slurm')               => 'not_supported',
+      Handlers::SchedulerUnavailableError.new('no controller')     => 'unavailable',
+      Handlers::JobCheck::TurnedOffError.new('turned off')         => 'turned_off',
+      Handlers::ValidationError.new('options.native')              => 'invalid',
+      Handlers::NotFoundError.new('no cluster')                    => 'invalid',
+      Handlers::AdapterError.new('Failed to check job: no answer') => 'failed'
+    }.each do |error, kind|
+      content = check_failing_with(error)
+
+      assert content[:isError]
+      assert_equal error.message, content[:content].first[:text]
+      assert_equal({ slurm: 'error', kind: kind, message: error.message }, content[:structuredContent])
+    end
+  end
+
+  def test_a_check_the_site_has_not_turned_on_says_so_as_data
+    OodApi::Capabilities.stubs(:enabled?).returns(false)
+    Handlers::JobCheck.expects(:check).never
+
     content = CheckSubmitJobTool.call(server_context: nil, cluster_id: 'cluster1', script_content: 'x').to_h
 
     assert content[:isError]
-    assert_nil content[:structuredContent]
+    assert_equal({ slurm: 'error', kind: 'disabled', message: 'check_submit_job is not enabled at this site' },
+                 content[:structuredContent])
+  end
+
+  def test_a_check_that_made_a_job_says_which_and_whether_it_was_cancelled
+    error = Handlers::JobCheck::SubmittedError.new('Checking this job made a real one', job_id: '42', cancelled: false)
+    content = check_failing_with(error)
+
+    assert content[:isError]
+    assert_equal({ slurm: 'error', kind: 'submitted', message: 'Checking this job made a real one', job_id: '42',
+                   cancelled: false }, content[:structuredContent])
   end
 end
 

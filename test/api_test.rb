@@ -362,6 +362,50 @@ class ApiTest < Minitest::Test
          auth_header(token).merge('CONTENT_TYPE' => 'application/json')
 
     assert_equal 501, last_response.status
+    assert_equal({ 'error' => 'not_implemented', 'message' => 'needs Slurm', 'kind' => 'not_supported' },
+                 json_response)
+  end
+
+  def test_test_job_that_made_a_real_job_says_so_with_its_kind
+    token = create_test_token
+    Handlers::JobCheck.stubs(:check).raises(
+      Handlers::JobCheck::SubmittedError.new('Checking this job made a real one', job_id: nil, cancelled: false)
+    )
+
+    post '/api/v1/jobs/test', { cluster: 'cluster1', script: { content: 'x' } }.to_json,
+         auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+
+    assert_equal 422, last_response.status
+    assert_equal({ 'error' => 'unprocessable_entity', 'message' => 'Checking this job made a real one',
+                   'kind' => 'submitted', 'job_id' => nil, 'cancelled' => false }, json_response)
+  end
+
+  def test_test_job_keeps_its_statuses_and_gives_its_kind
+    token = create_test_token
+    {
+      Handlers::SchedulerUnavailableError.new('no controller') => [503, 'unavailable'],
+      Handlers::JobCheck::TurnedOffError.new('turned off')     => [422, 'turned_off'],
+      Handlers::AdapterError.new('Failed to check job')        => [422, 'failed'],
+      Handlers::NotFoundError.new('no cluster')                => [404, 'invalid']
+    }.each do |error, (status, kind)|
+      Handlers::JobCheck.stubs(:check).raises(error)
+
+      post '/api/v1/jobs/test', { cluster: 'cluster1', script: { content: 'x' } }.to_json,
+           auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+
+      assert_equal [status, kind], [last_response.status, json_response['kind']], error.class.name
+    end
+  end
+
+  def test_test_job_refused_input_is_400_with_its_kind
+    token = create_test_token
+    Handlers::JobCheck.stubs(:check).raises(Handlers::ValidationError, 'options.native cannot be checked')
+
+    post '/api/v1/jobs/test', { cluster: 'cluster1', script: { content: 'x' } }.to_json,
+         auth_header(token).merge('CONTENT_TYPE' => 'application/json')
+
+    assert_equal 400, last_response.status
+    assert_equal 'invalid', json_response['kind']
   end
 
   # A wrong-typed field is a client mistake and must never be a 5xx. This is

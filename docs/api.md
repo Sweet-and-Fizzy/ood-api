@@ -510,7 +510,15 @@ Content-Type: application/json
 ```
 
 The start time is Slurm's estimate now, and jobs submitted later with a higher
-priority can move it. A field Slurm did not give is left out.
+priority can move it. `sbatch` is run with `SLURM_TIME_FORMAT=%s`, so it gives
+the time as seconds since 1970, which mean the same whatever zone it runs in.
+On a cluster with a `submit_host`, the command run there is
+`env SLURM_TIME_FORMAT=%s` followed by the usual `sbatch` command, which a
+site that limits what may run over that ssh connection has to allow, and a
+shell function or alias named `sbatch` there is not used for a check. Where
+the variable does not reach `sbatch`, such as through a site's own wrapper
+that runs it over ssh, the time is read in the zone of the host ood-api runs
+on. A field Slurm did not give is left out.
 
 **Response (200), when Slurm would refuse it:**
 ```json
@@ -535,7 +543,35 @@ nothing and is cancelled at once, the audit log records
 app restarts.
 
 **Errors:** as for [Submit Job](#submit-job), except that Slurm's refusal is a
-200, and 501 for a cluster whose scheduler is not Slurm.
+200, and 501 for a cluster whose scheduler is not Slurm. An error from the
+check itself also has a `kind`, so a client can tell a job made by mistake
+from a check that could not be made. Errors from the request as a whole,
+such as a missing token, a body that is not valid JSON or a missing
+`cluster`, have none.
+
+| `kind` | Status | Meaning |
+|---|---|---|
+| `submitted` | 422 | The check made a real job. The body also has `job_id`, `null` if it could not be read, and `cancelled` |
+| `turned_off` | 422 | Checks on this cluster are off, because one made a real job |
+| `not_supported` | 501 | The cluster's scheduler is not Slurm |
+| `unavailable` | 503 | Slurm could not be reached |
+| `invalid` | 400, 403 or 404 | The request was refused before Slurm was asked, such as one with `options.native` |
+| `failed` | 422 or 503 | The check failed some other way |
+
+```json
+{
+  "error": "unprocessable_entity",
+  "message": "Checking this job made a real one on cluster 'hpc': ...",
+  "kind": "submitted",
+  "job_id": "4300099",
+  "cancelled": true
+}
+```
+
+Over MCP, `check_submit_job` gives the same as its structured content on an
+error result: `{"slurm": "error", "kind": ..., "message": ...}`, with `job_id`
+and `cancelled` for `submitted`. There, a site that has not turned the tool on
+gives the kind `disabled`.
 
 #### Cancel Job
 
