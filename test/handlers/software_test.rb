@@ -2,6 +2,7 @@
 
 require_relative '../test_helper'
 require_relative '../../app/handlers/software'
+require_relative '../../app/mcp_tools/software'
 
 class HandlersSoftwareTest < Minitest::Test
   include TestHelpers
@@ -123,6 +124,44 @@ class HandlersSoftwareTest < Minitest::Test
     result = Handlers::Software.find(clusters: @clusters, name: 'mod')
     assert_equal Handlers::Software::NAME_LIMIT, result[:modules].size
     assert_equal 3, result[:more]
+  end
+
+  def test_a_name_that_matches_nothing_gives_the_closest_names
+    result = Handlers::Software.find(clusters: @clusters, name: 'tensorflow')
+
+    assert_empty result[:modules]
+    assert_equal ['cuda', 'gcc', 'py-torch', 'python'].sort, result[:nearest].sort
+    assert_equal 4, result[:installed]
+    assert_nil Handlers::Software.find(clusters: @clusters, name: 'py')[:nearest]
+  end
+
+  def test_the_closest_names_come_first_and_are_capped
+    many = (1..30).to_h { |i| ["mod#{i}", { '/m' => { 'Version' => '1' } }] }
+    many['tensorrt'] = { '/t' => { 'Version' => '10' } }
+    File.write(File.join(@dir, 'hpc.json'), JSON.generate(many))
+
+    result = Handlers::Software.find(clusters: @clusters, name: 'tensorflow')
+    assert_equal 'tensorrt', result[:nearest].first
+    assert_equal Handlers::Software::NEAREST, result[:nearest].size
+    assert_equal 32, result[:installed]
+  end
+
+  def test_the_tool_lists_the_closest_names_when_nothing_matches
+    OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    text = OodApi::Tools::ListSoftwareTool.call(server_context: nil, name: 'tensorflow').content.first[:text]
+
+    assert_equal "No software module matches tensorflow.\nThe modules installed are: cuda, gcc, py-torch, python.",
+                 text
+  end
+
+  def test_the_tool_says_more_are_installed_when_it_lists_only_the_closest
+    many = (1..30).to_h { |i| ["mod#{i}", { '/m' => { 'Version' => '1' } }] }
+    File.write(File.join(@dir, 'hpc.json'), JSON.generate(many))
+    OodApi::SiteClusters.stubs(:all).returns(@clusters)
+    text = OodApi::Tools::ListSoftwareTool.call(server_context: nil, name: 'tensorflow').content.first[:text]
+
+    assert_match(/\AThe 20 closest of the 31 module names are: .*\. Another part of the name finds others\.\z/,
+                 text.lines.last)
   end
 
   def test_a_site_without_a_module_list_is_told_so

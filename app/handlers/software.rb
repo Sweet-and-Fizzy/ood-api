@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'did_you_mean'
 require 'json'
 require 'pathname'
 require_relative 'errors'
@@ -12,6 +13,7 @@ module Handlers
   # out, as the Module Browser leaves them out.
   module Software
     NAME_LIMIT = 40
+    NEAREST = 20
 
     Found = Struct.new(:name, :versions, keyword_init: true)
     Version = Struct.new(:cluster_id, :version, :prerequisites, keyword_init: true)
@@ -23,19 +25,40 @@ module Handlers
     # first. An exact match comes first, then names that start with `name`,
     # so a short name is not lost among the names that merely contain it.
     #
+    # When `name` matches nothing, the names it comes closest to are given
+    # instead, so a module installed under another name can still be found.
+    #
     # @return [Hash] :modules (Array<Found>), :more (names past the limit),
-    #   :unlisted (ids of clusters with no readable module list)
+    #   :unlisted (ids of clusters with no readable module list), and when
+    #   `name` matched nothing, :nearest (up to NEAREST module names, closest
+    #   first) and :installed (how many module names there are in all)
     def find(clusters:, name: nil, cluster_id: nil)
       dir = OodApi::SiteConfig.module_file_dir
       raise NotSupportedError, 'This site does not publish a list of its software modules' unless dir
 
       lists = lists(dir, clusters_for(clusters, cluster_id))
-      grouped = matching(lists.values.compact.flatten, name).group_by { |v| v[:name] }
+      all = lists.values.compact.flatten
+      result = found(all, name)
+      result[:unlisted] = lists.select { |_, v| v.nil? }.keys
+      return result unless result[:modules].empty? && !plain(name).empty?
+
+      names = all.map { |v| v[:name] }.uniq
+      result.merge(nearest: nearest(names, name), installed: names.size)
+    end
+
+    def found(all, name)
+      grouped = matching(all, name).group_by { |v| v[:name] }
       ranked = grouped.sort_by { |module_name, _| [rank(module_name, name), module_name.downcase] }
       found = ranked.first(NAME_LIMIT).map do |module_name, list|
         Found.new(name: module_name, versions: newest_first(list).map { |v| v[:version] })
       end
-      { modules: found, more: [ranked.size - NAME_LIMIT, 0].max, unlisted: lists.select { |_, v| v.nil? }.keys }
+      { modules: found, more: [ranked.size - NAME_LIMIT, 0].max }
+    end
+
+    # The names most like `name`, compared as `matching` compares them.
+    def nearest(names, name)
+      query = plain(name)
+      names.sort_by { |n| [-DidYouMean::JaroWinkler.distance(query, plain(n)), n.downcase] }.first(NEAREST)
     end
 
     # Each cluster's modules by its id; nil for a cluster with no readable list.

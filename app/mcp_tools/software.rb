@@ -29,7 +29,7 @@ module OodApi
         end
         unlisted = result[:unlisted].map { |id| McpText.line(id) }
         missing = unlisted.empty? ? [] : ["No module list could be read for #{unlisted.join(', ')}."]
-        return text_response([none(name), *missing].join("\n")) if result[:modules].empty?
+        return text_response([none(name), *nearest_line(result), *missing].join("\n")) if result[:modules].empty?
 
         lines = result[:modules].flat_map { |found| describe(found) } + missing
         if result[:more].positive?
@@ -44,6 +44,23 @@ module OodApi
         return 'No software modules are listed.' if name.to_s.strip.empty?
 
         "No software module matches #{McpText.line(name)}."
+      end
+
+      # The names a search that matched nothing comes closest to, which may
+      # hold the same software under another name, or software that does the
+      # same job.
+      def self.nearest_line(result)
+        names = result[:nearest]
+        return [] if names.nil? || names.empty?
+
+        if names.size == result[:installed]
+          return ["The modules installed are: #{names.sort_by(&:downcase).map { |n| McpText.line(n) }.join(', ')}."]
+        end
+
+        listed = names.map { |n| McpText.line(n) }.join(', ')
+
+        ["The #{names.size} closest of the #{result[:installed]} module names are: #{listed}. Another part of " \
+         'the name finds others.']
       end
 
       def self.describe(found)

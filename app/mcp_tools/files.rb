@@ -114,7 +114,8 @@ module OodApi
         type:       'object',
         properties: {
           path:  { type: 'string', description: 'Absolute path of the directory to search' },
-          name:  { type: 'string', description: 'Shell pattern for the name, such as *.out or results_*.csv' },
+          name:  { type: 'string', description: 'Shell pattern for the name, such as *.out or results_*.csv; ' \
+                                                'letters match in either case' },
           order: { type: 'string', enum: ['largest', 'newest'],
                    description: 'List only files, biggest or most recently modified first. The search ' \
                                 'goes on past the first matches, up to its directory and depth limits.' }

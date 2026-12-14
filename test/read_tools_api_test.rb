@@ -268,6 +268,7 @@ class ReadToolsApiTest < Minitest::Test
     assert_equal(['3.12.4', '3.9.1'], versions.map { |v| v['version'] })
     assert_equal ['hpc', [['gcc/12.3.0']]], versions.first.values_at('cluster', 'prerequisites')
     assert_equal [0, []], data.values_at('more', 'unlisted')
+    refute data.key?('nearest')
   end
 
   def test_software_without_a_name_lists_everything
@@ -286,6 +287,7 @@ class ReadToolsApiTest < Minitest::Test
 
     assert last_response.ok?
     assert_equal [], data['modules']
+    assert_equal ['gcc', 'python'], data['nearest'].sort
   end
 
   def test_software_at_a_site_without_a_module_list_is_501

@@ -126,7 +126,7 @@ module Handlers
     FIND_MAX_PATTERNS = 64
 
     # Files and directories under `path` whose names match `name`, a shell
-    # pattern such as `*.out`. The search lists one directory at a time
+    # pattern such as `*.out`, with ASCII letters in either case. The search lists one directory at a time
     # through #list, so every check a listing makes applies at every level:
     # a directory the site refuses is skipped and counted, and a link to a
     # directory is reported but not followed. It stops at FIND_MAX_RESULTS
@@ -250,6 +250,10 @@ module Handlers
         newest:  ->(entry) { [-entry.stat.mtime.to_r, entry.path.to_s] }
       }.freeze
 
+      # People seldom mean the case of what they type, so *Cell* finds
+      # cell-growth.csv. fnmatch folds ASCII letters only.
+      CASE = File::FNM_CASEFOLD
+
       def initialize(patterns, order: nil)
         @patterns = patterns
         @order = ORDERS.fetch(order) if order
@@ -307,7 +311,7 @@ module Handlers
         return if @order && !entry.stat.file?
 
         base = entry.basename.to_s
-        return unless base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
+        return unless base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base, CASE) }
 
         @matches << entry
         @found += 1

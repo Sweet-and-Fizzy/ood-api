@@ -15,7 +15,7 @@ class ProjectToolsTest < Minitest::Test
 
   def a_project(**fields)
     P::Project.new(id: 'abc12345', name: 'Cell growth', description: '', directory: '/home/jesse/growth',
-                   page: '/pun/sys/dashboard/projects/abc12345', **fields)
+                   page: '/pun/sys/dashboard/projects/abc12345', listable: true, **fields)
   end
 
   def test_list_says_unavailable_rather_than_no_projects
@@ -52,6 +52,21 @@ class ProjectToolsTest < Minitest::Test
     out = text(GetProjectTool.call(server_context: nil, project_id: 'abc12345'))
     assert_includes out, 'last known status queued, status now completed'
     assert_includes out, 'Fit plates (id aaaa0001); fields auto_scripts'
+    assert_includes out, "Directory: /home/jesse/growth (list_files on it shows the project's files)"
+  end
+
+  def test_the_directory_hint_is_given_only_where_list_files_reads
+    OodApi::SiteClusters.stubs(:all).returns([])
+    shared = a_project(directory: '/fs/ess/projects/growth', listable: false)
+    P.stubs(:get).returns(P::Details.new(project: shared, launchers: [], jobs: [], more_jobs: 0))
+
+    assert_includes text(GetProjectTool.call(server_context: nil, project_id: 'abc12345')),
+                    "Directory: /fs/ess/projects/growth\n"
+
+    P.stubs(:get).returns(P::Details.new(project: a_project, launchers: [], jobs: [], more_jobs: 0))
+    OodApi::Capabilities.stubs(:enabled?).returns(true)
+    OodApi::Capabilities.stubs(:enabled?).with('list_files').returns(false)
+    refute_includes text(GetProjectTool.call(server_context: nil, project_id: 'abc12345')), 'list_files'
   end
 
   def test_open_launcher_submits_nothing
