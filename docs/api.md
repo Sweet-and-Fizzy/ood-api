@@ -718,6 +718,12 @@ GET /api/v1/jobs/historic?cluster=:cluster_id[&days=:days]
 At most the 5000 most recent jobs are listed. When there were more, the
 response carries `left_out`, the number of earlier jobs not listed.
 
+Some sites cap how many days one accounting query may cover. When the
+cluster refuses the range asked for, it is read a week at a time. If an
+older week then fails, the response carries `days_read`, the number of
+recent days the list covers. A cluster that refuses even a week answers
+501 with a message saying so.
+
 **Response:**
 ```json
 {

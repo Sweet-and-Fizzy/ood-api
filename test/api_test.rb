@@ -308,6 +308,16 @@ class ApiTest < Minitest::Test
     assert_equal 400, last_response.status
   end
 
+  def test_job_history_says_how_many_days_were_read
+    token = create_test_token
+    Handlers::Jobs.stubs(:historic).returns([[], @mock_clusters.first, 0, 7])
+
+    get '/api/v1/jobs/historic', { cluster: 'cluster1', days: '30' }, auth_header(token)
+
+    assert last_response.ok?
+    assert_equal 7, json_response['days_read']
+  end
+
   def test_job_history_says_when_the_list_was_cut
     token = create_test_token
     mock_adapter = mock('adapter')

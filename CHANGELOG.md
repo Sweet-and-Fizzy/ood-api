@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Job history and `check_my_jobs` work at sites that cap how many days one
+  accounting query may cover, such as OSC's 30 days. A range the cluster
+  refuses is read a week at a time, newest first, and put back in
+  submission order, with a job seen twice kept from the newer week. If an
+  older week fails, the answer says how many recent days it covers
+  (`days_read` over REST), and a cluster that refuses even a week says so.
+  Lookups by job id were never affected.
 - `check_submit_job`'s start estimate is right on a cluster whose submit host
   is in another time zone. `sbatch` prints the time with no zone, and it was
   read in the app's own zone. It now runs with `SLURM_TIME_FORMAT=%s`, through
