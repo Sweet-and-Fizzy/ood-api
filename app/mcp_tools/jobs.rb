@@ -336,7 +336,7 @@ module OodApi
         return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
 
         shown = jobs.last(HISTORY_LINES)
-        Handlers::Jobs.with_accounting(cluster.job_adapter, shown.select { |j| j.status.completed? })
+        Handlers::Jobs.with_accounting(Handlers.job_adapter(cluster), shown.select { |j| j.status.completed? })
         judged = judge(shown, cluster)
         lines = shown.map { |j| historic_line(j, now) + Efficiency.list_note(judged[j.id.to_s]) }
         not_shown = jobs.size - shown.size

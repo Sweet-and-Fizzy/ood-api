@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cluster whose job adapter can't be built, because its adapter can't be
+  loaded (such as the `adapter: localhost` cluster in some demo images) or
+  its configuration names none or an unknown one, gives a tool error naming
+  the cluster from every tool that asks its scheduler. `list_accounts`,
+  `list_queues` and others had failed the whole MCP request, and REST
+  answered with an internal error. `check_my_jobs` lists the cluster as
+  skipped rather than failing, and session and project listings show its
+  jobs' status as unknown.
 - `check_submit_job`'s start estimate is right on a cluster whose submit host
   is in another time zone. `sbatch` prints the time with no zone, and it was
   read in the app's own zone. It now runs with `SLURM_TIME_FORMAT=%s`, through
