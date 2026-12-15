@@ -9,12 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `find_files` search cut short says which limit it reached: 100 matches,
+  500 directories, or directories more than 8 levels down.
+  `GET /api/v1/files/find` gives the same as `limits`.
+- MCP clients see ood-api's release as the server's version, where they saw
+  the mcp gem's default, 0.1.0.
+
 - `rest` and `mcp` (`OOD_API_REST`, `OOD_API_MCP`) take `read_only`, which
   serves outside clients the `read` tools only while programs on the portal
   host keep every tool the site turned on. `/health` gives each surface as
   `true`, `false` or `"read_only"` and lists each one's tools under
   `tools_by_surface`.
-
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and
@@ -45,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_project` says that `list_files` on the project's directory shows its
   files, where `list_files` may read that directory.
 
+- `check_my_jobs` ends with the jobs still queued or running on each cluster
+  it looked at, with why each waiting job is waiting and when Slurm expects it
+  to start. It looked only at finished jobs, so asked how someone's jobs were
+  doing it never mentioned one still waiting.
+- When a finished job's output or error file is not there, `get_job` says so
+  on that file's own line, where it was a separate line after the job's details.
+
 - `get_job` and `check_my_jobs` suggest a resubmit or an edited script only
   when `submit_job` or the file tools are offered to the same client.
 
@@ -57,10 +69,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every path, which took a 500-directory search from about 4 seconds to
   under 1.
 - `find_files` says its search stopped short when it reached its match limit
-  partway through the last directory it read. It had said nothing.
+  with entries left that could have matched. It had said nothing.
+- `check_submit_job` gives its start estimate with a UTC offset, as the file
+  tools give times, rather than a zone abbreviation.
 
 ### Fixed
 
+- A cluster whose job adapter can't be built, because its adapter can't be
+  loaded (such as the `adapter: localhost` cluster in some demo images) or
+  its configuration names none or an unknown one, gives a tool error naming
+  the cluster from every tool that asks its scheduler. `list_accounts`,
+  `list_queues` and others had failed the whole MCP request, and REST
+  answered with an internal error. `check_my_jobs` lists the cluster as
+  skipped rather than failing, and session and project listings show its
+  jobs' status as unknown.
 - `check_submit_job`'s start estimate is right on a cluster whose submit host
   is in another time zone. `sbatch` prints the time with no zone, and it was
   read in the app's own zone. It now runs with `SLURM_TIME_FORMAT=%s`, through

@@ -33,7 +33,7 @@ GEM
     language_server-protocol (3.17.0.6)
     lint_roller (1.1.0)
     logger (1.7.0)
-    mcp (1.12.0)
+    mcp (1.13.1)
       json_schemer (>= 2.4)
     mime-types (3.7.1)
       logger
@@ -59,7 +59,7 @@ GEM
       racc
     prism (2.1.0)
     public_suffix (6.0.2)
-    puma (8.1.4)
+    puma (8.2.0)
       nio4r (~> 2.0)
     racc (1.8.1)
     rack (3.2.9)
@@ -123,7 +123,7 @@ PLATFORMS
 DEPENDENCIES
   excon (< 1.7)
   json
-  mcp (~> 1.11)
+  mcp (~> 1.13)
   minitest (< 6)
   mocha
   ood_core (~> 0.31)
@@ -157,7 +157,7 @@ CHECKSUMS
   language_server-protocol (3.17.0.6) sha256=5ef2c0c138f8267e1bc631d3328347d354f96724b0af22f2c79516120443b7f0
   lint_roller (1.1.0) sha256=2c0c845b632a7d172cb849cc90c1bce937a28c5c8ccccb50dfd46a485003cc87
   logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
-  mcp (1.12.0) sha256=d5c987f571cae7c962083bbb7e192dff00b9a155a429ebd07390a0e8f7fc2937
+  mcp (1.13.1) sha256=3039afe5da1b4d76f222db2336eb91458495099ccb4bbc86e324e0d559ed4012
   mime-types (3.7.1) sha256=9b985a987dc09f3ff2c6ad9ca61a8f4eea7b75ff33c55c101ae7251198590064
   mime-types-data (3.2026.1129) sha256=8a0489384527c1c4823681887adfef088efab3dba08f4cbff977ed9adb86cfca
   minitest (5.27.0) sha256=2d3b17f8a36fe7801c1adcffdbc38233b938eb0b4966e97a6739055a45fa77d5
@@ -171,7 +171,7 @@ CHECKSUMS
   parser (3.3.14.0) sha256=62f8f76af7b919425ee2d811880e9dcb8011ab40bfd59970dfb583141697e58f
   prism (2.1.0) sha256=1c0a7c6dea0e93183390fb123f007564dbe663198e2f86ad87204151147601f3
   public_suffix (6.0.2) sha256=bfa7cd5108066f8c9602e0d6d4114999a5df5839a63149d3e8b0f9c1d3558394
-  puma (8.1.4) sha256=71859def3f0e055cd10307b608eb629b58d318b38af2e6fbb3aa6f8846c4b912
+  puma (8.2.0) sha256=236da0618bbdfeca3e386cbe62ec186f712ec6f1227a8569a531392dcd9f8fde
   racc (1.8.1) sha256=4a7f6929691dbec8b5209a0b373bc2614882b55fc5d2e447a21aaa691303d62f
   rack (3.2.9) sha256=8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460dcc
   rack-protection (4.2.2) sha256=0e75764dae462c4041544452ce568bb1f1ced556b791cd32ac479d0781065a99

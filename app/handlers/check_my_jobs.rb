@@ -18,7 +18,7 @@ module Handlers
   # so one slightly generous request isn't volunteered.
   module CheckMyJobs
     Result = Struct.new(:days, :looked_at, :capped, :clusters, :skipped, :items, :left_out, :sessions_left_out,
-                        keyword_init: true)
+                        :now, keyword_init: true)
 
     MAX_DAYS = 30
     MAX_ITEMS = 5
@@ -33,21 +33,36 @@ module Handlers
     # @param clusters [Array<OodCore::Cluster>] the site's clusters
     # @param cluster_id [String, nil] one cluster, or nil for every Slurm cluster the user can see
     # @param days [Integer, String, nil] how many days back to look; nil or blank for the default
+    # @param queue [Boolean] also read each cluster's jobs still to finish, into `now`
     # @return [Result]
-    def run(clusters:, user:, cluster_id: nil, days: Jobs::HISTORY_DAYS, include_sessions: false)
+    def run(clusters:, user:, cluster_id: nil, days: Jobs::HISTORY_DAYS, include_sessions: false, queue: false) # rubocop:disable Metrics/ParameterLists
       Jobs.require_user!(user)
       days = check_days(days)
       result = Result.new(days: days, looked_at: 0, capped: {}, clusters: [], skipped: [], items: [], left_out: 0,
-                          sessions_left_out: 0)
-      groups = targets(clusters, cluster_id).flat_map do |cluster|
+                          sessions_left_out: 0, now: {})
+      chosen = targets(clusters, cluster_id)
+      down = []
+      groups = chosen.flat_map do |cluster|
         look_at(cluster, user, days, include_sessions, result)
-      rescue AdapterError, NotSupportedError
+      rescue AdapterError, NotSupportedError => e
         # sacct's own words can name the site's internals; the cluster is
         # named and the rest still answer.
         result.skipped << "#{cluster.id}: #{SKIPPED}"
+        down << cluster if e.is_a?(SchedulerUnavailableError)
         []
       end
+      # A scheduler that just timed out is not waited on a second time.
+      chosen.each { |c| result.now[c.id.to_s] = down.include?(c) ? nil : in_queue(c, user) } if queue
       choose(groups.select(&:eligible?), result)
+    end
+
+    # The user's jobs the scheduler holds now that have not finished, from
+    # the same list list_jobs reads; nil when the queue can't be read.
+    def in_queue(cluster, user)
+      jobs = Handlers.with_adapter(cluster, 'list jobs') { cluster.job_adapter.info_where_owner(user) }
+      jobs.reject { |job| job.status.completed? }
+    rescue Error
+      nil
     end
 
     # The days a caller asked for, as a whole number within the limits;
@@ -97,7 +112,7 @@ module Handlers
 
     # The most recent `check_max_jobs` ids, and how many there were.
     def recent_ids(cluster, user, days)
-      ids = SlurmCommand.recent_job_ids(cluster.job_adapter, user, days)
+      ids = SlurmCommand.recent_job_ids(Handlers.job_adapter(cluster), user, days)
       [ids.first(OodApi::EfficiencySettings.for(cluster.id).check_max_jobs), ids.size]
     end
 

@@ -131,7 +131,7 @@ module OodApi
         end
         lines = result[:matches].map { |entry| match_line(entry) }
         notes = []
-        notes << truncated_note(order) if result[:truncated]
+        notes << truncated_note(result, order) if result[:truncated] && !ORDER_WORDS[order]
         notes << "#{result[:skipped]} directories could not be searched." if result[:skipped].positive?
         text_response([header(result, name, path, order), *lines, *notes].join("\n"))
       rescue ArgumentError => e
@@ -146,17 +146,29 @@ module OodApi
         text = "Found #{count} match(es) for #{McpText.safe_text(name)} under #{McpText.safe_text(path)}"
         text += ", #{ordered}" if ordered
         text += "; the first #{result[:matches].size} are shown" if result[:found] > result[:matches].size
-        text += ". #{truncated_note(order)}" if result[:truncated] && ordered
+        text += ". #{truncated_note(result, order)}" if result[:truncated] && ordered
         text
       end
 
-      # An ordered search that stopped early ranked only what it reached.
-      def self.truncated_note(order)
-        return 'The search stopped at its limit. A narrower directory would show more.' unless ORDER_WORDS[order]
+      LIMIT_WORDS = {
+        matches:     "The search stopped at #{Handlers::Files::FIND_MAX_RESULTS} matches.",
+        directories: "The search stopped after #{Handlers::Files::FIND_MAX_DIRECTORIES} directories; " \
+                     'directories whose names start with a dot are searched last.',
+        depth:       "Directories more than #{Handlers::Files::FIND_MAX_DEPTH} levels below the start were " \
+                     'not searched.'
+      }.freeze
 
-        'The search stopped at its limit before reaching every directory, so bigger or newer files may be ' \
-          'elsewhere, such as in directories whose names start with a dot, which are searched last. A ' \
-          'narrower directory is searched further.'
+      # Which limit cut the search short, so a reader knows what was left
+      # out, and what that means for the answer.
+      def self.truncated_note(result, order)
+        said = (result[:limits] || []).filter_map { |limit| LIMIT_WORDS[limit] }
+        said = ['The search stopped at its limit.'] if said.empty?
+        after = if ORDER_WORDS[order]
+                  'Bigger or newer files may be in what it did not reach; a narrower directory is searched further.'
+                else
+                  'A narrower directory would show more.'
+                end
+        [*said, after].join(' ')
       end
 
       # One match: a file with its size and when it last changed.

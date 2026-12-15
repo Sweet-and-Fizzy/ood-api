@@ -330,7 +330,7 @@ module Handlers
     def job_status(cluster, job_id)
       return 'unknown' unless cluster && Jobs.job_id?(job_id)
 
-      info = cluster.job_adapter.info(job_id)
+      info = Handlers.job_adapter(cluster).info(job_id)
       status = info.status.to_s
       return 'unknown' if status == 'undetermined' || status.empty?
 

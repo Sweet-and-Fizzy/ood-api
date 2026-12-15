@@ -84,6 +84,19 @@ class HandlersFilesFindTest < Minitest::Test
 
     assert_equal Handlers::Files::FIND_MAX_RESULTS, result[:matches].size
     assert result[:truncated]
+    assert_equal [:matches], result[:limits]
+  end
+
+  def test_a_search_cut_short_by_depth_says_so
+    deep = File.join(@dir, *Array.new(Handlers::Files::FIND_MAX_DEPTH + 1) { |i| "d#{i}" })
+    FileUtils.mkdir_p(deep)
+    FileUtils.touch(File.join(deep, 'deep.out'))
+
+    result = Handlers::Files.find(path: @dir, name: '*.out')
+
+    assert result[:truncated]
+    assert_equal [:depth], result[:limits]
+    refute_includes names(result), 'deep.out'
   end
 
   def write(rel, bytes, mtime: nil)
@@ -101,6 +114,23 @@ class HandlersFilesFindTest < Minitest::Test
 
     FileUtils.touch(File.join(only, 'm-last'))
     assert Handlers::Files.find(path: only, name: 'm-*')[:truncated], 'one match was left unlooked at'
+  end
+
+  # Exactly the limit of matches, then only files that don't match: nothing
+  # was missed, so nothing is said to be.
+  def test_files_left_that_cannot_match_do_not_count_as_stopping_short
+    only = File.join(@dir, 'only')
+    FileUtils.mkdir_p(only)
+    Handlers::Files::FIND_MAX_RESULTS.times { |i| FileUtils.touch(File.join(only, "m-#{i}")) }
+    ['x-1', 'x-2', 'x-3'].each { |name| FileUtils.touch(File.join(only, name)) }
+
+    result = Handlers::Files.find(path: only, name: 'm-*')
+
+    refute result[:truncated]
+    assert_empty result[:limits]
+
+    FileUtils.mkdir_p(File.join(only, 'zz-sub'))
+    assert Handlers::Files.find(path: only, name: 'm-*')[:truncated], 'a directory left could hold matches'
   end
 
   def test_largest_lists_only_files_biggest_first_from_every_subdirectory
