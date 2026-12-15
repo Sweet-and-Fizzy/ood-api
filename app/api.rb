@@ -434,8 +434,8 @@ module OodApi
     get '/api/v1/jobs/historic', tool: 'list_historic_jobs' do
       halt_bad_request('Missing cluster parameter') unless params[:cluster] && !params[:cluster].empty?
 
-      jobs, cluster, left_out = Handlers::Audit.log(op: 'list_historic_jobs', user: current_user, source: 'rest',
-                                                    cluster: params[:cluster]) do
+      jobs, cluster, left_out, days_read = Handlers::Audit.log(op: 'list_historic_jobs', user: current_user,
+                                                               source: 'rest', cluster: params[:cluster]) do
         Handlers::Jobs.historic(
           clusters:   self.class.clusters,
           cluster_id: params[:cluster],
@@ -445,6 +445,7 @@ module OodApi
       end
       body = { data: jobs.map { |j| job_json(j, cluster) } }
       body[:left_out] = left_out if left_out.positive?
+      body[:days_read] = days_read if days_read
       body.to_json
     end
 
@@ -642,6 +643,15 @@ module OodApi
       end
       { data: { matches:   result[:matches].map { |entry| file_json(entry) }, found: result[:found],
                 truncated: result[:truncated], limits: result[:limits], skipped: result[:skipped] } }.to_json
+    end
+
+    # Facts about a file without its content; see Handlers::Files.info.
+    get '/api/v1/files/info', tool: 'file_info' do
+      path = path_param!
+      result = Handlers::Audit.log(op: 'file_info', user: current_user, source: 'rest', path: path) do
+        Handlers::Files.info(path: path)
+      end
+      { data: result }.to_json
     end
 
     # Create file or directory
@@ -947,7 +957,9 @@ module OodApi
         end
         { name: json_safe(found.name), versions: versions }
       end
-      { modules: modules, more: result[:more], unlisted: result[:unlisted] }
+      json = { modules: modules, more: result[:more], unlisted: result[:unlisted] }
+      json[:nearest] = result[:nearest].map { |n| json_safe(n) } if result[:nearest]
+      json
     end
 
     def usage_json(usage)

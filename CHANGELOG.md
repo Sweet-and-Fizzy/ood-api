@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   job's `#SBATCH` memory lines from the kept copy, as they already do from the
   script file of a job submitted by hand.
 
+- `file_info` (`GET /api/v1/files/info`), a read tool, describes a file
+  without reading it out: whether it exists, its kind, size, mode, whether it
+  is executable and when it last changed, and for a file whether it holds text
+  and its SHA-256. A client can show what a write would replace, including
+  for a binary file, which `read_file` cannot return intact. It is off where
+  the Dashboard turns downloads off, as `read_file` is.
+
 - A `find_files` search cut short says which limit it reached: 100 matches,
   500 directories, or directories more than 8 levels down.
   `GET /api/v1/files/find` gives the same as `limits`.
@@ -70,6 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `find_files` matches ASCII letters in the name in either case, so `*Cell*growth*` finds
+  `cell-growth.csv`.
+- When `list_software` finds no module by the name asked, it lists the
+  installed module names closest to it, or every name when there are no more
+  than 20, so an assistant can suggest one listed under another name.
+  `GET /api/v1/software` gives them as `nearest`.
+- `get_project` says that `list_files` on the project's directory shows its
+  files, where `list_files` may read that directory.
+
 - `check_my_jobs` ends with the jobs still queued or running on each cluster
   it looked at, with why each waiting job is waiting and when Slurm expects it
   to start. It looked only at finished jobs, so asked how someone's jobs were
@@ -94,6 +110,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools give times, rather than a zone abbreviation.
 
 ### Fixed
+
+- Job history and `check_my_jobs` work at sites that cap how many days one
+  accounting query may cover, such as OSC's 30 days. A range the cluster
+  refuses is read a week at a time, newest first, and put back in
+  submission order, with a job seen twice kept from the newer week. If an
+  older week fails, the answer says how many recent days it covers
+  (`days_read` over REST), and a cluster that refuses even a week says so.
+  Lookups by job id were never affected.
 
 - A cluster whose job adapter can't be built, because its adapter can't be
   loaded (such as the `adapter: localhost` cluster in some demo images) or

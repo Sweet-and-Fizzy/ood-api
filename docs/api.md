@@ -821,6 +821,12 @@ GET /api/v1/jobs/historic?cluster=:cluster_id[&days=:days]
 At most the 5000 most recent jobs are listed. When there were more, the
 response carries `left_out`, the number of earlier jobs not listed.
 
+Some sites cap how many days one accounting query may cover. When the
+cluster refuses the range asked for, it is read a week at a time. If an
+older week then fails, the response carries `days_read`, the number of
+recent days the list covers. A cluster that refuses even a week answers
+501 with a message saying so.
+
 **Response:**
 ```json
 {
@@ -1104,6 +1110,40 @@ curl -H "Authorization: Bearer $TOKEN" \
 - 403 - Path outside the allowed roots, or on the sensitive-path deny-list
 - 404 - Path not found
 
+#### File Info
+
+Describes a file without its content. The path is held to the same allowed
+directories and deny list as reading a file, and the user's own links are
+followed as every file operation follows them. A file that keeps changing
+while it is looked at, such as a job's output being written, is refused with
+503 rather than described by facts from two moments.
+
+```
+GET /api/v1/files/info?path=:path
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "exists": true,
+    "type": "file",
+    "size": 1832,
+    "mode": "0644",
+    "executable": false,
+    "modified": "2026-12-14T19:02:11Z",
+    "binary": false,
+    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  }
+}
+```
+
+`type` is `file`, `directory` or `other`. `binary` and `sha256` are given for
+files only. A file is `binary` when it holds a NUL byte or is not valid UTF-8;
+for a file larger than `OOD_API_MAX_FILE_READ` only its first 8 KB are
+judged, and `sha256` is left out. A path with nothing at it gives
+`{"exists": false}`. A denied path is refused as it is for reading.
+
 #### Read File
 
 Read the contents of a file.
@@ -1151,7 +1191,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
 
 **Parameters:**
 - `path` (query, required) - Directory to search
-- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
+- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, with ASCII letters in either case, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
 - `order` (query, optional) - `largest` or `newest`. Lists only files, biggest or most recently modified first, such as `name=*&order=largest` for the biggest files under `path`. The search does not stop at the first matches: it goes on up to its directory and depth limits and keeps the first matches in that order.
 
 **Response:**
@@ -1762,7 +1802,9 @@ rest, up to 40 module names; `more` counts the names past that. Versions are
 newest first. Each entry in `prerequisites` is a set of modules that must be
 loaded first; any one set will do. `unlisted` names the clusters whose module
 list could not be read. A name that matches nothing returns an empty
-`modules` list.
+`modules` list and adds `nearest`, up to 20 installed module names, the
+closest spelling first, so a module listed under another name can still be
+found.
 
 **Errors:**
 - 400 - `name` is not valid UTF-8

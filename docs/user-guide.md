@@ -262,7 +262,7 @@ and Cursor — including auto-refreshing tokens — is in
 
 ### 3.2 Available tools
 
-Up to 31 tools, grouped by area, required parameters in **bold**. A site
+Up to 32 tools, grouped by area, required parameters in **bold**. A site
 chooses which to enable: by default only the ones that list and read, with job
 submission and file writes turned on separately. Your client shows the ones
 your site offers. Chatting
@@ -358,6 +358,7 @@ from establishing access that outlasts the conversation.
 | `list_files` | **path** | List a directory, with each file's size and when it last changed | `GET /api/v1/files` |
 | `find_files` | **path**, **name**, optional `order` | Find files by name under a directory, such as every `*.out` file in a project, with each file's size and when it was last modified. The name is a pattern of at most 255 bytes, whose `{a,b}` groups expand to at most 64 patterns. `order` is `largest` or `newest`, for the biggest or most recently modified files the search reaches within its limits | `GET /api/v1/files/find` |
 | `read_file` | **path**, optional `max_size` | Read a file | `GET /api/v1/files/content` |
+| `file_info` | **path** | Describe a file without reading it out: whether it exists, its kind, size, mode and last change, and for a file whether it holds text and its SHA-256 | `GET /api/v1/files/info` |
 | `write_file` | **path**, **content**, optional `append` | Write or append | `PUT /api/v1/files` |
 | `create_directory` | **path** | Make a directory | `POST /api/v1/files?type=directory` |
 | `delete_file` | **path**, optional `recursive` | Delete a file or directory | `DELETE /api/v1/files` |

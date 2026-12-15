@@ -112,12 +112,19 @@ module OodApi
         text_response(ProjectText.unavailable(e))
       end
 
+      # Said only where list_files would read the directory.
+      def self.listing_hint(project)
+        return '' unless project.listable && enabled?('list_files')
+
+        " (list_files on it shows the project's files)"
+      end
+
       def self.render(details)
         p = details.project
         head = "#{ProjectText.name(p.name)} (id #{ProjectText.name(p.id)}), page #{p.page}"
         return [head, "This project is #{ProjectText.text(p.problem)}."] if p.problem
 
-        lines = [ProjectText::FROM_FILES, head, "Directory: #{ProjectText.text(p.directory)}"]
+        lines = [ProjectText::FROM_FILES, head, "Directory: #{ProjectText.text(p.directory)}#{listing_hint(p)}"]
         lines << "Description: #{ProjectText.text(p.description)}" unless p.description.empty?
         lines + launcher_lines(details) + job_lines(details)
       end
