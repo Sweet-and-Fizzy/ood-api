@@ -725,7 +725,7 @@ class CheckSubmitJobToolTest < Minitest::Test
                                                        nodes: 'gpu01', processors: 4))
 
     refute content[:isError]
-    assert_match(/\ASlurm would accept this job now\. Slurm's current estimate: start 2026-12-04 14:20 .*, /,
+    assert_match(/\ASlurm would accept this job now\. Slurm's current estimate: start 2026-12-04 14:20 [+-]\d{4}, /,
                  content[:content].first[:text])
     assert_match(/, partition gpu, nodes gpu01, 4 processors\.\z/, content[:content].first[:text])
     assert_equal({ slurm: 'accept', start_time: '2026-12-04T14:20:00-05:00', partition: 'gpu', nodes: 'gpu01',

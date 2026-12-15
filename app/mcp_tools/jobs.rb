@@ -494,7 +494,7 @@ module OodApi
       def self.text(result)
         return "Slurm would refuse this job now: #{result.reason}" if result.verdict == :refuse
 
-        estimate = [("start #{result.start_time.strftime('%Y-%m-%d %H:%M %Z')}" if result.start_time),
+        estimate = [("start #{result.start_time.strftime('%Y-%m-%d %H:%M %z')}" if result.start_time),
                     ("partition #{result.partition_name}" if result.partition_name),
                     ("nodes #{result.nodes}" if result.nodes),
                     ("#{result.processors} processors" if result.processors)].compact

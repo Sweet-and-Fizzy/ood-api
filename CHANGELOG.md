@@ -9,12 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `find_files` search cut short says which limit it reached: 100 matches,
+  500 directories, or directories more than 8 levels down.
+  `GET /api/v1/files/find` gives the same as `limits`.
+- MCP clients see ood-api's release as the server's version, where they saw
+  the mcp gem's default, 0.1.0.
+
 - `rest` and `mcp` (`OOD_API_REST`, `OOD_API_MCP`) take `read_only`, which
   serves outside clients the `read` tools only while programs on the portal
   host keep every tool the site turned on. `/health` gives each surface as
   `true`, `false` or `"read_only"` and lists each one's tools under
   `tools_by_surface`.
-
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and
@@ -48,7 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every path, which took a 500-directory search from about 4 seconds to
   under 1.
 - `find_files` says its search stopped short when it reached its match limit
-  partway through the last directory it read. It had said nothing.
+  with entries left that could have matched. It had said nothing.
+- `check_submit_job` gives its start estimate with a UTC offset, as the file
+  tools give times, rather than a zone abbreviation.
 
 ### Fixed
 

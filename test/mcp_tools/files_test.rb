@@ -323,7 +323,25 @@ class FindFilesToolNoteTest < Minitest::Test
 
     first = text.lines.first
     assert_includes first, 'Found at least 300 match(es) for * under /tmp, biggest first; the first 0 are shown. '
-    assert_includes first, 'so bigger or newer files may be elsewhere'
+    assert_includes first, 'Bigger or newer files may be in what it did not reach'
+  end
+
+  # A search cut short by depth says so, rather than blaming the directory
+  # limit and pointing at hidden directories it did search.
+  def test_a_cut_short_search_names_the_limit_it_hit
+    Handlers::Files.stubs(:find).returns({ matches: [], found: 41, truncated: true, limits: [:depth], skipped: 0 })
+
+    text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*',
+                              order: 'largest').to_h[:content].first[:text]
+
+    assert_includes text, 'Directories more than 8 levels below the start were not searched.'
+    refute_includes text, 'start with a dot'
+
+    Handlers::Files.stubs(:find).returns({ matches: [], found: 7, truncated: true, limits: [:directories], skipped: 0 })
+    text = FindFilesTool.call(server_context: nil, path: '/tmp', name: '*').to_h[:content].first[:text]
+
+    assert_includes text, 'The search stopped after 500 directories; directories whose names start with a dot ' \
+                          'are searched last. A narrower directory would show more.'
   end
 
   def test_an_unknown_order_is_a_tool_error

@@ -21,4 +21,9 @@ docker/
 docs/proposals/
 docs/superpowers/
 review-*.md
+review-*.pdf
+docs/review-*.pdf
 ISSUE-DRAFT-*.md
+
+# Notes review agents keep in the repo
+.claude/agent-memory/
