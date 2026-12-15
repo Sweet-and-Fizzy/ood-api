@@ -93,7 +93,7 @@ class ListJobsToolTest < Minitest::Test
     refute_includes text, 'list_historic_jobs'
     @cluster.stubs(:job_config).returns({ adapter: 'slurm' })
 
-    OodApi::Capabilities.stubs(:enabled?).with('list_historic_jobs').returns(false)
+    OodApi::Capabilities.stubs(:enabled?).with('list_historic_jobs', :mcp).returns(false)
     text = ListJobsTool.call(server_context: nil, cluster_id: 'cluster1').to_h[:content].first[:text]
     refute_includes text, 'list_historic_jobs'
   end
@@ -1031,7 +1031,8 @@ class JobEfficiencyToolsTest < Minitest::Test
 
       assert_includes text, 'a resubmit with a change is the next step'
       assert_includes text, 'the script can be edited'
-      assert_includes text, 'when the user agrees, call submit_job or the file tools'
+      assert_includes text, 'and submit_job or the file tools are offered'
+      assert_includes text, 'when the user agrees, call them'
       refute_match(/offer to do it|behind their approval/, text)
     end
   end

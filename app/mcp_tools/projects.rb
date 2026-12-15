@@ -114,7 +114,7 @@ module OodApi
 
       # Said only where list_files would read the directory.
       def self.listing_hint(project)
-        return '' unless project.listable && Capabilities.enabled?('list_files')
+        return '' unless project.listable && enabled?('list_files')
 
         " (list_files on it shows the project's files)"
       end

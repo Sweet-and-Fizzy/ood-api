@@ -350,8 +350,10 @@ module OodApi
                 'disabled'
               end
       status 503 if problems.any?
-      { status: state, rest: Capabilities.rest?, mcp: Capabilities.mcp?, local: Capabilities.local?,
-        tools: Capabilities.enabled_tools.to_a.sort, app_tokens: AppAuth.enabled?,
+      { status: state, rest: Capabilities.health_mode(:rest), mcp: Capabilities.health_mode(:mcp),
+        local: Capabilities.health_mode(:local), tools: Capabilities.site_tools.to_a.sort,
+        tools_by_surface: Capabilities::SURFACES.to_h { |s| [s, Capabilities.enabled_tools(s).to_a.sort] },
+        app_tokens: AppAuth.enabled?,
         file_access: Handlers::Files.access_mode, from_environment: Capabilities.from_environment,
         settings: SiteConfig.settings_source, env: SiteConfig.env_source,
         problems: problems }.to_json
@@ -770,7 +772,7 @@ module OodApi
 
     # Refuses the request unless the site has turned `tool` on.
     def require_tool!(tool)
-      return true if Capabilities.enabled?(tool)
+      return true if Capabilities.enabled?(tool, :rest)
 
       Handlers::Audit.emit_event(op: tool, user: current_user, source: 'rest', status: 'disabled',
                                  path: request.path_info)

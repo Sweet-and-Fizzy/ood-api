@@ -65,7 +65,7 @@ class ProjectToolsTest < Minitest::Test
 
     P.stubs(:get).returns(P::Details.new(project: a_project, launchers: [], jobs: [], more_jobs: 0))
     OodApi::Capabilities.stubs(:enabled?).returns(true)
-    OodApi::Capabilities.stubs(:enabled?).with('list_files').returns(false)
+    OodApi::Capabilities.stubs(:enabled?).with('list_files', :mcp).returns(false)
     refute_includes text(GetProjectTool.call(server_context: nil, project_id: 'abc12345')), 'list_files'
   end
 
