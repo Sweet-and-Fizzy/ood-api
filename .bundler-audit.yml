@@ -1,0 +1,12 @@
+---
+# Advisories bundler-audit is told to pass over, each with why it is
+# accepted for now. Remove an entry once the gem can be updated.
+ignore:
+  # excon forwards sensitive headers when a server redirects it to another
+  # host. The fix, 1.9.0, needs Ruby 3.3, and ood-api still supports the
+  # Ruby 3.1 and 3.2 that OOD 3.x runs. excon comes in only through
+  # fog-openstack, which ood_core uses only in its Coder adapter, to reach
+  # the OpenStack identity service a site configures for a Coder cluster.
+  # A request goes only to that site-chosen service, so the header leak
+  # needs the site's own service to redirect elsewhere.
+  - GHSA-h8qf-v835-mx7g
