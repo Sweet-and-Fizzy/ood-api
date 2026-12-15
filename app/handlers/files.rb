@@ -259,6 +259,7 @@ module Handlers
         @skipped = 0
         @searched = 0
         @truncated = false
+        @limits = []
       end
 
       # Hidden directories, and everything below them, are searched after
@@ -273,12 +274,17 @@ module Handlers
           entries = entries_of(dir, depth)
           entries&.each { |entry| visit(entry, depth, hidden_below?(dir)) }
         end
-        @truncated ||= !done?
+        stop_short unless done?
         keep_first if @order
-        { matches: @matches.first(FIND_MAX_RESULTS), found: @found, truncated: @truncated, skipped: @skipped }
+        { matches: @matches.first(FIND_MAX_RESULTS), found: @found, truncated: @truncated, limits: @limits.uniq,
+          skipped: @skipped }
       end
 
       private
+
+      def stop_short
+        stopped(enough_matches? ? :matches : :directories)
+      end
 
       def done?
         @queue.empty? && @hidden.empty?
@@ -286,6 +292,12 @@ module Handlers
 
       def hidden_below?(dir)
         @hidden_dirs.key?(dir)
+      end
+
+      # Which limit cut the search short: :matches, :directories or :depth.
+      def stopped(limit)
+        @truncated = true
+        @limits << limit
       end
 
       def full?
@@ -304,10 +316,7 @@ module Handlers
       end
 
       def collect(entry)
-        return if @order && !entry.stat.file?
-
-        base = entry.basename.to_s
-        return unless base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
+        return unless match?(entry)
 
         @matches << entry
         @found += 1
@@ -334,23 +343,35 @@ module Handlers
         nil
       end
 
+      def match?(entry)
+        return false if @order && !entry.stat.file?
+
+        base = entry.basename.to_s
+        base.valid_encoding? && @patterns.any? { |pattern| File.fnmatch?(pattern, base) }
+      end
+
       def visit(entry, depth, hidden)
-        # An entry left unlooked at means the search stopped short.
-        return @truncated = true if enough_matches?
+        # Past the limit, the search stopped short only if this entry would
+        # have matched or is a directory that might hold matches.
+        return stopped_at_matches(entry) if enough_matches?
 
         collect(entry)
         return unless entry.directory?
+        return stopped(:depth) unless depth < FIND_MAX_DEPTH
 
-        if depth < FIND_MAX_DEPTH
-          dir = entry.path.to_s
-          if hidden || entry.basename.to_s.start_with?('.')
-            @hidden_dirs[dir] = true
-            @hidden << [dir, depth + 1]
-          else
-            @queue << [dir, depth + 1]
-          end
+        enqueue(entry.path.to_s, depth + 1, hidden || entry.basename.to_s.start_with?('.'))
+      end
+
+      def stopped_at_matches(entry)
+        stopped(:matches) if entry.directory? || match?(entry)
+      end
+
+      def enqueue(dir, depth, hidden)
+        if hidden
+          @hidden_dirs[dir] = true
+          @hidden << [dir, depth]
         else
-          @truncated = true
+          @queue << [dir, depth]
         end
       end
     end
