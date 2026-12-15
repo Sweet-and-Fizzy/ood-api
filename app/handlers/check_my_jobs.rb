@@ -97,7 +97,7 @@ module Handlers
 
     # The most recent `check_max_jobs` ids, and how many there were.
     def recent_ids(cluster, user, days)
-      ids = SlurmCommand.recent_job_ids(cluster.job_adapter, user, days)
+      ids = SlurmCommand.recent_job_ids(Handlers.job_adapter(cluster), user, days)
       [ids.first(OodApi::EfficiencySettings.for(cluster.id).check_max_jobs), ids.size]
     end
 

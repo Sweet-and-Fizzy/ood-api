@@ -56,6 +56,17 @@ class ReadToolsApiTest < Minitest::Test
     assert_equal({ 'you_can_submit' => true, 'accounts' => ['chem'] }, by_name['chem']['access'])
   end
 
+  # A cluster whose adapter can't be loaded is an adapter error naming the
+  # cluster, not the internal error a LoadError used to become.
+  def test_an_adapter_that_cannot_load_is_an_adapter_error
+    @cluster.stubs(:job_adapter).raises(LoadError, "Could not load 'localhost'.")
+
+    get '/api/v1/accounts', cluster: 'hpc'
+
+    assert_equal 503, last_response.status
+    assert_includes last_response.body, "Cluster 'hpc' has an unsupported or misconfigured job adapter"
+  end
+
   # The tool switched off at the site: the route refuses before any handler runs.
   def assert_gated(tool, path)
     ENV['OOD_API_DISABLE'] = tool

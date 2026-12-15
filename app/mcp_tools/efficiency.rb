@@ -247,7 +247,7 @@ module OodApi
           return @found[partition] if @found.key?(partition)
 
           @found[partition] = megabytes(partition, 'MaxMemPerNode') ||
-                              Handlers::SlurmCommand.node_memory_mb(@cluster.job_adapter, partition)
+                              Handlers::SlurmCommand.node_memory_mb(Handlers.job_adapter(@cluster), partition)
         end
 
         # In seconds; nil for UNLIMITED or a value not understood.

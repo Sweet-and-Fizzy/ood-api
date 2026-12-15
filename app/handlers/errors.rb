@@ -81,14 +81,29 @@ module Handlers
     UNAVAILABLE_PATTERNS.any? { |p| p.match?(text) }
   end
 
+  # The cluster's job adapter. One that can't be built becomes an
+  # AdapterError naming the cluster: an adapter file that can't be loaded
+  # raises LoadError, which isn't a StandardError and would pass every
+  # ordinary rescue, and a missing or unknown adapter name raises one of
+  # ood_core's own errors, which no handler maps.
+  def self.job_adapter(cluster)
+    cluster.job_adapter
+  rescue LoadError, OodCore::Error => e
+    raise AdapterError, unloadable(cluster, e)
+  end
+
+  def self.unloadable(cluster, error)
+    "Cluster '#{cluster.id}' has an unsupported or misconfigured job adapter: #{error.message}"
+  end
+
   def self.with_adapter(cluster, operation)
     yield
-  rescue *PASSTHROUGH_ERRORS
+  rescue *PASSTHROUGH_ERRORS, AdapterError
     raise
   rescue NotImplementedError => e
     raise NotSupportedError, "#{operation} is not supported by the '#{cluster.id}' adapter: #{e.message}"
   rescue LoadError => e
-    raise AdapterError, "Cluster '#{cluster.id}' has an unsupported or misconfigured job adapter: #{e.message}"
+    raise AdapterError, unloadable(cluster, e)
   rescue StandardError => e
     raise SchedulerUnavailableError, "Failed to #{operation}: #{e.message}" if unavailable?(e.message)
 
