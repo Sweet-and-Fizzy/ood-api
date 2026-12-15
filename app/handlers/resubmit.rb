@@ -435,7 +435,11 @@ module Handlers
     def rerun_rows(cluster, name)
       SlurmCommand.recent_rows(Handlers.job_adapter(cluster), OodApi::ProcessUser.name, WINDOW_DAYS, RERUN_FIELDS,
                                name: name)
-    rescue AdapterError
+    rescue AdapterError => e
+      if Jobs.too_wide?(e)
+        raise Refused.new('unsupported', 'This cluster\'s accounting does not answer for a week at a time, so ' \
+                                         'reruns can\'t be counted; use submit_job')
+      end
       raise unless SlurmCommand.recent_rows(Handlers.job_adapter(cluster), OodApi::ProcessUser.name, 1, ['JobID'],
                                             name: name)
 

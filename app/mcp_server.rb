@@ -95,6 +95,7 @@ module OodApi
     parts = ['list clusters, discover accounts and queues, check cluster utilization, view jobs and job history, ' \
              'list and read files, and query environment variables']
     parts << 'submit, cancel, hold and release jobs' if Capabilities.enabled?('submit_job', surface)
+    parts << 'run finished jobs again with more resources' if Capabilities.enabled?('resubmit_job', surface)
     parts << 'write files, create directories and delete files' if Capabilities.enabled?('write_file', surface)
     launchers = if Capabilities.enabled?('open_launcher', surface)
                   'open_launcher only gives the page where the user submits a launcher; it submits nothing, so ' \

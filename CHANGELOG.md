@@ -9,31 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `get_job` gives the job's state and size as structured content as well:
-  `name`, `state`, `native_state`, `elapsed_seconds`, `nodes`, `cpus`, `gpus`
-  and `array`, each null where the scheduler gives none. Nodes and GPUs are the
-  job's totals, however the GPUs were asked for. With `brief: true` it gives
-  only the summary, without reading the job's files or looking for
-  reservations and findings.
-
 - `resubmit_job` runs one of the user's finished Slurm jobs again with more
-  time, memory, CPUs, tasks, nodes or GPUs, and nothing else changed. It
-  reruns jobs submitted with `submit_job`, from the copy kept then, and jobs
-  submitted other ways (the Dashboard, sbatch in a terminal) where Slurm keeps
-  job scripts and submit lines. Where Slurm keeps job scripts, the script must
-  match Slurm's copy. A job submitted from a terminal reruns without that
-  terminal's environment, which Slurm doesn't keep, and the result says so.
+  time, memory, CPUs, tasks, nodes or GPUs, and nothing else changed. It reruns
+  jobs submitted with `submit_job`, from the copy kept then, and jobs submitted
+  other ways (the Dashboard, sbatch in a terminal) where Slurm keeps job scripts
+  and submit lines. Where Slurm keeps job scripts, the script must match Slurm's
+  copy. A job submitted from a terminal reruns without that terminal's
+  environment, which Slurm doesn't keep, and the result says so.
   `check_resubmit_job` shows what would run, including the script, after every
   check a submission makes, and gives a `plan_id` that `resubmit_job` needs, so
   what runs is what was shown.
 
-  Each change, and the core-hours and GPU-hours reserved, are at most twice
-  the job's, within what its partition allows. Jobs alike, with the same name
-  in the same directory, are rerun at most three times a week, counted from
-  Slurm's accounting, and not while an earlier rerun is queued or running. A
-  site can lower the count and cap one rerun's core-hours and GPU-hours in a
-  `resubmit` section of `config.yml`. Arrays, heterogeneous jobs, jobs that
-  waited on others and jobs with no time limit are refused.
+  Each change, and the core-hours and GPU-hours reserved, are at most twice the
+  job's, within what its partition allows. Jobs alike, with the same name in the
+  same directory, are rerun at most three times a week, counted from Slurm's
+  accounting, and not while an earlier rerun is queued or running. A site can
+  change the count, from 0 to 10, and cap one rerun's core-hours and GPU-hours
+  in a `resubmit` section of `config.yml`; a value that can't be used, or a name
+  it doesn't know, makes the limit stricter, never looser. Arrays, heterogeneous
+  jobs, jobs that waited on others and jobs with no time limit are refused.
 
 - Each job submitted through this app is kept: its script and what it was
   submitted with (working directory, output and error paths, queue, account,
@@ -45,76 +39,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   job's `#SBATCH` memory lines from the kept copy, as they already do from the
   script file of a job submitted by hand.
 
-- `file_info` (`GET /api/v1/files/info`), a read tool, describes a file
-  without reading it out: whether it exists, its kind, size, mode, whether it
-  is executable and when it last changed, and for a file whether it holds text
-  and its SHA-256. A client can show what a write would replace, including
-  for a binary file, which `read_file` cannot return intact. It is off where
-  the Dashboard turns downloads off, as `read_file` is.
-
-- A `find_files` search cut short says which limit it reached: 100 matches,
-  500 directories, or directories more than 8 levels down.
-  `GET /api/v1/files/find` gives the same as `limits`.
-- MCP clients see ood-api's release as the server's version, where they saw
-  the mcp gem's default, 0.1.0.
-
 - `rest` and `mcp` (`OOD_API_REST`, `OOD_API_MCP`) take `read_only`, which
   serves outside clients the `read` tools only while programs on the portal
   host keep every tool the site turned on. `/health` gives each surface as
   `true`, `false` or `"read_only"` and lists each one's tools under
   `tools_by_surface`.
+
+- `check_my_jobs` ends with the jobs still queued or running on each cluster
+  it looked at, with why each waiting job is waiting and when Slurm expects it
+  to start.
+
+- `get_job` gives the job's state and size as structured content as well:
+  `name`, `state`, `native_state`, `elapsed_seconds`, `nodes`, `cpus`, `gpus`
+  and `array`, each null where the scheduler gives none. Nodes and GPUs are the
+  job's totals, however the GPUs were asked for. With `brief: true` it gives
+  only the summary, without reading the job's files or looking for
+  reservations and findings.
+
+- `file_info` (`GET /api/v1/files/info`), a read tool, describes a file
+  without returning its contents: whether it exists, its kind, size, mode,
+  whether it is executable and when it last changed, and for a file whether it
+  holds text and its SHA-256. A client can show what a write would replace,
+  including for a binary file, which `read_file` cannot return intact. It is
+  off where the Dashboard turns downloads off, as `read_file` is.
+
+- `list_files` and `find_files` give each file's size, in units such as KB
+  and GB, and when it was last modified, with its UTC offset.
+
+- `find_files` takes `order`, `largest` or `newest`, to list only files,
+  biggest or most recently modified first. It searches on past the first
+  matches, up to its directory and depth limits, and says how many files
+  matched. `GET /api/v1/files/find` takes the same `order` and gives the count
+  as `found`.
+
+- A `find_files` search cut short says so before the list, and which limit it
+  reached: 100 matches with entries left that could have matched, 500
+  directories, or directories more than 8 levels down. With `order`, it adds
+  that bigger or newer files may be elsewhere. `GET /api/v1/files/find` gives
+  the same as `limits`.
+
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and
   `cancelled`), `turned_off`, `not_supported`, `unavailable`, `invalid`,
   `disabled` or `failed`. `POST /api/v1/jobs/test` adds the same `kind`,
-  `job_id` and `cancelled` to the errors from the check itself. A cluster
-  whose job adapter cannot be loaded is now one of these errors, 422 with the
-  kind `failed`, where it was a 500.
+  `job_id` and `cancelled` to the errors from the check itself.
 
-- `list_files` and `find_files` give each file's size, in units such as KB
-  and GB, and when it was last modified, with its UTC offset. An assistant could
-  not see sizes before, so it could not answer which files are biggest.
-- `find_files` takes `order`, `largest` or `newest`, to list only files,
-  biggest or most recently modified first. It searches on past the first
-  matches, up to its directory and depth limits, and says how many files
-  matched. When it reaches a limit first, it says so before the list, and
-  that bigger or newer files may be elsewhere. `GET /api/v1/files/find` takes the same
-  `order` and gives the count as `found`.
+- MCP clients see ood-api's release as the server's version, where they saw
+  the mcp gem's default, 0.1.0.
 
 ### Changed
 
-- `find_files` matches ASCII letters in the name in either case, so `*Cell*growth*` finds
-  `cell-growth.csv`.
+- New tools join the groups a site already turns on: `resubmit_job` and
+  `check_resubmit_job` are in `jobs`, and `file_info` is in `read`. A site that
+  turns on `jobs` but disables `submit_job`, or disables `read_file`, should
+  add the new names to `disable` if it means them off too.
+- `find_files` matches ASCII letters in the name in either case, so
+  `*Cell*growth*` finds `cell-growth.csv`.
+- `find_files` searches directories whose names start with a dot, such as
+  `.conda` and `.cache`, after the others, so a search of a home directory
+  reaches the user's own directories before caches and package libraries use
+  up its 500-directory limit. Searches are also faster: a 500-directory search
+  takes under a second, where it took about 4.
 - When `list_software` finds no module by the name asked, it lists the
   installed module names closest to it, or every name when there are no more
   than 20, so an assistant can suggest one listed under another name.
   `GET /api/v1/software` gives them as `nearest`.
 - `get_project` says that `list_files` on the project's directory shows its
   files, where `list_files` may read that directory.
-
-- `check_my_jobs` ends with the jobs still queued or running on each cluster
-  it looked at, with why each waiting job is waiting and when Slurm expects it
-  to start. It looked only at finished jobs, so asked how someone's jobs were
-  doing it never mentioned one still waiting.
 - When a finished job's output or error file is not there, `get_job` says so
   on that file's own line, where it was a separate line after the job's details.
-
 - `get_job` and `check_my_jobs` suggest a resubmit or an edited script only
-  when `submit_job` or the file tools are offered to the same client.
-
-- `find_files` searches directories whose names start with a dot, such as
-  `.conda` and `.cache`, after the others, so a search of a home directory
-  reaches the user's own directories before caches and package libraries use
-  up its 500-directory limit. Searches are also faster: where the
-  sensitive-file rules' names really are is worked out once per search and
-  checked for changes at each directory, rather than worked out again for
-  every path, which took a 500-directory search from about 4 seconds to
-  under 1.
-- `find_files` says its search stopped short when it reached its match limit
-  with entries left that could have matched. It had said nothing.
-- `check_submit_job` gives its start estimate with a UTC offset, as the file
-  tools give times, rather than a zone abbreviation.
+  when `resubmit_job`, `submit_job` or the file tools are offered to the same
+  client.
 
 ### Fixed
 
@@ -129,18 +126,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A cluster whose job adapter can't be built, because its adapter can't be
   loaded (such as the `adapter: localhost` cluster in some demo images) or
   its configuration names none or an unknown one, gives a tool error naming
-  the cluster from every tool that asks its scheduler. `list_accounts`,
-  `list_queues` and others had failed the whole MCP request, and REST
-  answered with an internal error. `check_my_jobs` lists the cluster as
-  skipped rather than failing, and session and project listings show its
-  jobs' status as unknown.
+  the cluster from every tool that asks its scheduler, and `check_submit_job`
+  gives it the kind `failed`. `list_accounts`, `list_queues` and others had
+  failed the whole MCP request, and REST answered with an internal error.
+  `check_my_jobs` lists the cluster as skipped rather than failing, and
+  session and project listings show its jobs' status as unknown.
+
 - `check_submit_job`'s start estimate is right on a cluster whose submit host
-  is in another time zone. `sbatch` prints the time with no zone, and it was
-  read in the app's own zone. It now runs with `SLURM_TIME_FORMAT=%s`, through
-  `env` on the submit host when there is one, and gives seconds since 1970. A
-  site whose own `SLURM_TIME_FORMAT` was not an ISO time had no start time at
-  all. A site that limits what may run over its submit host's ssh connection
-  has to allow `env SLURM_TIME_FORMAT=%s` before `sbatch`.
+  is in another time zone, and is given with a UTC offset, as the file tools
+  give times. `sbatch` printed the time with no zone, and it was read in the
+  app's own zone; `sbatch` is now run with `SLURM_TIME_FORMAT=%s`, through
+  `env` on the submit host when there is one. A site whose own
+  `SLURM_TIME_FORMAT` was not an ISO time had no start time at all. A site
+  that limits what may run over its submit host's ssh connection has to allow
+  `env SLURM_TIME_FORMAT=%s` before `sbatch`.
 
 ## [0.7.0] - 2026-12-04
 

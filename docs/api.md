@@ -593,7 +593,7 @@ per task, tasks, nodes or GPUs changed. The script and options come from the
 copy kept when the job was submitted through this API, or, for a job
 submitted another way, from Slurm's own records where the site keeps job
 scripts (`AccountingStoreFlags=job_script`) and Slurm records submit lines
-(20.11 and later). A submit line with an option this doesn't read, script
+(21.08 and later). A submit line with an option this doesn't read, script
 arguments, `--wrap`, or `--export` other than `NONE` is refused rather than
 guessed at. The `check` route shows what would run without
 running it.

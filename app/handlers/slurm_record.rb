@@ -10,7 +10,7 @@ module Handlers
     # A job submitted some other way than through this app (sbatch in a
     # terminal, the Dashboard's Job Composer) as Slurm recorded it: the
     # script Slurm kept (AccountingStoreFlags=job_script), the directory it
-    # ran in, and its submit line (Slurm 20.11 on). Only a submit line whose
+    # ran in, and its submit line (Slurm 21.08 on). Only a submit line whose
     # options are all ones read here is used, so nothing is guessed.
     #
     # Jobs this app and the Dashboard submit start without the submitting

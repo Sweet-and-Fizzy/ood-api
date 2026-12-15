@@ -343,7 +343,9 @@ running PUNs within a couple of seconds.
 
 `jobs` deserves thought before you enable it. A job script is code that runs
 as the user, so an assistant that can submit jobs can do anything the user
-can. See [SECURITY.md](../SECURITY.md).
+can. See [SECURITY.md](../SECURITY.md). On a cluster with a `submit_host`,
+`check_submit_job` runs `env SLURM_TIME_FORMAT=%s` followed by `sbatch` there,
+which a site that limits what may run over that ssh connection has to allow.
 
 **Settings the app cannot understand turn it off.** An unknown group, tool
 or key, a switch that is neither `true` nor `false`, a misspelt `OOD_API_`
@@ -384,8 +386,8 @@ CPUs, tasks, nodes or GPUs, and at most twice its core-hours and GPU-hours,
 within what its partition allows. Jobs alike, with the same name in the same
 directory, are rerun at most three times a week, counted from Slurm's
 accounting. Slurm's QOS and account limits apply to reruns as to any job, and
-stay the place to set a budget. A site can lower the count, or cap what one
-rerun reserves, in `config.yml`:
+stay the place to set a budget. A site can change the count, from 0 to 10, or
+cap what one rerun reserves, in `config.yml`:
 
 ```yaml
 resubmit:
@@ -394,8 +396,15 @@ resubmit:
   max_gpu_hours: 48
 ```
 
-A value that can't be used is logged and taken as 0, the strictest. Turning
-`resubmit_job` off altogether is done as for any tool, with `disable`.
+A value that can't be used is logged and taken as 0, the strictest, and an
+unknown name, such as a misspelt limit, turns reruns off until it is fixed.
+Turning `resubmit_job` off altogether is done as for any tool, with `disable`.
+
+Reruns are counted from the submit lines Slurm records, which `sacct` gives
+from Slurm 21.08 on; on an older Slurm, `resubmit_job` refuses every rerun.
+Jobs submitted other than through ood-api, such as from the Dashboard or a
+terminal, can be rerun only where Slurm keeps job scripts
+(`AccountingStoreFlags=job_script` in `slurm.conf`).
 
 ### Serving a program on the portal host
 
@@ -437,11 +446,10 @@ Switches accept `true`, `yes`, `on` or `1`, and `false`, `no`, `off` or `0`;
 `rest` and `mcp` also accept `read_only`.
 Group and tool names are matched whatever their case.
 
-Every setting in `config.yml` except `efficiency` can also be given as an
-environment variable (see the table below), and the limits can only be given
-that way. Put them in
-the env file beside it, `/etc/ood/config/apps/ood-api/env`, one `NAME=value`
-per line:
+Every setting in `config.yml` except `efficiency` and `resubmit` can also be
+given as an environment variable (see the table below), and the limits can
+only be given that way. Put them in the env file beside it,
+`/etc/ood/config/apps/ood-api/env`, one `NAME=value` per line:
 
 ```
 OOD_API_MAX_FILE_READ=1048576
@@ -527,7 +535,7 @@ ood_api_audit ts=2026-11-21T15:25:15.624Z op=list_files user=alice source=rest s
 | Field | Meaning |
 |---|---|
 | `ts` | UTC time of the record |
-| `op` | The tool name (`cluster_info` for `get_cluster_info`, and `touch_file` for creating an empty file over REST), or `authenticate`, `origin_check`, `read_context`, `capabilities`, `site_config`, `file_access`, `efficiency`, `efficiency_settings`, `env_allowlist`, `token_load`, `token_touch`, `mcp_initialize`, `mcp_clients_limit`, `mcp_request_failed`, `mcp_instrumentation_failed`, `submit_job_status_unavailable`, `check_submit_job_submitted`, `resubmit_job_submitted`, `audit_emit_failed`, `unhandled_error` |
+| `op` | The tool name (`cluster_info` for `get_cluster_info`, and `touch_file` for creating an empty file over REST), or `authenticate`, `origin_check`, `read_context`, `capabilities`, `site_config`, `file_access`, `efficiency`, `efficiency_settings`, `resubmit_settings`, `keep_submitted_job`, `env_allowlist`, `token_load`, `token_touch`, `mcp_initialize`, `mcp_clients_limit`, `mcp_request_failed`, `mcp_instrumentation_failed`, `submit_job_status_unavailable`, `check_submit_job_submitted`, `resubmit_job_submitted`, `audit_emit_failed`, `unhandled_error` |
 | `user` | The user the PUN runs as |
 | `source` | `rest` or `mcp` (`internal` for `submit_job_status_unavailable` and `check_submit_job_submitted`) |
 | `transport` | `stdio` for calls through the `bin/mcp-stdio` helper; absent for REST and `/mcp` |

@@ -1126,7 +1126,7 @@ class JobEfficiencyToolsTest < Minitest::Test
 
       assert_includes text, 'a resubmit with a change is the next step'
       assert_includes text, 'the script can be edited'
-      assert_includes text, 'and submit_job or the file tools are offered'
+      assert_includes text, 'and resubmit_job, submit_job or the file tools are offered'
       assert_includes text, 'when the user agrees, call them'
       refute_match(/offer to do it|behind their approval/, text)
     end

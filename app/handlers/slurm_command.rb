@@ -159,15 +159,19 @@ module Handlers
     # as no jobs.
     #
     # @return [Array<Hash>]
-    # @raise [AdapterError] when sacct gave no answer
+    # @raise [AdapterError] with what sacct said, when it refused or gave no
+    #   answer
+    #
     # A name narrows the rows to jobs of that name, which sacct does
     # itself; one with a comma, which sacct reads as a list, is not used.
     def recent_rows(adapter, user, days, fields, name: nil)
       require_relative 'jobs'
       Jobs.require_user!(user)
       named = name.to_s.empty? || name.to_s.include?(',') ? [] : ['--name', name.to_s]
-      out = run(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
-                '-S', "now-#{days.to_i}days", *named, '-o', fields.join(','))
+      # The end is `now` on sacct's host, as for job history, so a week is
+      # no wider than a site's cap of a week.
+      out = call!(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
+                  '-S', "now-#{days.to_i}days", '-E', 'now', *named, '-o', fields.join(','))
       raise AdapterError, 'sacct gave no answer' unless out
 
       out.lines.filter_map do |line|
