@@ -151,8 +151,10 @@ class FileInfoTest < Minitest::Test
     OodApi::SiteConfig.stubs(:dashboard_switch?).returns(true)
     OodApi::SiteConfig.stubs(:dashboard_switch?).with(:download_enabled).returns(false)
 
-    refute OodApi::Capabilities.enabled?('file_info')
-    refute OodApi::Capabilities.enabled?('read_file')
+    [:rest, :mcp, :local].each do |surface|
+      refute OodApi::Capabilities.enabled?('file_info', surface)
+      refute OodApi::Capabilities.enabled?('read_file', surface)
+    end
   end
 
   def stub_const(name, value)

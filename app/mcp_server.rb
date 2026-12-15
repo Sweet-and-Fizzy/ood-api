@@ -79,18 +79,21 @@ module OodApi
   # conversation. The server asks for this on every `tools/list` and
   # `tools/call`, so a change to the site's settings counts from the next
   # request.
-  def self.enabled_mcp_tools
-    MCP_TOOLS.select { |tool| Capabilities.enabled?(tool.name_value) }
+  #
+  # @param surface [Symbol] :mcp for /mcp, :local for bin/mcp-stdio
+  def self.enabled_mcp_tools(surface)
+    MCP_TOOLS.select { |tool| Capabilities.enabled?(tool.name_value, surface) }
   end
 
   # What the server tells a client about itself. It describes only what the
-  # site has turned on, so a model is not told about tools it cannot see.
-  def self.mcp_instructions
+  # site has turned on for that client, so a model is not told about tools
+  # it cannot see.
+  def self.mcp_instructions(surface)
     parts = ['list clusters, discover accounts and queues, check cluster utilization, view jobs and job history, ' \
              'list and read files, and query environment variables']
-    parts << 'submit, cancel, hold and release jobs' if Capabilities.enabled?('submit_job')
-    parts << 'write files, create directories and delete files' if Capabilities.enabled?('write_file')
-    launchers = if Capabilities.enabled?('open_launcher')
+    parts << 'submit, cancel, hold and release jobs' if Capabilities.enabled?('submit_job', surface)
+    parts << 'write files, create directories and delete files' if Capabilities.enabled?('write_file', surface)
+    launchers = if Capabilities.enabled?('open_launcher', surface)
                   'open_launcher only gives the page where the user submits a launcher; it submits nothing, so ' \
                     'never say it started or submitted a job. '
                 end
@@ -203,33 +206,36 @@ module OodApi
     "#{value[0, MCP_CLIENT_FIELD_LIMIT]}..."
   end
 
-  def self.build_mcp_server
+  # @param surface [Symbol] the surface this server answers for, :mcp or
+  #   :local; each tool reads it from `server_context`
+  def self.build_mcp_server(surface)
+    raise ArgumentError, "no MCP server for #{surface.inspect}" unless [:mcp, :local].include?(surface)
+
     server = MCP::Server.new(
-      name:         'ood-api',
-      instructions: mcp_instructions,
-      tools:        MCP_TOOLS,
-      resources:    [Tools::CONTEXT_RESOURCE]
+      name:           'ood-api',
+      instructions:   mcp_instructions(surface),
+      tools:          MCP_TOOLS,
+      resources:      [Tools::CONTEXT_RESOURCE],
+      server_context: { surface: surface }
     )
 
     # Every tool is registered, and this decides which of them a request can
     # see. `tools/call` resolves against the same answer, so a tool left out
     # is refused as not found.
-    server.tools_list_handler { |_params| enabled_mcp_tools }
+    server.tools_list_handler { |_params| enabled_mcp_tools(surface) }
 
-    server.resources_read_handler do |params|
-      user = OodApi::ProcessUser.label
-      case params[:uri]
-      when 'ood://context'
-        content = Handlers::Audit.log(op: 'read_context', user: user, source: 'mcp', uri: 'ood://context') do
-          Handlers::Context.read
-        end
-        [{ uri: 'ood://context', mimeType: 'text/markdown', text: content }]
-      else
-        []
-      end
-    end
-
+    server.resources_read_handler { |params| read_mcp_resource(params[:uri]) }
     server
+  end
+
+  def self.read_mcp_resource(uri)
+    return [] unless uri == 'ood://context'
+
+    user = OodApi::ProcessUser.label
+    content = Handlers::Audit.log(op: 'read_context', user: user, source: 'mcp', uri: 'ood://context') do
+      Handlers::Context.read
+    end
+    [{ uri: 'ood://context', mimeType: 'text/markdown', text: content }]
   end
 
   # Body cap for /mcp.
@@ -247,7 +253,7 @@ module OodApi
     (Handlers::Files::MAX_FILE_WRITE * 1.5).to_i
   end
 
-  def self.build_mcp_transport(server = build_mcp_server)
+  def self.build_mcp_transport(server = build_mcp_server(:mcp))
     # Stateless mode: each request is independent, no in-memory sessions.
     # Required because OOD's PUN recycles idle Passenger processes
     # (passenger_min_instances 0), which destroys in-memory state.
@@ -410,18 +416,18 @@ module OodApi
     problem = BODY_CHECKS.find { |check, _| send(check, parsed) }&.last
     return jsonrpc_error(400, "Invalid params: #{problem}", JSONRPC_INVALID_PARAMS) if problem
 
-    record_disabled_tool_call(parsed)
+    record_disabled_tool_call(parsed, :mcp)
     nil
   end
 
   # A tool the site has switched off is not in the server's tool list, so the
   # server answers "Tool not found" without the tool ever running. The call
   # is recorded here, as the REST API records a refused route.
-  def self.record_disabled_tool_call(parsed)
+  def self.record_disabled_tool_call(parsed, surface)
     return unless parsed.is_a?(Hash) && parsed['method'] == 'tools/call' && parsed['params'].is_a?(Hash)
 
     name = parsed['params']['name'].to_s
-    return unless Capabilities::ALL_TOOLS.include?(name) && !Capabilities.enabled?(name)
+    return unless Capabilities::ALL_TOOLS.include?(name) && !Capabilities.enabled?(name, surface)
 
     user = OodApi::ProcessUser.label
     Handlers::Audit.emit_event(op: name, user: user, source: 'mcp', status: 'disabled')
@@ -487,9 +493,9 @@ module OodApi
   # brought up to date before each request.
   def self.current_mcp_transport
     TRANSPORT_LOCK.synchronize do
-      @mcp_server ||= build_mcp_server
+      @mcp_server ||= build_mcp_server(:mcp)
       @mcp_transport ||= build_mcp_transport(@mcp_server)
-      @mcp_server.instructions = mcp_instructions
+      @mcp_server.instructions = mcp_instructions(:mcp)
       @mcp_transport
     end
   end

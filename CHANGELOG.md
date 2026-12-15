@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a binary file, which `read_file` cannot return intact. It is off where
   the Dashboard turns downloads off, as `read_file` is.
 
+- `rest` and `mcp` (`OOD_API_REST`, `OOD_API_MCP`) take `read_only`, which
+  serves outside clients the `read` tools only while programs on the portal
+  host keep every tool the site turned on. `/health` gives each surface as
+  `true`, `false` or `"read_only"` and lists each one's tools under
+  `tools_by_surface`.
+
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and
@@ -36,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `order` and gives the count as `found`.
 
 ### Changed
+
+- `get_job` and `check_my_jobs` suggest a resubmit or an edited script only
+  when `submit_job` or the file tools are offered to the same client.
 
 - `find_files` searches directories whose names start with a dot, such as
   `.conda` and `.cache`, after the others, so a search of a home directory
