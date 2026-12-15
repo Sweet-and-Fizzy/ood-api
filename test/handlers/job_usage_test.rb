@@ -12,7 +12,7 @@ class HandlersJobUsageTest < Minitest::Test
 
   def setup
     @adapter = Object.new
-    @cluster = Struct.new(:job_adapter).new(@adapter)
+    @cluster = Struct.new(:job_adapter, :id).new(@adapter, :cluster1)
     # The jobs in these tests are jesse's, and ood-api runs as jesse.
     OodApi::ProcessUser.stubs(:name).returns('jesse')
   end

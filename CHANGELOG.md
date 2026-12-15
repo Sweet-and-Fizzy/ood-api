@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each job submitted through this app is kept: its script and what it was
+  submitted with (working directory, output and error paths, queue, account,
+  time limit, `native` options and dependencies), in a file readable only by
+  the user under `~/.config/ondemand/ood-api/submitted/`, which the file tools
+  refuse. The newest 200 are kept, and scripts over 4 MB are not. Slurm is
+  given the script on standard input, so unless the site has Slurm keep job
+  scripts, nothing else keeps it. `check_my_jobs` and `get_job` now read such a
+  job's `#SBATCH` memory lines from the kept copy, as they already do from the
+  script file of a job submitted by hand.
+
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and

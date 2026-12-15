@@ -101,7 +101,7 @@ Within `$HOME`, a deny-list refuses:
   histories, and the credentials of iRODS, Globus, S3, boto, hub, Kaggle,
   Cargo, RubyGems, Maven, Terraform, MinIO's `mc`, Oracle Cloud, Claude Code,
   Codex, the desktop keyring and `pass`);
-- the app's own token store.
+- the app's own token store and its copies of the jobs it submitted.
 
 In every allowed location, not only `$HOME`, it also refuses Kerberos ticket
 caches and grid proxies by file name (`krb5cc_*` and `x509up_u*` anywhere,

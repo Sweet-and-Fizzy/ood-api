@@ -36,11 +36,17 @@ ENV['OOD_API_CAPABILITIES'] = 'all'
 ['OOD_ALLOWLIST_PATH', 'WHITELIST_PATH'].each { |k| ENV.delete(k) }
 require 'json'
 require 'fileutils'
+require 'tmpdir'
 require 'securerandom'
 
 # Load the app
 require_relative '../app/api'
 require_relative '../lib/api_token'
+
+# Records of submitted jobs go to a directory of the suite's own.
+SUBMITTED_JOBS_ROOT = Dir.mktmpdir('ood-api-submitted')
+Handlers::SubmittedJobs.instance_variable_set(:@root, SUBMITTED_JOBS_ROOT)
+Minitest.after_run { FileUtils.rm_rf(SUBMITTED_JOBS_ROOT) }
 
 module TestHelpers
   include Rack::Test::Methods
