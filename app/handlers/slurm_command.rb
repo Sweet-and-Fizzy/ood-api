@@ -17,14 +17,25 @@ module Handlers
     # @return [String, nil] the command's output as UTF-8, or nil for an
     #   adapter that isn't Slurm's or a command that failed
     def run(adapter, command, *args)
+      call!(adapter, command, *args)
+    rescue AdapterError
+      nil
+    end
+
+    # As `run`, but a command that failed raises AdapterError with what the
+    # command said.
+    #
+    # @return [String, nil] nil for an adapter that isn't Slurm's
+    # @raise [AdapterError]
+    def call!(adapter, command, *args)
       slurm = adapter.instance_variable_get(:@slurm)
       return nil unless slurm.respond_to?(:call, true)
 
       # The PUN has no LANG, so command output arrives tagged US-ASCII;
       # Slurm writes UTF-8.
       slurm.send(:call, command, *args).to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
-    rescue StandardError
-      nil
+    rescue StandardError => e
+      raise AdapterError, e.message.to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
     end
 
     # Accounting fields for jobs, one row per job, as { id => { field => value } }.
@@ -107,11 +118,13 @@ module Handlers
       end
     end
 
-    # The ids of the user's jobs submitted in the last `days` days, most
+    # The ids of the user's jobs active in the last `days` days, most
     # recently submitted first; jobs submitted in the same second keep
     # sacct's order. One call with no steps, so a long history costs
-    # nothing beyond the jobs that are then looked at. A call that fails
-    # raises, since an empty list would read as no jobs at all.
+    # nothing beyond the jobs that are then looked at, unless the site
+    # refuses a range that wide, when it is read in pieces as job history
+    # is. A call that fails raises, since an empty list would read as no
+    # jobs at all.
     #
     # @return [Array<String>]
     # @raise [AdapterError] when sacct gave no answer
@@ -119,15 +132,25 @@ module Handlers
       # jobs.rb loads this file, so it is loaded here, when first used.
       require_relative 'jobs'
       Jobs.require_user!(user)
-      out = run(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
-                '-S', "now-#{days.to_i}days", '-o', 'JobID,Submit')
+      rows = begin
+        job_id_rows(adapter, user, "now-#{days.to_i}days", 'now')
+      rescue AdapterError => e
+        raise unless Jobs.too_wide?(e) && days.to_i > Jobs::WINDOW_DAYS
+
+        Jobs.windows(days.to_i).flat_map { |from, till| job_id_rows(adapter, user, from, till) }
+      end
+      rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
+    end
+
+    def job_id_rows(adapter, user, from, till = nil)
+      out = call!(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
+                  '-S', from, *(till ? ['-E', till] : []), '-o', 'JobID,Submit')
       raise AdapterError, 'sacct gave no answer' unless out
 
-      rows = out.lines.filter_map do |line|
+      out.lines.filter_map do |line|
         id, submit = line.chomp.split(SEPARATOR, 2)
         [id, submit.to_s] if JOB_ID.match?(id.to_s)
       end
-      rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
     end
 
     # A partition name, starting with a letter, digit or _ so it can't be

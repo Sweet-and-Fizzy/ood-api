@@ -351,10 +351,10 @@ class HandlersJobsTest < Minitest::Test
   # The start is relative to the clock where sacct runs, which may be a
   # submit host in another time zone.
   def test_historic_looks_back_a_week_unless_told_otherwise
-    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-7days' }).returns([])
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-7days', to: 'now' }).returns([])
     Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew')
 
-    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-1days' }).returns([])
+    @adapter.expects(:info_historic).with(opts: { show_steps: true, from: 'now-1days', to: 'now' }).returns([])
     Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: 1)
   end
 
@@ -366,6 +366,99 @@ class HandlersJobsTest < Minitest::Test
     ['0', '367', '-1', 'a week', '1.5'].each do |bad|
       assert_raises(Handlers::ValidationError, bad) { Handlers::Jobs.history_days(bad) }
     end
+  end
+
+  TOO_WIDE = 'sacct: error: Too wide of a date range in query'
+
+  def history_opts(from, till = nil)
+    { opts: { show_steps: true, from: from, **(till ? { to: till } : {}) } }
+  end
+
+  def submitted(days_ago)
+    Time.at(1_765_000_000 - (days_ago * 86_400))
+  end
+
+  # A site that refuses a range this wide: it is read in week-long pieces,
+  # newest first and each with an end, then put back in submission order.
+  # A job seen in two pieces is kept as the newer piece saw it.
+  def test_historic_reads_a_refused_range_in_pieces
+    order = sequence('pieces')
+    running_now = mock_job_info(id: '300', status: :running, job_owner: 'drew', submission_time: submitted(10))
+    running_then = mock_job_info(id: '300', status: :completed, job_owner: 'drew', submission_time: submitted(10))
+    newer = mock_job_info(id: '400', status: :completed, job_owner: 'drew', submission_time: submitted(2))
+    oldest = mock_job_info(id: '100', status: :completed, job_owner: 'drew', submission_time: submitted(18))
+    @adapter.expects(:info_historic).with(history_opts('now-20days', 'now')).in_sequence(order)
+            .raises(OodCore::JobAdapterError, TOO_WIDE)
+    @adapter.expects(:info_historic).with(history_opts('now-7days', 'now')).in_sequence(order)
+            .returns([running_now, newer])
+    @adapter.expects(:info_historic).with(history_opts('now-14days', 'now-7days')).in_sequence(order)
+            .returns([running_then])
+    @adapter.expects(:info_historic).with(history_opts('now-20days', 'now-14days')).in_sequence(order)
+            .returns([oldest])
+
+    jobs, _cluster, left_out, days_read = Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1',
+                                                                  user: 'drew', days: 20)
+
+    assert_equal ['100', '300', '400'], jobs.map(&:id)
+    assert jobs[1].status.running?, 'the newest piece says what a job is doing now'
+    assert_equal 0, left_out
+    assert_nil days_read
+  end
+
+  # When an older piece fails, the newer ones still answer, and the answer
+  # says how many days it covers.
+  def test_historic_keeps_the_newer_pieces_when_an_older_one_fails
+    newer = mock_job_info(id: '400', status: :completed, job_owner: 'drew', submission_time: submitted(2))
+    @adapter.stubs(:info_historic).with(history_opts('now-30days', 'now')).raises(OodCore::JobAdapterError, TOO_WIDE)
+    @adapter.stubs(:info_historic).with(history_opts('now-7days', 'now')).returns([newer])
+    @adapter.stubs(:info_historic).with(history_opts('now-14days', 'now-7days'))
+            .raises(OodCore::JobAdapterError, 'slurmdbd: connection refused')
+
+    jobs, _cluster, _left_out, days_read = Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1',
+                                                                   user: 'drew', days: 30)
+
+    assert_equal ['400'], jobs.map(&:id)
+    assert_equal 7, days_read
+  end
+
+  # A site that refuses even a week: splitting can't help, so it says so.
+  def test_historic_says_when_a_site_refuses_even_a_week
+    { 7 => 1, 30 => 2 }.each do |days, calls|
+      @adapter.unstub(:info_historic)
+      @adapter.expects(:info_historic).times(calls).raises(OodCore::JobAdapterError, TOO_WIDE)
+
+      error = assert_raises(Handlers::NotSupportedError) do
+        Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: days)
+      end
+      assert_includes error.message, 'limits how many days of job history one query may cover'
+    end
+  end
+
+  # Jobs submitted in the same second keep the order they came in.
+  def test_jobs_from_pieces_keep_their_order_within_a_second
+    same = submitted(3)
+    first = mock_job_info(id: '501', status: :completed, job_owner: 'drew', submission_time: same)
+    second = mock_job_info(id: '502', status: :completed, job_owner: 'drew', submission_time: same)
+
+    assert_equal ['501', '502'], Handlers::Jobs.by_submission([first, second]).map(&:id)
+    assert_equal ['502', '501'], Handlers::Jobs.by_submission([second, first]).map(&:id)
+  end
+
+  # Any other failure of the first query is a failure, not a reason to split.
+  def test_historic_does_not_split_after_another_failure
+    @adapter.expects(:info_historic).once.raises(OodCore::JobAdapterError, 'slurmdbd: connection refused')
+
+    assert_raises(Handlers::Error) do
+      Handlers::Jobs.historic(clusters: @clusters, cluster_id: 'cluster1', user: 'drew', days: 30)
+    end
+  end
+
+  def test_windows_cover_the_range_newest_first
+    assert_equal [['now-7days', 'now']], Handlers::Jobs.windows(7)
+    assert_equal [['now-7days', 'now'], ['now-14days', 'now-7days'], ['now-15days', 'now-14days']],
+                 Handlers::Jobs.windows(15)
+    assert_equal 13, Handlers::Jobs.windows(90).size
+    assert_equal ['now-90days', 'now-84days'], Handlers::Jobs.windows(90).last
   end
 
   def test_historic_filters_by_user

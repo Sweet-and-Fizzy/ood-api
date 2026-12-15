@@ -128,7 +128,9 @@ class HandlersProjectsTest < Minitest::Test
     OodApi::SiteConfig.stubs(:shared_project_paths).returns([Pathname.new(shared)])
     lookup('abc12345' => dir)
 
-    assert_nil Projects.list[:projects].first.problem
+    found = Projects.list[:projects].first
+    assert_nil found.problem
+    refute found.listable, 'the file tools read only the allowlist'
   ensure
     FileUtils.rm_rf(shared)
   end

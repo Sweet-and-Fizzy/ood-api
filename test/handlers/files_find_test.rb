@@ -30,6 +30,13 @@ class HandlersFilesFindTest < Minitest::Test
     assert_equal 0, result[:skipped]
   end
 
+  def test_case_is_ignored_in_the_name
+    FileUtils.touch(File.join(@dir, 'project/Cell-Growth.CSV'))
+
+    assert_equal ['project/Cell-Growth.CSV'], names(Handlers::Files.find(path: @dir, name: '*cell*growth*.csv'))
+    assert_equal ['project/logs/growth-13.out'], names(Handlers::Files.find(path: @dir, name: 'GROWTH-{13,14}.OUT'))
+  end
+
   def test_a_link_to_a_directory_is_reported_but_not_followed
     outside = File.join(@dir, '..', "ood-find-outside-#{SecureRandom.hex(4)}")
     FileUtils.mkdir_p(outside)
