@@ -53,7 +53,7 @@ module OodApi
         refused = refusal(parsed)
         return reply_to(parsed, *refused) if refused
 
-        OodApi.record_disabled_tool_call(parsed)
+        OodApi.record_disabled_tool_call(parsed, :local)
         server.handle_json(line)
       rescue Interrupt, SystemExit
         raise
@@ -114,8 +114,8 @@ module OodApi
       # instructions name what the site has turned on, so they are brought up
       # to date before each request.
       def server
-        @server ||= OodApi.build_mcp_server
-        @server.instructions = OodApi.mcp_instructions
+        @server ||= OodApi.build_mcp_server(:local)
+        @server.instructions = OodApi.mcp_instructions(:local)
         @server
       end
     end
