@@ -24,7 +24,7 @@ module OodApi
     GROUPS = {
       'read'        => ['list_clusters', 'get_cluster', 'list_accounts', 'list_queues', 'get_cluster_info',
                         'list_jobs', 'get_job', 'list_historic_jobs', 'check_my_jobs', 'list_files', 'find_files',
-                        'read_file',
+                        'read_file', 'file_info',
                         'list_env', 'get_env', 'list_interactive_sessions', 'list_interactive_apps',
                         'list_software', 'get_quota_and_balance', 'list_projects', 'get_project', 'open_launcher'],
       'jobs'        => ['submit_job', 'check_submit_job', 'cancel_job', 'hold_job', 'release_job'],
@@ -127,7 +127,7 @@ module OodApi
       SiteConfig.problems + unknown_settings + TokenPolicy.problems + switches.grep(String)
     end
 
-    FILE_TOOLS = ['list_files', 'read_file', 'write_file', 'create_directory', 'delete_file'].freeze
+    FILE_TOOLS = ['list_files', 'read_file', 'file_info', 'write_file', 'create_directory', 'delete_file'].freeze
     PROJECT_TOOLS = ['list_projects', 'get_project', 'open_launcher'].freeze
 
     # What the site has already switched off in the Dashboard's file browser
@@ -139,7 +139,8 @@ module OodApi
       off = SiteConfig.projects_app_installed? ? [] : PROJECT_TOOLS.dup
       return off + FILE_TOOLS unless SiteConfig.files_app_installed?
 
-      off << 'read_file' unless SiteConfig.dashboard_switch?(:download_enabled)
+      # file_info gives a file's digest, so it goes with reading.
+      off.push('read_file', 'file_info') unless SiteConfig.dashboard_switch?(:download_enabled)
       off << 'write_file' unless SiteConfig.dashboard_switch?(:upload_enabled)
       off
     end

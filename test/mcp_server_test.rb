@@ -109,6 +109,7 @@ class McpServerTest < Minitest::Test
     'check_submit_job'          => [true,  false, false],
     'hold_job'                  => [false, false, true],
     'release_job'               => [false, false, true],
+    'file_info'                 => [true, false, true],
     'create_directory'          => [false, false, true],
     'write_file'                => [false, true, false],
     'cancel_job'                => [false, true,  true],

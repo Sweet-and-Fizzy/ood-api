@@ -1001,6 +1001,40 @@ curl -H "Authorization: Bearer $TOKEN" \
 - 403 - Path outside the allowed roots, or on the sensitive-path deny-list
 - 404 - Path not found
 
+#### File Info
+
+Describes a file without its content. The path is held to the same allowed
+directories and deny list as reading a file, and the user's own links are
+followed as every file operation follows them. A file that keeps changing
+while it is looked at, such as a job's output being written, is refused with
+503 rather than described by facts from two moments.
+
+```
+GET /api/v1/files/info?path=:path
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "exists": true,
+    "type": "file",
+    "size": 1832,
+    "mode": "0644",
+    "executable": false,
+    "modified": "2026-12-14T19:02:11Z",
+    "binary": false,
+    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  }
+}
+```
+
+`type` is `file`, `directory` or `other`. `binary` and `sha256` are given for
+files only. A file is `binary` when it holds a NUL byte or is not valid UTF-8;
+for a file larger than `OOD_API_MAX_FILE_READ` only its first 8 KB are
+judged, and `sha256` is left out. A path with nothing at it gives
+`{"exists": false}`. A denied path is refused as it is for reading.
+
 #### Read File
 
 Read the contents of a file.

@@ -295,7 +295,7 @@ root, and must be readable by every portal user.
 
 | Group | Tools |
 |-------|-------|
-| `read` (always on) | `list_clusters`, `get_cluster`, `list_accounts`, `list_queues`, `get_cluster_info`, `list_jobs`, `get_job`, `list_historic_jobs`, `check_my_jobs`, `list_files`, `find_files`, `read_file`, `list_env`, `get_env`, `list_interactive_sessions`, `list_interactive_apps`, `list_software`, `get_quota_and_balance`, `list_projects`, `get_project`, `open_launcher` |
+| `read` (always on) | `list_clusters`, `get_cluster`, `list_accounts`, `list_queues`, `get_cluster_info`, `list_jobs`, `get_job`, `list_historic_jobs`, `check_my_jobs`, `list_files`, `find_files`, `read_file`, `file_info`, `list_env`, `get_env`, `list_interactive_sessions`, `list_interactive_apps`, `list_software`, `get_quota_and_balance`, `list_projects`, `get_project`, `open_launcher` |
 | `jobs` | `submit_job`, `check_submit_job`, `cancel_job`, `hold_job`, `release_job` |
 | `files_write` | `write_file`, `create_directory`, `delete_file` |
 
@@ -311,7 +311,7 @@ the settings above ask for:
 |---|---|
 | The Files app is not installed (`/var/www/ood/apps/sys/files`) | No file tools at all |
 | The Project Manager is not installed (`/var/www/ood/apps/sys/projects`), or Open OnDemand is older than 4.0 | No project tools |
-| `download_enabled: false` | `read_file` is off |
+| `download_enabled: false` | `read_file` and `file_info` are off |
 | `upload_enabled: false` | `write_file` is off |
 | A cluster with `hidden: true` in its metadata | The cluster is not listed and cannot be used, as in the Dashboard's own job tools, which leave hidden clusters out |
 

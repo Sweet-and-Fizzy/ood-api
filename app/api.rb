@@ -608,6 +608,15 @@ module OodApi
                 truncated: result[:truncated], skipped: result[:skipped] } }.to_json
     end
 
+    # Facts about a file without its content; see Handlers::Files.info.
+    get '/api/v1/files/info', tool: 'file_info' do
+      path = path_param!
+      result = Handlers::Audit.log(op: 'file_info', user: current_user, source: 'rest', path: path) do
+        Handlers::Files.info(path: path)
+      end
+      { data: result }.to_json
+    end
+
     # Create file or directory
     # Makes a directory or an empty file, which are different tools over MCP.
     post '/api/v1/files', tools: ['create_directory', 'write_file'] do
