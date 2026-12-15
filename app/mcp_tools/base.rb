@@ -13,18 +13,43 @@ module OodApi
     # a handler error into a tool error the model can read.
     class Base < MCP::Tool
       class << self
-        # Entry point the mcp gem invokes. `server_context` is part of the
-        # gem's signature and is not used by these tools.
+        SURFACE_KEY = :ood_api_surface
+
+        # Entry point the mcp gem invokes. `server_context` names the surface
+        # the call came in on (see OodApi.build_mcp_server).
         #
         # The site's settings are checked on every call, not only when the
         # tool list is built: they can change while the app is running, and a
         # tool switched off since then must stop working at once.
-        def call(server_context: nil, **params) # rubocop:disable Lint/UnusedMethodArgument
-          return refuse_disabled unless Capabilities.enabled?(name_value)
+        def call(server_context: nil, **params)
+          given = server_context && server_context[:surface]
+          # A call that names no surface is answered as an outside client's.
+          serving(given || :mcp) do
+            return refuse_disabled unless enabled?(name_value)
 
-          run(**params)
+            run(**params)
+          end
         rescue Handlers::Error => e
           error_response(e.message)
+        end
+
+        # The surface for the length of one call, so that text naming another
+        # tool names only the tools the same client can call.
+        def serving(surface)
+          before = Thread.current[SURFACE_KEY]
+          Thread.current[SURFACE_KEY] = surface
+          yield
+        ensure
+          Thread.current[SURFACE_KEY] = before
+        end
+
+        def surface
+          Thread.current[SURFACE_KEY] || :mcp
+        end
+
+        # Whether `tool` is turned on for the surface this call came in on.
+        def enabled?(tool)
+          Capabilities.enabled?(tool, surface)
         end
 
         def refuse_disabled

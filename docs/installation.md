@@ -304,6 +304,27 @@ turned on. The tool name covers both surfaces: `delete_file` removes the MCP
 tool and makes `DELETE /api/v1/files` return 403. Over REST, creating an empty
 file with `POST /api/v1/files?touch=true` counts as `write_file`.
 
+#### Read-only for outside clients
+
+`rest` and `mcp` also take `read_only`. Clients outside the portal then get
+the `read` tools and nothing else, whatever `capabilities` turns on, while
+programs on the portal host (`local: true`) get every tool you enabled:
+
+```yaml
+capabilities: [read, jobs, files_write]
+local: true          # ood-agent can submit jobs and write files, with the user's approval
+mcp: read_only       # MCP clients from outside can look but not change anything
+rest: read_only
+```
+
+This suits a site that wants changes to go through ood-agent, which asks the
+user before each one, and lets other clients only read. `check_submit_job` is
+not served read-only, because a site's `sbatch` may run a real job for it.
+The surfaces separate ways of connecting, not programs: `local` means any
+program running as the user on the portal host, not ood-agent alone. `/health`
+gives each surface as `true`, `false` or `"read_only"`, and lists the tools each
+one serves under `tools_by_surface`.
+
 What the site has switched off in the Dashboard stays off here, whatever
 the settings above ask for:
 
@@ -412,7 +433,8 @@ line, `op=capabilities`, says what it is serving.
 
 ### Where environment variables go
 
-Switches accept `true`, `yes`, `on` or `1`, and `false`, `no`, `off` or `0`.
+Switches accept `true`, `yes`, `on` or `1`, and `false`, `no`, `off` or `0`;
+`rest` and `mcp` also accept `read_only`.
 Group and tool names are matched whatever their case.
 
 Every setting in `config.yml` except `efficiency` can also be given as an
@@ -482,8 +504,8 @@ the first second after a restart can get a 502 while the PUN starts.
 | `OOD_API_ALLOW_NATIVE` | No | unset | Set to `true` to accept `options.native` on job submission. It is raw scheduler argv and can override the paths this API validates, so it is off by default — see [the note in the API guide](api.md#submit-job). |
 | `OOD_API_CAPABILITIES` | No | `read` | Comma-separated groups to enable: `read`, `jobs`, `files_write`, or `all`. See [what to enable](#what-to-enable). |
 | `OOD_API_DISABLE` | No | unset | Comma-separated tool names to remove, for example `cancel_job,list_historic_jobs`. |
-| `OOD_API_REST` | No | `true` | Set to `false` to switch off `/api/v1`. |
-| `OOD_API_MCP` | No | `true` | Set to `false` to switch off `/mcp`. |
+| `OOD_API_REST` | No | `true` | Set to `false` to switch off `/api/v1`, or `read_only` to serve it the read tools only. See [read-only for outside clients](#read-only-for-outside-clients). |
+| `OOD_API_MCP` | No | `true` | Set to `false` to switch off `/mcp`, or `read_only` to serve it the read tools only. |
 | `OOD_API_LOCAL` | No | `false` | Set to `true` to serve programs on the portal host through `bin/mcp-stdio`. See [serving a program on the portal host](#serving-a-program-on-the-portal-host). |
 | `OOD_API_ALLOWED_ORIGINS` | No | unset | Comma-separated origins (for example `https://portal.example.edu`) whose browser requests are accepted in addition to the portal's own. Only needed if a front end on another origin calls this API. |
 | `OOD_API_CONFIG_ROOT` | No | `/etc/ood/config/apps/<app>` | The directory holding the app's `config.yml` and `env`. `<app>` is the name the app is installed under. Set it in `pun_custom_env` if you need it; it cannot be set in the env file it locates. |
