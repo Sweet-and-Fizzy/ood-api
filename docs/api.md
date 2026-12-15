@@ -1113,6 +1113,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
     ],
     "found": 1,
     "truncated": false,
+    "limits": [],
     "skipped": 0
   }
 }
@@ -1121,7 +1122,10 @@ GET /api/v1/files/find?path=:path&name=:pattern
 Each match is described as [List Directory](#list-directory--get-file-info)
 describes an entry. `truncated` is `true` when the search stopped at one of
 its limits, so a narrower directory would find more; with `order`, the files
-it didn't reach may include bigger or newer ones. `found` counts every match
+it didn't reach may include bigger or newer ones. `limits` lists each limit
+it reached, and is empty when it reached none: `matches` (it stopped at 100
+matches), `directories` (it stopped after 500 directories) and `depth`
+(directories more than 8 levels below `path` were not searched). `found` counts every match
 the search reached, which with `order` can be more than the matches listed.
 `largest` goes by a file's size as `ls -l` shows it, which for a sparse or
 compressed file is not the space it takes from a quota. Files of the same

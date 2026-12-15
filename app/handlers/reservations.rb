@@ -34,7 +34,7 @@ module Handlers
     def in_the_way(cluster, info, now = Time.now)
       return [] unless cluster.job_config[:adapter].to_s == 'slurm' && JobDetails.own?(info)
 
-      for_job(cluster.job_adapter, info, now)
+      for_job(Handlers.job_adapter(cluster), info, now)
     rescue StandardError
       []
     end

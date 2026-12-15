@@ -607,7 +607,7 @@ module OodApi
         Handlers::Files.find(path: path, name: name, order: order)
       end
       { data: { matches:   result[:matches].map { |entry| file_json(entry) }, found: result[:found],
-                truncated: result[:truncated], skipped: result[:skipped] } }.to_json
+                truncated: result[:truncated], limits: result[:limits], skipped: result[:skipped] } }.to_json
     end
 
     # Facts about a file without its content; see Handlers::Files.info.
