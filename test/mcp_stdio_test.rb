@@ -61,6 +61,16 @@ class McpStdioTest < Minitest::Test
     assert_includes tool_names, 'write_file'
   end
 
+  def test_programs_on_the_host_keep_every_tool_when_outside_clients_are_read_only
+    write_settings("local: true\nmcp: read_only\ncapabilities: all\n")
+
+    assert_includes tool_names, 'write_file'
+    assert_includes tool_names, 'check_submit_job'
+    instructions = OodApi.mcp_instructions(:local)
+    assert_includes instructions, 'write files'
+    refute_includes OodApi.mcp_instructions(:mcp), 'write files'
+  end
+
   def test_a_change_to_the_settings_reaches_a_server_that_is_already_running
     input, feed = IO.pipe
     output = StringIO.new
