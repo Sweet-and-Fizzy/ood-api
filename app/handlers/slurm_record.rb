@@ -52,7 +52,7 @@ module Handlers
       def of(cluster, job)
         return nil unless cluster.job_config[:adapter].to_s == 'slurm'
 
-        script = Resubmit.slurm_script(SlurmCommand.run(cluster.job_adapter, 'sacct', '-j', job.id.to_s,
+        script = Resubmit.slurm_script(SlurmCommand.run(Handlers.job_adapter(cluster), 'sacct', '-j', job.id.to_s,
                                                         '--batch-script'))
         row = script && row_for(cluster, job)
         return nil unless row
@@ -61,7 +61,7 @@ module Handlers
       end
 
       def row_for(cluster, job)
-        row = SlurmCommand.usage_rows(cluster.job_adapter, [job.id.to_s], user: OodApi::ProcessUser.name)[:jobs][job.id.to_s]
+        row = SlurmCommand.usage_rows(Handlers.job_adapter(cluster), [job.id.to_s], user: OodApi::ProcessUser.name)[:jobs][job.id.to_s]
         row if row && row['WorkDir'].to_s.start_with?('/') && !row['SubmitLine'].to_s.strip.empty?
       end
 

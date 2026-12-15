@@ -271,7 +271,7 @@ module OodApi
         # its largest node, the most any job there can have on a node.
         def most_node_memory_mb(partition)
           megabytes(partition, 'MaxMemPerNode') ||
-            Handlers::SlurmCommand.largest_node_memory_mb(@cluster.job_adapter, partition)
+            Handlers::SlurmCommand.largest_node_memory_mb(Handlers.job_adapter(@cluster), partition)
         end
 
         private

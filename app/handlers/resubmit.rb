@@ -197,7 +197,7 @@ module Handlers
     def options_confirmed?(cluster, job, record)
       return true if record[:source] == 'slurm'
 
-      row = SlurmCommand.usage_rows(cluster.job_adapter, [job.id.to_s], user: OodApi::ProcessUser.name)[:jobs][job.id.to_s]
+      row = SlurmCommand.usage_rows(Handlers.job_adapter(cluster), [job.id.to_s], user: OodApi::ProcessUser.name)[:jobs][job.id.to_s]
       submitted = JobDetails.submit_words(row && row['SubmitLine'])
       fields_on_line?(record[:options], submitted) &&
         in_order?([*Array(record.dig(:options, :native)), *Array(record[:flags])].map(&:to_s), submitted)
@@ -238,7 +238,8 @@ module Handlers
     def matches_slurm_copy(cluster, job, script)
       return nil unless cluster.job_config[:adapter].to_s == 'slurm' && Jobs.job_id?(job.id)
 
-      stored = slurm_script(SlurmCommand.run(cluster.job_adapter, 'sacct', '-j', job.id.to_s, '--batch-script'))
+      stored = slurm_script(SlurmCommand.run(Handlers.job_adapter(cluster), 'sacct', '-j', job.id.to_s,
+                                             '--batch-script'))
       return nil unless stored
       # sacct ends the script with a newline of its own.
       return true if [stored, stored.delete_suffix("\n")].any? { |text| text.chomp == script.b.chomp }
@@ -273,7 +274,7 @@ module Handlers
       script = plan.prepared
       flagged = with_flags(script, plan.flags)
       new_id = Handlers.with_adapter(cluster, 'resubmit job') do
-        Jobs.from_workdir(flagged.workdir) { cluster.job_adapter.submit(flagged) }
+        Jobs.from_workdir(flagged.workdir) { Handlers.job_adapter(cluster).submit(flagged) }
       end
       keep(plan, cluster, new_id, script)
       [Jobs.info_after_submit(cluster, new_id), cluster, plan]
@@ -432,9 +433,11 @@ module Handlers
     end
 
     def rerun_rows(cluster, name)
-      SlurmCommand.recent_rows(cluster.job_adapter, OodApi::ProcessUser.name, WINDOW_DAYS, RERUN_FIELDS, name: name)
+      SlurmCommand.recent_rows(Handlers.job_adapter(cluster), OodApi::ProcessUser.name, WINDOW_DAYS, RERUN_FIELDS,
+                               name: name)
     rescue AdapterError
-      raise unless SlurmCommand.recent_rows(cluster.job_adapter, OodApi::ProcessUser.name, 1, ['JobID'], name: name)
+      raise unless SlurmCommand.recent_rows(Handlers.job_adapter(cluster), OodApi::ProcessUser.name, 1, ['JobID'],
+                                            name: name)
 
       raise Refused.new('unsupported', 'This Slurm does not record how jobs were submitted (it needs 21.08 or ' \
                                        'later), so reruns can\'t be counted; use submit_job')
@@ -447,7 +450,7 @@ module Handlers
         id = kept[:job_id].to_s
         next if listed.include?(id) || !Jobs.job_id?(id) || !rerun_alike?(kept, record)
 
-        info = Handlers.with_adapter(cluster, 'check earlier resubmission') { cluster.job_adapter.info(id) }
+        info = Handlers.with_adapter(cluster, 'check earlier resubmission') { Handlers.job_adapter(cluster).info(id) }
         { 'JobID' => id, 'State' => going?(info) ? 'PENDING' : 'COMPLETED' }
       end
     end
