@@ -9,6 +9,7 @@ require_relative 'clusters'
 require_relative 'files'
 require_relative 'audit'
 require_relative 'slurm_command'
+require_relative 'submitted_jobs'
 require_relative '../../lib/process_user'
 
 module Handlers
@@ -378,9 +379,17 @@ module Handlers
       rows[:jobs].each_with_object({}) do |(id, row), usage|
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
 
+        text = script_text(row, scripts) || kept_script(cluster, id, row)
         usage[id] = JobUsage.of(row, rows[:steps].fetch(id, []), interactive: interactive_ids.include?(id),
-                                                                 script_text: script_text(row, scripts))
+                                                                 script_text: text)
       end
+    end
+
+    # The script this app kept for a job it submitted, as text for reading
+    # its #SBATCH lines.
+    def self.kept_script(cluster, id, row)
+      kept = SubmittedJobs.find(cluster_id: cluster.id, job_id: id, workdir: row['WorkDir'], job_name: row['JobName'])
+      kept && kept[:script].dup.force_encoding(Encoding::UTF_8).scrub
     end
 
     # A relative script is found from WorkDir, where sbatch ran, unless the
@@ -685,8 +694,21 @@ module Handlers
       job_id = Handlers.with_adapter(cluster, 'submit job') do
         from_workdir(script.workdir) { Handlers.job_adapter(cluster).submit(script, **dependencies) }
       end
+      keep_submitted(cluster, job_id, script, dependencies)
 
       [info_after_submit(cluster, job_id), cluster]
+    end
+
+    # What was submitted, as the scheduler was given it.
+    def self.keep_submitted(cluster, job_id, script, dependencies)
+      SubmittedJobs.keep(cluster_id: cluster.id, job_id: job_id, script: script.content,
+                         workdir: script.workdir, options: submitted_options(script, dependencies))
+    end
+
+    def self.submitted_options(script, dependencies)
+      { job_name: script.job_name, queue_name: script.queue_name, accounting_id: script.accounting_id,
+        wall_time: script.wall_time, output_path: script.output_path, error_path: script.error_path,
+        native: script.native }.merge(dependencies)
     end
 
     # The cluster, the script and the dependencies a submission would give
