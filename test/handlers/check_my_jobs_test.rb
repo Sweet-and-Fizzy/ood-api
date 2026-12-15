@@ -21,6 +21,7 @@ class HandlersCheckMyJobsTest < Minitest::Test
     @cluster = mock_cluster(id: 'hpc')
     @adapter = mock('adapter')
     @cluster.stubs(:job_adapter).returns(@adapter)
+    @adapter.stubs(:info_where_owner).returns([])
     @clusters = [@cluster]
     Handlers::Sessions.stubs(:records).returns([])
     Handlers::Jobs.stubs(:script_text).returns(nil)
@@ -663,6 +664,7 @@ class CheckMyJobsToolTest < Minitest::Test
     @cluster = mock_cluster(id: 'hpc')
     @adapter = mock('adapter')
     @cluster.stubs(:job_adapter).returns(@adapter)
+    @adapter.stubs(:info_where_owner).returns([])
     OodApi::SiteClusters.stubs(:all).returns([@cluster])
     OodApi::ProcessUser.stubs(:name).returns('jesse')
     Handlers::Sessions.stubs(:records).returns([])
@@ -696,7 +698,7 @@ class CheckMyJobsToolTest < Minitest::Test
     # Strength orders the items; it is not written beside them.
     refute_match(/\b(strong|plain)\b/i, text)
     refute_match(/\b(memory|time|gpu|cores)_unused\b|\bout_of_(memory|time)\b/, text)
-    assert text.end_with?('get_job gives the detail for one job.')
+    assert text.end_with?("get_job gives the detail for one job.\n\nNow: nothing queued or running on hpc.")
     refute_includes text, 'looked at the'
   end
 
@@ -706,13 +708,14 @@ class CheckMyJobsToolTest < Minitest::Test
 
     text = tool_text(cluster_id: 'hpc', days: 3)
 
-    assert_equal "Looked at 1 finished job on hpc over the last 3 days.\nNothing in them stands out to change.",
+    assert_equal "Looked at 1 finished job on hpc over the last 3 days.\nNothing in them stands out to change." \
+                 "\n\nNow: nothing queued or running on hpc.",
                  text
   end
 
   def test_a_capped_and_a_skipped_cluster_are_said
     broken = mock_cluster(id: 'broken')
-    broken.stubs(:job_adapter).returns(mock('broken_adapter'))
+    broken.stubs(:job_adapter).returns(mock('broken_adapter', info_where_owner: []))
     OodApi::SiteClusters.stubs(:all).returns([@cluster, broken])
     OodApi::EfficiencySettings.stubs(:for).returns(
       OodApi::EfficiencySettings::Rules.new(*OodApi::EfficiencySettings::DEFAULTS.merge(check_max_jobs: 2).values,
@@ -734,7 +737,8 @@ class CheckMyJobsToolTest < Minitest::Test
   def test_no_jobs_at_all_is_said_plainly
     Handlers::SlurmCommand.stubs(:recent_job_ids).returns([])
 
-    assert_equal "Looked at 0 finished jobs on hpc over the last 7 days.\nThere were no finished jobs to look at.",
+    assert_equal "Looked at 0 finished jobs on hpc over the last 7 days.\nThere were no finished jobs to look at." \
+                 "\n\nNow: nothing queued or running on hpc.",
                  tool_text(cluster_id: 'hpc')
   end
 
@@ -749,6 +753,7 @@ class CheckMyJobsToolTest < Minitest::Test
     assert_includes text, '1 interactive session left out; include_sessions looks at them too.'
     assert text.end_with?('4 more groups of similar runs (same name, partition and cores) have findings not shown ' \
                           'here. get_job gives the detail for one job.')
+    refute_includes text, 'Now'
     result.left_out = 1
     assert_includes CheckMyJobsTool.answer(result, 7),
                     '1 more group of similar runs (same name, partition and cores) has findings not shown here.'
@@ -759,6 +764,61 @@ class CheckMyJobsToolTest < Minitest::Test
 
     assert result[:isError]
     assert_includes result[:content].first[:text], 'days must be between 1 and 30'
+  end
+
+  def queued(id, name, status, **native)
+    OodCore::Job::Info.new(id: id, job_name: name, status: status, native: native)
+  end
+
+  def test_the_answer_ends_with_the_jobs_queued_or_running_now
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns([])
+    start = (Time.now + 3600).strftime('%Y-%m-%dT%H:%M:%S')
+    waiting = queued('4300020', 'growth-report', :queued, reason: 'BeginTime', start_time: start)
+    @adapter.stubs(:info_where_owner).with('jesse').returns(
+      [queued('4300030', 'train', :running), waiting, queued('4300031', 'tidy', :queued_held),
+       queued('4300019', 'done', :completed)]
+    )
+
+    now = tool_text(cluster_id: 'hpc').split("\n\n").last
+
+    assert_match(/\ANow on hpc: 4300030 \(train\) running; 4300020 \(growth-report\) waiting, reason=BeginTime, /,
+                 now)
+    assert_includes now, '; 4300031 (tidy) held.'
+    refute_includes now, '4300019'
+  end
+
+  def test_a_long_queue_is_cut_short_and_an_unreadable_one_is_said
+    other = mock_cluster(id: 'other')
+    other.stubs(:job_adapter).returns(mock('other_adapter'))
+    other.job_adapter.stubs(:info_where_owner).raises(OodCore::JobAdapterError, 'squeue: timed out')
+    OodApi::SiteClusters.stubs(:all).returns([@cluster, other])
+    OodApi::Tools::Efficiency.stubs(:slurm?).returns(true)
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns([])
+    waiting = (1..5).map { |n| queued("60#{n}", "w#{n}", :queued) }
+    running = (1..2).map { |n| queued("50#{n}", "r#{n}", :running) }
+    @adapter.stubs(:info_where_owner).returns(waiting + running)
+
+    now = tool_text.split("\n\n").last
+
+    assert_includes now, 'Now on hpc: 501 (r1) running; 502 (r2) running; 601 (w1) waiting; '
+    assert_includes now, '603 (w3) waiting; and 2 more, which list_jobs lists.'
+    assert_includes now, 'Now on other: the queue could not be read.'
+    refute_includes now, 'timed out'
+  end
+
+  def test_a_pending_array_is_named_by_its_range
+    Handlers::SlurmCommand.stubs(:recent_job_ids).returns([])
+    @adapter.stubs(:info_where_owner).returns([queued('4300100', 'sweep', :queued,
+                                                      array_job_task_id: '4300100_[1-100]')])
+
+    assert_includes tool_text(cluster_id: 'hpc'), 'Now on hpc: 4300100_[1-100] (sweep) waiting.'
+  end
+
+  def test_a_scheduler_that_timed_out_is_not_asked_again
+    Handlers::SlurmCommand.stubs(:recent_job_ids).raises(Handlers::SchedulerUnavailableError, 'timed out')
+    @adapter.expects(:info_where_owner).never
+
+    assert_includes tool_text(cluster_id: 'hpc'), 'Now on hpc: the queue could not be read.'
   end
 
   def test_the_tool_says_when_to_use_it

@@ -103,8 +103,9 @@ module OodApi
         own = Handlers::JobDetails.own?(job)
         details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own)
         tails = {}
-        output = own ? recent_output(job, details, tails) : [not_read_line(job)]
-        rows = [describe(job, cluster, details), *reservation_lines(job, cluster),
+        gone = []
+        output = own ? recent_output(job, details, tails, gone) : [not_read_line(job)]
+        rows = [describe(job, cluster, details, gone), *reservation_lines(job, cluster),
                 *usage_lines(job, cluster, tails[details[:error_path]])]
         text_response([rows.join("\n"), *output].join("\n\n"))
       end
@@ -165,14 +166,17 @@ module OodApi
       # settings as JobLaunchFailure). A running job's path still holding a
       # pattern this can't fill in (%N, %t) is left out, not reported missing;
       # a literal % in a filename, written %% in the script, is kept.
-      # Each tail read is kept in `tails` by its path.
-      def self.recent_output(job, details, tails = {})
+      # Each tail read is kept in `tails` by its path, and the path of a
+      # finished job's file that isn't there goes in `gone`.
+      def self.recent_output(job, details, tails = {}, gone = [])
         going = going?(job)
         return [] unless going || failed?(job, details)
 
         paths = [[:output, details[:output_path]], [:error, details[:error_path]]].select(&:last)
         paths = paths.reject { |_kind, path| path.match?(/%\d*[A-Za-z]/) } if going
-        paths.uniq(&:last).map { |kind, path| file_tail_text(kind, path, going: going, tails: tails) }
+        paths.uniq(&:last).filter_map do |kind, path|
+          file_tail_text(kind, path, going: going, tails: tails, gone: gone)
+        end
       end
 
       def self.going?(job)
@@ -184,7 +188,8 @@ module OodApi
         job.status.completed? && state && state != 'completed'
       end
 
-      def self.file_tail_text(kind, path, going: false, tails: {})
+      # nil when a finished job's file isn't there, which its row says.
+      def self.file_tail_text(kind, path, going: false, tails: {}, gone: [])
         tail = tails[path] = Handlers::JobDetails.file_tail(path)
         return "The #{kind} file is empty." if tail.strip.empty?
 
@@ -193,19 +198,21 @@ module OodApi
         tag = SecureRandom.hex(4)
         "Last lines of the #{kind} file, as the job wrote them, between the #{tag} markers:\n" \
           "--- start of #{kind} file text #{tag} ---\n#{tail.chomp}\n--- end of #{kind} file text #{tag} ---"
-      rescue Handlers::NotFoundError => e
+      rescue Handlers::NotFoundError
         if going
           "The #{kind} file is not on this host yet. The job may not have written it, or it may write it " \
             'somewhere only its compute node can see.'
         else
-          "The #{kind} file could not be read: #{e.message}."
+          gone << path
+          nil
         end
       rescue Handlers::Error => e
         "The #{kind} file could not be read: #{e.message}."
       end
 
       # One line for each thing known about the job; unknown details are left out.
-      def self.describe(job, cluster, details)
+      # A file in `gone` is marked on its row.
+      def self.describe(job, cluster, details, gone = [])
         rows = [
           ['Job', job.id], ['Cluster', cluster.id], ['Name', job.job_name || '(unnamed)'],
           ['Owner', job.job_owner], ['Status', job.status],
@@ -215,7 +222,7 @@ module OodApi
           ['Most memory used', details[:memory_used]],
           *times(job, details),
           ['Working directory', details[:work_dir]], ['Script', details[:script]],
-          ['Output file', file_line(details, :output)], ['Error file', file_line(details, :error)]
+          ['Output file', file_line(details, :output, gone)], ['Error file', file_line(details, :error, gone)]
         ]
         rows.to_h.compact.map { |label, value| "#{label}: #{value}" }.join("\n")
       end
@@ -280,9 +287,9 @@ module OodApi
         format('%<h>dh %<m>02dm %<s>02ds', h: hours, m: rest / 60, s: rest % 60)
       end
 
-      def self.file_line(details, kind)
+      def self.file_line(details, kind, gone = [])
         path = details[:"#{kind}_path"]
-        path && "#{path} (#{details[:"#{kind}_source"]})"
+        path && "#{path} (#{details[:"#{kind}_source"]})#{', not found on this host' if gone.include?(path)}"
       end
     end
 
@@ -336,7 +343,7 @@ module OodApi
         return "No jobs found on cluster #{cluster_id} #{window}." if jobs.empty?
 
         shown = jobs.last(HISTORY_LINES)
-        Handlers::Jobs.with_accounting(cluster.job_adapter, shown.select { |j| j.status.completed? })
+        Handlers::Jobs.with_accounting(Handlers.job_adapter(cluster), shown.select { |j| j.status.completed? })
         judged = judge(shown, cluster)
         lines = shown.map { |j| historic_line(j, now) + Efficiency.list_note(judged[j.id.to_s]) }
         not_shown = jobs.size - shown.size
@@ -503,7 +510,7 @@ module OodApi
       def self.text(result)
         return "Slurm would refuse this job now: #{result.reason}" if result.verdict == :refuse
 
-        estimate = [("start #{result.start_time.strftime('%Y-%m-%d %H:%M %Z')}" if result.start_time),
+        estimate = [("start #{result.start_time.strftime('%Y-%m-%d %H:%M %z')}" if result.start_time),
                     ("partition #{result.partition_name}" if result.partition_name),
                     ("nodes #{result.nodes}" if result.nodes),
                     ("#{result.processors} processors" if result.processors)].compact
