@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Added
 
 - `resubmit_job` runs one of the user's finished Slurm jobs again with more
@@ -1600,7 +1602,8 @@ running as a Passenger app under the PUN as the authenticated user.
 - API token file is created with mode `0600` atomically, with no window where
   it is readable at the umask default.
 
-[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Sweet-and-Fizzy/ood-api/compare/v0.6.0...v0.6.1
