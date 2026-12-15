@@ -4,6 +4,8 @@ require 'pathname'
 require 'fileutils'
 require 'etc'
 require 'tmpdir'
+require 'digest'
+require 'time'
 require_relative 'errors'
 require_relative '../../lib/site_config'
 require_relative '../../lib/log'
@@ -412,6 +414,74 @@ module Handlers
           backend.read(inside_root(checked_path(path)), limit: limit, refuse_larger: !max_size, from_end: from_end)
         end
       end
+    end
+
+    # What a client needs to know about a file before changing it, without
+    # its content: whether it exists, its kind, size, mode and modification
+    # time, and for a file whether it holds text and its digest. The path is
+    # checked as for read_file, the user's own links are followed as every
+    # file operation follows them, and a denied path is refused.
+    #
+    # @return [Hash] { exists: false } for a path with nothing at it
+    def self.info(path:)
+      reading do
+        translating_errors do
+          steady_facts(checked_path(path))
+        rescue Errno::ENOENT
+          { exists: false }
+        end
+      end
+    end
+
+    # The stat and the content are read one after the other, so a file that
+    # changed between them is looked at again; one that keeps changing, such
+    # as a job's output being written, is refused rather than described by
+    # facts from two different moments.
+    def self.steady_facts(path, tries: 2)
+      tries.times do
+        stat = backend.stat(path)
+        facts = { exists: true, type: info_type(stat), size: stat.size, mode: format('%04o', stat.mode & 0o7777),
+                  executable: stat.mode.anybits?(0o111), modified: stat.mtime.utc.iso8601 }
+        return facts unless stat.file?
+
+        content = content_facts(path, stat.size)
+        return facts.merge(content.except(:bytes)) if unchanged?(stat, backend.stat(path), content[:bytes])
+      end
+      raise FilesystemError, 'The file changed while it was being looked at; try again once it stops changing'
+    end
+
+    def self.unchanged?(before, after, bytes_read)
+      same = [:dev, :ino, :size, :mtime].all? { |field| before.public_send(field) == after.public_send(field) }
+      same && (bytes_read.nil? || bytes_read == before.size)
+    end
+
+    def self.info_type(stat)
+      if stat.file? then 'file'
+      elsif stat.directory? then 'directory'
+      else
+        'other'
+      end
+    end
+
+    # How much of a file too big to digest is looked at to judge whether it
+    # holds text.
+    TEXT_SAMPLE = 8192
+
+    # Whether a file holds text, and its SHA-256 when it is no bigger than a
+    # read may be. Text means no NUL byte and valid UTF-8; a sample may end
+    # part way through a character, which is up to three bytes short.
+    def self.content_facts(path, size)
+      whole = size <= MAX_FILE_READ
+      bytes = backend.read(path, limit: whole ? MAX_FILE_READ : TEXT_SAMPLE, refuse_larger: false).b
+      cut = whole ? [0] : (0..[3, bytes.bytesize].min)
+      text = !bytes.include?("\0") && cut.any? { |short| utf8?(bytes.byteslice(0, bytes.bytesize - short)) }
+      return { binary: !text } unless whole
+
+      { binary: !text, sha256: Digest::SHA256.hexdigest(bytes), bytes: bytes.bytesize }
+    end
+
+    def self.utf8?(bytes)
+      bytes.dup.force_encoding(Encoding::UTF_8).valid_encoding?
     end
 
     def self.write(path:, content:, append: false)

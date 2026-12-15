@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `file_info` (`GET /api/v1/files/info`), a read tool, describes a file
+  without reading it out: whether it exists, its kind, size, mode, whether it
+  is executable and when it last changed, and for a file whether it holds text
+  and its SHA-256. A client can show what a write would replace, including
+  for a binary file, which `read_file` cannot return intact. It is off where
+  the Dashboard turns downloads off, as `read_file` is.
+
 - A `find_files` search cut short says which limit it reached: 100 matches,
   500 directories, or directories more than 8 levels down.
   `GET /api/v1/files/find` gives the same as `limits`.

@@ -205,6 +205,39 @@ module OodApi
       end
     end
 
+    # MCP tool: facts about a file, without its content.
+    class FileInfoTool < Base
+      tool_name 'file_info'
+      annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
+      description 'Describe a file without reading it out: whether it exists, whether it is a file or a ' \
+                  'directory, its size, mode and last change, and for a file whether it holds text and its ' \
+                  'SHA-256. Links are followed, as the other file tools follow them.'
+      input_schema({
+        type:       'object',
+        properties: { path: { type: 'string', description: 'Absolute path' } },
+        required:   ['path']
+      })
+
+      def self.run(path:, **_params)
+        facts = audited('file_info', path: path) { Handlers::Files.info(path: path) }
+        MCP::Tool::Response.new([{ type: 'text', text: text(path, facts) }], structured_content: facts)
+      rescue ArgumentError => e
+        error_response("Invalid path: #{e.message}")
+      end
+
+      def self.text(path, facts)
+        return "Nothing exists at #{path}." unless facts[:exists]
+
+        kind = if facts[:type] == 'file'
+                 "#{facts[:binary] ? 'binary' : 'text'} file"
+               else
+                 facts[:type]
+               end
+        "#{path}: #{kind}, #{facts[:size]} bytes, mode #{facts[:mode]}" \
+          "#{', executable' if facts[:executable] && facts[:type] == 'file'}, changed #{facts[:modified]}."
+      end
+    end
+
     # MCP tool: write or append to a file.
     class WriteFileTool < Base
       tool_name 'write_file'
