@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_job` gives the job's state and size as structured content as well:
+  `name`, `state`, `native_state`, `elapsed_seconds`, `nodes`, `cpus`, `gpus`
+  and `array`, each null where the scheduler gives none. Nodes and GPUs are the
+  job's totals, however the GPUs were asked for. With `brief: true` it gives
+  only the summary, without reading the job's files or looking for
+  reservations and findings.
+
 - When `check_submit_job` fails, its result carries structured content
   `{slurm: "error", kind, message}`, so a client can tell why without reading
   the message: `submitted` (the check made a real job, with `job_id` and

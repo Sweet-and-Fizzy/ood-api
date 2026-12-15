@@ -142,8 +142,18 @@ module Handlers
       native[:exit_code] ||= code if code && job.status.completed?
       per = out[/(?:\A|\s)MinMemory(CPU|Node)=/, 1]
       native[:memory_per] ||= per == 'CPU' ? 'CPU' : 'node' if per
-      native.merge!(controller_paths(out)) { |_key, known, _found| known }
+      native.merge!(controller_paths(out).merge(tres: controller_tres(out)).compact) { |_key, known, _found| known }
       job
+    end
+
+    # The resources the job holds, or for one still waiting those it asked
+    # for, as `scontrol show job` lists them on a line of their own:
+    # cpu=8,mem=32G,node=2,gres/gpu=8. A job name can't stand in for it.
+    def self.controller_tres(out)
+      held = out[/^[ \t]+AllocTRES=(\S+)/, 1]
+      held = nil if held.nil? || held == '(null)'
+      asked = out[/^[ \t]+(?:Req)?TRES=(\S+)/, 1]
+      held || (asked unless asked == '(null)')
     end
 
     # The controller's record of a job; nothing for an id the adapter echoed

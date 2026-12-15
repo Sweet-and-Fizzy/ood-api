@@ -674,6 +674,7 @@ class HandlersJobsTest < Minitest::Test
     @adapter.stubs(:info).returns(job)
     @adapter.instance_variable_set(:@slurm, FakeSlurm.new(out))
     found, = Handlers::Jobs.get(clusters: @clusters, cluster_id: 'cluster1', job_id: id)
+    @found_native = found.native
     found.native.values_at(:std_out, :std_err)
   end
 
@@ -690,6 +691,17 @@ class HandlersJobsTest < Minitest::Test
           "StdErr=/home/jesse/real 4300104.out\n   StdOut=/home/jesse/real 4300104.out\n\n"
 
     assert_equal ['/home/jesse/real 4300104.out'] * 2, controller_paths_for('4300104', out)
+  end
+
+  def test_the_controller_gives_the_resources_held_or_else_those_asked_for
+    held = "JobId=4300106 JobName=x AllocTRES=cpu=999\n   ReqTRES=cpu=8,node=2,gres/gpu=4\n   " \
+           "AllocTRES=cpu=8,node=2,gres/gpu=8\n\n"
+    controller_paths_for('4300106', held)
+    assert_equal 'cpu=8,node=2,gres/gpu=8', @found_native[:tres]
+
+    waiting = "JobId=4300107 JobName=x\n   ReqTRES=cpu=8,node=2,gres/gpu=4\n   AllocTRES=(null)\n\n"
+    controller_paths_for('4300107', waiting)
+    assert_equal 'cpu=8,node=2,gres/gpu=4', @found_native[:tres]
   end
 
   # A pending array's record fills %a with a placeholder number.

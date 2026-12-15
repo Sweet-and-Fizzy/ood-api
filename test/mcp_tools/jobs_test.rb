@@ -176,6 +176,78 @@ class GetJobToolTest < Minitest::Test
     assert_includes text, 'drew'
   end
 
+  def test_the_jobs_state_and_size_come_as_data
+    job = mock_job_info(id: '123', status: :running, job_owner: 'testuser', wallclock_time: 353_000, procs: 64,
+                        gpus: 4, allocated_nodes: [OodCore::Job::NodeInfo.new(name: 'g1'),
+                                                   OodCore::Job::NodeInfo.new(name: 'g2')],
+                        native: { state: 'RUNNING' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).with('123').returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    facts = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '123').structured_content
+
+    assert_equal({ name: 'test-job', state: 'running', native_state: 'RUNNING', elapsed_seconds: 353_000,
+                   nodes: 2, cpus: 64, gpus: 8, array: false }, facts)
+  end
+
+  # A request made with --gpus counts for the whole job, which squeue's
+  # per-node figure leaves out; the controller's resources have it.
+  def test_gpus_come_from_the_jobs_resources_however_they_were_asked_for
+    job = mock_job_info(id: '123', status: :running, job_owner: 'testuser', wallclock_time: 60, procs: 16,
+                        gpus: nil, native: { state: 'RUNNING', tres: 'cpu=16,mem=64G,node=2,billing=16,gres/gpu=8,' \
+                                                                     'gres/gpu:a100=8' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).with('123').returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    facts = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '123').structured_content
+
+    assert_equal 2, facts[:nodes]
+    assert_equal 8, facts[:gpus], 'typed GPUs are not counted twice'
+  end
+
+  def test_a_finished_jobs_sizes_come_from_accounting
+    job = mock_job_info(id: '123_4', status: :completed, job_owner: 'testuser', wallclock_time: 60, procs: 4,
+                        gpus: 4, native: { state: 'COMPLETED', gres: 'billing=4,cpu=4,gres/gpu:a100=2,gres/gpu=2,' \
+                                                                     'mem=8G,node=1' })
+
+    facts = GetJobTool.facts(job)
+
+    assert_equal [1, 2, true], facts.values_at(:nodes, :gpus, :array)
+  end
+
+  def test_a_waiting_array_task_has_no_elapsed_time_or_sizes_it_was_not_given
+    job = mock_job_info(id: '123_4', status: :queued, job_owner: 'testuser', wallclock_time: 0,
+                        native: { state: 'PENDING', array_task_id: '4' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).with('123_4').returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+
+    facts = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '123_4').structured_content
+
+    assert_equal({ name: 'test-job', state: 'queued', native_state: 'PENDING', elapsed_seconds: nil,
+                   nodes: nil, cpus: nil, gpus: nil, array: true }, facts)
+  end
+
+  # A card needs the summary fast; the files, reservations and findings
+  # are not looked at.
+  def test_brief_gives_only_the_summary
+    job = mock_job_info(id: '123', job_name: 'sim1', status: :completed, job_owner: 'testuser',
+                        native: { state: 'FAILED', std_out: '/home/testuser/out.txt' })
+    adapter = mock('adapter')
+    adapter.stubs(:info).with('123').returns(job)
+    @cluster.stubs(:job_adapter).returns(adapter)
+    Handlers::Reservations.expects(:in_the_way).never
+    Handlers::JobDetails.expects(:file_tail).never
+    Efficiency.expects(:judge).never
+
+    result = GetJobTool.call(server_context: nil, cluster_id: 'cluster1', job_id: '123', brief: true)
+
+    assert_includes result.content.first[:text], 'Name: sim1'
+    assert_equal 'FAILED', result.structured_content[:native_state]
+  end
+
   def test_a_job_waiting_for_a_reservation_names_it
     job = mock_job_info(id: '123', status: :queued, job_owner: 'testuser',
                         native: { reason: 'ReqNodeNotAvail, Reserved for maintenance', partition: 'cpu' })
