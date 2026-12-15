@@ -39,7 +39,7 @@ class CapabilitiesTest < Minitest::Test
 
   def listed_tools
     request = JSON.generate(jsonrpc: '2.0', id: 1, method: 'tools/list', params: {})
-    JSON.parse(OodApi.build_mcp_server.handle_json(request)).dig('result', 'tools').map { |t| t['name'] }
+    JSON.parse(OodApi.build_mcp_server(:mcp).handle_json(request)).dig('result', 'tools').map { |t| t['name'] }
   end
 
   def test_every_registered_tool_belongs_to_exactly_one_group
@@ -48,8 +48,8 @@ class CapabilitiesTest < Minitest::Test
   end
 
   def test_a_fresh_install_is_read_only
-    assert_equal caps::GROUPS['read'].sort, caps.enabled_tools.to_a.sort
-    assert_includes caps.enabled_tools, 'check_my_jobs'
+    assert_equal caps::GROUPS['read'].sort, caps.site_tools.to_a.sort
+    assert_includes caps.site_tools, 'check_my_jobs'
     assert caps.rest?
     assert caps.mcp?
   end
@@ -86,12 +86,96 @@ class CapabilitiesTest < Minitest::Test
     assert_equal 403, last_response.status
   end
 
+  # Outside clients may be held to reads while programs on the portal host
+  # keep every tool the site turned on.
+  def test_read_only_serves_outside_clients_the_read_tools_only
+    write_settings("capabilities: all\nmcp: read_only\nrest: read_only\nlocal: true\n")
+
+    assert_equal :read_only, caps.mode(:mcp)
+    assert caps.mcp?
+    assert_equal caps::GROUPS['read'].sort, listed_tools.sort
+    refute_includes listed_tools, 'check_submit_job'
+    assert caps.site_tools.include?('submit_job')
+    refute caps.enabled?('submit_job', :rest)
+
+    get '/api/v1/clusters'
+    assert last_response.ok?
+    delete '/api/v1/jobs/1?cluster=cluster1'
+    assert_equal 403, last_response.status
+  end
+
+  def test_a_write_tool_hidden_by_read_only_cannot_be_called
+    write_settings("capabilities: all\nmcp: read_only\n")
+    request = JSON.generate(jsonrpc: '2.0', id: 1, method: 'tools/call',
+                            params: { name: 'write_file', arguments: { path: '/tmp/x', content: 'x' } })
+
+    reply = JSON.parse(OodApi.build_mcp_server(:mcp).handle_json(request))
+
+    assert_match(/Tool not found/, reply.dig('error', 'data'))
+  end
+
+  # The tool checks again when it runs, in case it is reached some other way.
+  def test_a_tool_refuses_a_call_from_a_read_only_surface
+    write_settings("capabilities: all\nmcp: read_only\nlocal: true\n")
+    tool = OodApi::Tools::CancelJobTool
+
+    refused = tool.call(server_context: { surface: :mcp }, cluster_id: 'cluster1', job_id: '1')
+    assert refused.error?
+    assert_match(/not enabled/, refused.content.first[:text])
+    refused = tool.call(server_context: nil, cluster_id: 'cluster1', job_id: '1')
+    assert_match(/not enabled/, refused.content.first[:text], 'a call naming no surface is an outside client')
+  end
+
+  def test_a_surface_that_is_off_serves_no_tools
+    write_settings("capabilities: all\nmcp: false\n")
+
+    assert_empty caps.enabled_tools(:mcp)
+    assert_empty caps.enabled_tools(:local), 'local is off until a site turns it on'
+    assert_includes caps.site_tools, 'submit_job'
+    refused = OodApi::Tools::ListEnvTool.call(server_context: nil)
+    assert_match(/not enabled/, refused.content.first[:text])
+    get '/health'
+    assert_empty JSON.parse(last_response.body)['tools_by_surface']['mcp']
+  end
+
+  def test_read_only_is_not_a_value_for_local
+    write_settings("local: read_only\n")
+
+    assert_equal ['local must be true or false, not "read_only"'], caps.problems
+  end
+
+  def test_one_surface_misconfigured_turns_everything_off
+    write_settings("mcp: readonly\n")
+
+    refute caps.rest?
+    refute caps.mcp?
+    assert_equal ['mcp must be true, false or read_only, not "readonly"'], caps.problems
+  end
+
+  def test_every_check_names_its_surface
+    assert_raises(ArgumentError) { caps.enabled?('list_jobs', :http) }
+    assert_raises(ArgumentError) { OodApi.build_mcp_server(:rest) }
+  end
+
+  def test_health_reports_each_surface_and_its_tools
+    write_settings("capabilities: all\nrest: read_only\nlocal: true\n")
+
+    get '/health'
+    body = JSON.parse(last_response.body)
+    assert_equal 'read_only', body['rest']
+    assert_equal true, body['mcp']
+    assert_equal true, body['local']
+    assert_includes body['tools'], 'submit_job'
+    refute_includes body['tools_by_surface']['rest'], 'submit_job'
+    assert_includes body['tools_by_surface']['mcp'], 'submit_job'
+  end
+
   def test_groups_are_opted_into
     ENV['OOD_API_CAPABILITIES'] = 'jobs'
 
-    assert caps.enabled?('submit_job')
-    assert caps.enabled?('read_file'), 'read is always on'
-    refute caps.enabled?('write_file')
+    assert caps.site_tools.include?('submit_job')
+    assert caps.site_tools.include?('read_file'), 'read is always on'
+    refute caps.site_tools.include?('write_file')
   end
 
   def test_a_single_tool_can_be_removed_from_both_surfaces
@@ -112,14 +196,14 @@ class CapabilitiesTest < Minitest::Test
     ENV['OOD_API_CAPABILITIES'] = 'all'
     ENV['OOD_API_DISABLE'] = 'cancle_job'
 
-    assert_empty caps.enabled_tools
+    assert_empty caps.site_tools
     refute caps.rest?
     refute caps.mcp?
     assert_equal ['unknown tool "cancle_job"'], caps.problems
 
     ENV.delete('OOD_API_DISABLE')
     ENV['OOD_API_CAPABILITIES'] = 'read,job'
-    refute caps.enabled?('list_jobs')
+    refute caps.site_tools.include?('list_jobs')
     assert_equal ['unknown capability "job"'], caps.problems
   end
 
@@ -127,11 +211,11 @@ class CapabilitiesTest < Minitest::Test
     write_settings("mcp: flase\n")
     refute caps.mcp?
     refute caps.rest?
-    assert_equal ['mcp must be true or false, not "flase"'], caps.problems
+    assert_equal ['mcp must be true, false or read_only, not "flase"'], caps.problems
 
     write_settings("disabled: [read_file]\nrest: none\n")
-    assert_equal ['unknown setting disabled', 'rest must be true or false, not "none"'], caps.problems
-    refute caps.enabled?('read_file')
+    assert_equal ['unknown setting disabled', 'rest must be true, false or read_only, not "none"'], caps.problems
+    refute caps.site_tools.include?('read_file')
   end
 
   def test_misconfigured_settings_answer_503_on_both_surfaces_and_in_health
@@ -172,7 +256,7 @@ class CapabilitiesTest < Minitest::Test
     ENV['OOD_API_DISABLE'] = ''
     ENV['OOD_API_MCP'] = ' '
 
-    refute caps.enabled?('read_file')
+    refute caps.site_tools.include?('read_file')
     refute caps.mcp?
   end
 
@@ -233,10 +317,10 @@ class CapabilitiesTest < Minitest::Test
     ENV['OOD_API_CAPABILITIES'] = 'all'
     File.write(File.join(@dir, 'files.yml'), "download_enabled: false\nupload_enabled: false\n")
 
-    refute caps.enabled?('read_file')
-    refute caps.enabled?('write_file')
-    assert caps.enabled?('list_files')
-    assert caps.enabled?('delete_file')
+    refute caps.site_tools.include?('read_file')
+    refute caps.site_tools.include?('write_file')
+    assert caps.site_tools.include?('list_files')
+    assert caps.site_tools.include?('delete_file')
     assert_empty caps.problems
   end
 
@@ -245,8 +329,8 @@ class CapabilitiesTest < Minitest::Test
     File.write(env_file, "OOD_DOWNLOAD_ENABLED=false\n")
     ENV['OOD_DASHBOARD_ENV_FILE'] = env_file
 
-    refute caps.enabled?('read_file')
-    assert caps.enabled?('list_files')
+    refute caps.site_tools.include?('read_file')
+    assert caps.site_tools.include?('list_files')
   ensure
     ENV.delete('OOD_DASHBOARD_ENV_FILE')
   end
@@ -257,12 +341,12 @@ class CapabilitiesTest < Minitest::Test
     FileUtils.mkdir_p(File.join(apps, 'dashboard'))
     ENV['OOD_API_SYS_APPS'] = apps
 
-    assert_empty caps.enabled_tools.to_a & caps::FILE_TOOLS
-    assert caps.enabled?('submit_job')
+    assert_empty caps.site_tools.to_a & caps::FILE_TOOLS
+    assert caps.site_tools.include?('submit_job')
 
     FileUtils.mkdir_p(File.join(apps, 'files'))
     File.write(File.join(apps, 'files', 'manifest.yml'), 'name: Files')
-    assert caps.enabled?('read_file')
+    assert caps.site_tools.include?('read_file')
   ensure
     ENV.delete('OOD_API_SYS_APPS')
   end
@@ -272,17 +356,17 @@ class CapabilitiesTest < Minitest::Test
     FileUtils.mkdir_p(File.join(apps, 'dashboard'))
     ENV['OOD_API_SYS_APPS'] = apps
 
-    assert_empty caps.enabled_tools.to_a & caps::PROJECT_TOOLS
-    assert caps.enabled?('list_jobs')
+    assert_empty caps.site_tools.to_a & caps::PROJECT_TOOLS
+    assert caps.site_tools.include?('list_jobs')
 
     FileUtils.mkdir_p(File.join(apps, 'projects'))
     File.write(File.join(apps, 'projects', 'manifest.yml'), 'name: Projects')
     # A Dashboard from before 4.0 keeps scripts, not launchers.
-    assert_empty caps.enabled_tools.to_a & caps::PROJECT_TOOLS
+    assert_empty caps.site_tools.to_a & caps::PROJECT_TOOLS
 
     FileUtils.mkdir_p(File.join(apps, 'dashboard', 'app', 'models'))
     File.write(File.join(apps, 'dashboard', 'app', 'models', 'launcher.rb'), '')
-    assert_equal caps::PROJECT_TOOLS, caps.enabled_tools.to_a & caps::PROJECT_TOOLS
+    assert_equal caps::PROJECT_TOOLS, caps.site_tools.to_a & caps::PROJECT_TOOLS
   ensure
     ENV.delete('OOD_API_SYS_APPS')
   end
@@ -290,7 +374,7 @@ class CapabilitiesTest < Minitest::Test
   def test_with_no_apps_directory_to_look_in_the_project_tools_stay_on
     ENV['OOD_API_SYS_APPS'] = File.join(@dir, 'no-such-apps')
 
-    assert_equal caps::PROJECT_TOOLS, caps.enabled_tools.to_a & caps::PROJECT_TOOLS
+    assert_equal caps::PROJECT_TOOLS, caps.site_tools.to_a & caps::PROJECT_TOOLS
   ensure
     ENV.delete('OOD_API_SYS_APPS')
   end
@@ -446,7 +530,7 @@ class CapabilitiesTest < Minitest::Test
     write_settings("disable: [read_file]\n")
     ENV['OOD_API_DISABLE'] = ' , '
 
-    refute caps.enabled?('read_file')
+    refute caps.site_tools.include?('read_file')
   end
 
   def test_a_variable_with_bad_bytes_is_a_problem_not_a_crash
@@ -472,8 +556,8 @@ class CapabilitiesTest < Minitest::Test
     ENV['OOD_API_DISABLE'] = 'Delete_File'
 
     assert_empty caps.problems
-    assert caps.enabled?('submit_job')
-    refute caps.enabled?('delete_file')
+    assert caps.site_tools.include?('submit_job')
+    refute caps.site_tools.include?('delete_file')
   end
 
   def test_a_token_lifetime_that_is_not_a_number_is_a_problem
@@ -642,9 +726,9 @@ class CapabilitiesTest < Minitest::Test
   def test_settings_can_come_from_the_settings_file
     write_settings("capabilities: [jobs, files_write]\ndisable:\n  - delete_file\nmcp: false\n")
 
-    assert caps.enabled?('submit_job')
-    assert caps.enabled?('write_file')
-    refute caps.enabled?('delete_file')
+    assert caps.site_tools.include?('submit_job')
+    assert caps.site_tools.include?('write_file')
+    refute caps.site_tools.include?('delete_file')
     refute caps.mcp?
     assert caps.rest?
   end
@@ -653,7 +737,7 @@ class CapabilitiesTest < Minitest::Test
     write_settings("capabilities: all\n")
     ENV['OOD_API_CAPABILITIES'] = 'read'
 
-    refute caps.enabled?('submit_job')
+    refute caps.site_tools.include?('submit_job')
   end
 
   def test_each_surface_can_be_switched_off
