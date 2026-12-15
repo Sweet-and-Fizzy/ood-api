@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `find_files` matches ASCII letters in the name in either case, so `*Cell*growth*` finds
+  `cell-growth.csv`.
+- When `list_software` finds no module by the name asked, it lists the
+  installed module names closest to it, or every name when there are no more
+  than 20, so an assistant can suggest one listed under another name.
+  `GET /api/v1/software` gives them as `nearest`.
+- `get_project` says that `list_files` on the project's directory shows its
+  files, where `list_files` may read that directory.
+
 - `check_my_jobs` ends with the jobs still queued or running on each cluster
   it looked at, with why each waiting job is waiting and when Slurm expects it
   to start. It looked only at finished jobs, so asked how someone's jobs were

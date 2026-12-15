@@ -913,7 +913,9 @@ module OodApi
         end
         { name: json_safe(found.name), versions: versions }
       end
-      { modules: modules, more: result[:more], unlisted: result[:unlisted] }
+      json = { modules: modules, more: result[:more], unlisted: result[:unlisted] }
+      json[:nearest] = result[:nearest].map { |n| json_safe(n) } if result[:nearest]
+      json
     end
 
     def usage_json(usage)

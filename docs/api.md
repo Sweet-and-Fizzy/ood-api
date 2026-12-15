@@ -1056,7 +1056,7 @@ GET /api/v1/files/find?path=:path&name=:pattern
 
 **Parameters:**
 - `path` (query, required) - Directory to search
-- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
+- `name` (query, required) - Shell pattern for the name, such as `*.out` or `results_*.csv`. It matches the name alone, with ASCII letters in either case, so it cannot contain `/`. `{a,b}` alternatives are supported, as long as the name expands to no more than 64 patterns; the name may be at most 255 bytes long. A `\{`, `\}` or `\,` is literal.
 - `order` (query, optional) - `largest` or `newest`. Lists only files, biggest or most recently modified first, such as `name=*&order=largest` for the biggest files under `path`. The search does not stop at the first matches: it goes on up to its directory and depth limits and keeps the first matches in that order.
 
 **Response:**
@@ -1667,7 +1667,9 @@ rest, up to 40 module names; `more` counts the names past that. Versions are
 newest first. Each entry in `prerequisites` is a set of modules that must be
 loaded first; any one set will do. `unlisted` names the clusters whose module
 list could not be read. A name that matches nothing returns an empty
-`modules` list.
+`modules` list and adds `nearest`, up to 20 installed module names, the
+closest spelling first, so a module listed under another name can still be
+found.
 
 **Errors:**
 - 400 - `name` is not valid UTF-8
