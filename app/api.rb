@@ -433,8 +433,8 @@ module OodApi
     get '/api/v1/jobs/historic', tool: 'list_historic_jobs' do
       halt_bad_request('Missing cluster parameter') unless params[:cluster] && !params[:cluster].empty?
 
-      jobs, cluster, left_out = Handlers::Audit.log(op: 'list_historic_jobs', user: current_user, source: 'rest',
-                                                    cluster: params[:cluster]) do
+      jobs, cluster, left_out, days_read = Handlers::Audit.log(op: 'list_historic_jobs', user: current_user,
+                                                               source: 'rest', cluster: params[:cluster]) do
         Handlers::Jobs.historic(
           clusters:   self.class.clusters,
           cluster_id: params[:cluster],
@@ -444,6 +444,7 @@ module OodApi
       end
       body = { data: jobs.map { |j| job_json(j, cluster) } }
       body[:left_out] = left_out if left_out.positive?
+      body[:days_read] = days_read if days_read
       body.to_json
     end
 
