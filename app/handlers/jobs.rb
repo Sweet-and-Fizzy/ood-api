@@ -19,7 +19,7 @@ module Handlers
     def self.list(clusters:, cluster_id:, user:)
       require_user!(user)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      jobs = Handlers.with_adapter(cluster, 'list jobs') { cluster.job_adapter.info_where_owner(user) }
+      jobs = Handlers.with_adapter(cluster, 'list jobs') { Handlers.job_adapter(cluster).info_where_owner(user) }
       [jobs, cluster]
     end
 
@@ -66,7 +66,7 @@ module Handlers
       from = "now-#{days}days"
       jobs = begin
         Handlers.with_adapter(cluster, 'get job history') do
-          cluster.job_adapter.info_historic(opts: { show_steps: true, from: from })
+          Handlers.job_adapter(cluster).info_historic(opts: { show_steps: true, from: from })
         end
       rescue AdapterError => e
         raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
@@ -229,7 +229,7 @@ module Handlers
       # confident wrong answer rather than an honest 503, and one a client may
       # act on by resubmitting.
       job = Handlers.with_adapter(cluster, 'get job') do
-        cluster.job_adapter.info(job_id)
+        Handlers.job_adapter(cluster).info(job_id)
       end
 
       # Adapters echo the requested id back rather than signalling "no such
@@ -246,9 +246,9 @@ module Handlers
         job = from_history(cluster, job_id)
         raise NotFoundError, 'Job not found' unless job
 
-        with_accounting(cluster.job_adapter, [job], submission: true)
+        with_accounting(Handlers.job_adapter(cluster), [job], submission: true)
       else
-        with_controller_details(cluster.job_adapter, job)
+        with_controller_details(Handlers.job_adapter(cluster), job)
       end
 
       [job, cluster]
@@ -259,7 +259,7 @@ module Handlers
     # for this id.
     def self.from_history(cluster, job_id)
       validate_job_id!(job_id)
-      adapter = cluster.job_adapter
+      adapter = Handlers.job_adapter(cluster)
       return nil unless adapter.respond_to?(:info_historic)
 
       jobs = Handlers.with_adapter(cluster, 'get job history') do
@@ -288,7 +288,7 @@ module Handlers
       return {} if user.to_s.empty?
 
       require_relative 'job_usage'
-      rows = SlurmCommand.usage_rows(cluster.job_adapter, job_ids, user: user)
+      rows = SlurmCommand.usage_rows(Handlers.job_adapter(cluster), job_ids, user: user)
       scripts = {}
       rows[:jobs].each_with_object({}) do |(id, row), usage|
         next if row['State'].to_s.upcase.start_with?('PENDING', 'RUNNING')
@@ -606,7 +606,7 @@ module Handlers
       cluster, script, dependencies = prepare_submission(clusters: clusters, cluster_id: cluster_id,
                                                          script_content: script_content, workdir: workdir, **options)
       job_id = Handlers.with_adapter(cluster, 'submit job') do
-        from_workdir(script.workdir) { cluster.job_adapter.submit(script, **dependencies) }
+        from_workdir(script.workdir) { Handlers.job_adapter(cluster).submit(script, **dependencies) }
       end
       keep_submitted(cluster, job_id, script, dependencies)
 
@@ -775,7 +775,7 @@ module Handlers
       return OodCore::Job::Info.new(id: job_id, status: :undetermined) unless job_id?(job_id)
 
       Handlers.with_adapter(cluster, 'get submitted job status') do
-        cluster.job_adapter.info(job_id)
+        Handlers.job_adapter(cluster).info(job_id)
       end
     rescue AdapterError, NotSupportedError => e
       Audit.emit_event(op: 'submit_job_status_unavailable', user: nil, source: 'internal',
@@ -813,7 +813,7 @@ module Handlers
       validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      Handlers.with_adapter(cluster, 'cancel job') { cluster.job_adapter.delete(job_id) }
+      Handlers.with_adapter(cluster, 'cancel job') { Handlers.job_adapter(cluster).delete(job_id) }
       { job_id: job_id, status: 'cancelled' }
     end
 
@@ -826,7 +826,7 @@ module Handlers
       validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      Handlers.with_adapter(cluster, 'hold job') { cluster.job_adapter.hold(job_id) }
+      Handlers.with_adapter(cluster, 'hold job') { Handlers.job_adapter(cluster).hold(job_id) }
       { job_id: job_id, status: status_after(cluster, job_id, 'queued_held') }
     end
 
@@ -834,7 +834,7 @@ module Handlers
       validate_job_id!(job_id)
       assert_job_exists!(clusters: clusters, cluster_id: cluster_id, job_id: job_id)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      Handlers.with_adapter(cluster, 'release job') { cluster.job_adapter.release(job_id) }
+      Handlers.with_adapter(cluster, 'release job') { Handlers.job_adapter(cluster).release(job_id) }
       { job_id: job_id, status: status_after(cluster, job_id, 'queued') }
     end
 
@@ -847,7 +847,8 @@ module Handlers
     # all tell a held job from a queued one. If the lookup fails the operation
     # still succeeded, so `expected` is reported then too.
     def self.status_after(cluster, job_id, expected)
-      actual = Handlers.with_adapter(cluster, 'get job status') { cluster.job_adapter.info(job_id) }.status.to_s
+      info = Handlers.with_adapter(cluster, 'get job status') { Handlers.job_adapter(cluster).info(job_id) }
+      actual = info.status.to_s
       WAITING_STATUSES.include?(actual) ? expected : actual
     rescue AdapterError, NotSupportedError
       expected

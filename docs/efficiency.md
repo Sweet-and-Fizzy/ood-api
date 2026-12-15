@@ -258,13 +258,19 @@ request, since that is the best guide to what the job needs. If a cluster has
 more than `check_max_jobs` jobs in the window, the most recent are examined and
 the reply says so.
 
+The tool's reply ends with the jobs still queued or running on each cluster it
+looked at, the list `list_jobs` gives, with why each waiting job is waiting and
+when Slurm expects it to start. The REST answer leaves them out; `GET
+/api/v1/jobs` lists them.
+
 ## What it costs the scheduler
 
 Findings add Slurm calls, all made as the user. For up to 200 jobs examined,
 two `sacct` calls: one for the jobs' own rows, and one with their steps, which
 supplies CPU time that `sacct` leaves out of the first on Slurm 22.05. Slurm
 is asked for 200 jobs at a time. `check_my_jobs` adds one `sacct` call per
-cluster for the job list. A finding for a job that ran out of time or memory adds one
+cluster for the job list, and the tool one `squeue` call per cluster for the
+jobs still to finish. A finding for a job that ran out of time or memory adds one
 `scontrol show partition` call per answer for the partition limits. An
 out-of-memory finding also adds one `sinfo` call per partition to learn the
 memory of a node, only for partitions whose limits don't already give it; a

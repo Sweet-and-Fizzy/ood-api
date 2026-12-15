@@ -11,6 +11,7 @@ require_relative '../lib/app_auth'
 require_relative '../lib/process_user'
 require_relative '../lib/origin_check'
 require_relative '../lib/capabilities'
+require_relative '../lib/version'
 require_relative 'mcp_tools/clusters'
 require_relative 'mcp_tools/jobs'
 require_relative 'mcp_tools/resubmit'
@@ -215,6 +216,7 @@ module OodApi
 
     server = MCP::Server.new(
       name:           'ood-api',
+      version:        OodApi::VERSION,
       instructions:   mcp_instructions(surface),
       tools:          MCP_TOOLS,
       resources:      [Tools::CONTEXT_RESOURCE],

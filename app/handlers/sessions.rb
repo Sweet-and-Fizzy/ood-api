@@ -124,7 +124,7 @@ module Handlers
       owner = user || OodApi::ProcessUser.name
       return nil unless owner
 
-      cluster.job_adapter.info_where_owner(owner).to_h do |info|
+      Handlers.job_adapter(cluster).info_where_owner(owner).to_h do |info|
         [info.id.to_s, info.status.to_s]
       end
     rescue StandardError

@@ -79,7 +79,7 @@ module Handlers
       cluster, script, dependencies = Jobs.prepare_submission(clusters: clusters, cluster_id: cluster_id,
                                                               script_content: script_content, workdir: workdir,
                                                               **options)
-      adapter = Handlers.with_adapter(cluster, 'check job') { cluster.job_adapter }
+      adapter = Handlers.job_adapter(cluster)
       batch = adapter.instance_variable_get(:@slurm)
       unless batch.is_a?(OodCore::Job::Adapters::Slurm::Batch)
         raise NotSupportedError, "Checking a job before it is submitted needs Slurm; cluster '#{cluster.id}' " \

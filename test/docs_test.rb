@@ -25,6 +25,32 @@ class DocsTest < Minitest::Test
     File.read(path, encoding: 'UTF-8')
   end
 
+  # A release heading anchors everything under it, so a duplicate or a
+  # missing date corrupts the file's structure without any check noticing.
+  def test_changelog_headings_are_well_formed
+    headings = read_doc('CHANGELOG.md').lines.grep(/^## \[/).map(&:strip)
+
+    dupes = headings.tally.select { |_, n| n > 1 }.keys
+    assert_empty dupes, "duplicate changelog headings: #{dupes.inspect}"
+
+    well_formed = /^## \[Unreleased\]$|^## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}$/
+    assert_empty headings.grep_v(well_formed), 'every heading is [Unreleased] or [x.y.z] - YYYY-MM-DD'
+    assert_equal '## [Unreleased]', headings.first, 'there is one [Unreleased] section, first'
+  end
+
+  # A release moves every one of these together.
+  def test_the_version_is_the_latest_release_everywhere_it_is_given
+    require_relative '../lib/version'
+    latest = read_doc('CHANGELOG.md')[/^## \[(\d+\.\d+\.\d+)\] - /, 1]
+
+    assert_equal latest, OodApi::VERSION, 'lib/version.rb'
+    { 'README.md'            => "**Maturity.** v#{latest}.",
+      'docs/installation.md' => "# sudo git checkout v#{latest}",
+      'docs/user-guide.md'   => "docs/user-guide.md template (v#{latest})" }.each do |doc, wanted|
+      assert read_doc(doc).include?(wanted), "#{doc} should say #{wanted.inspect}"
+    end
+  end
+
   # Tracked files only. Globbing the working tree also picks up scratch drafts
   # and anything gitignored, so an untracked note in the repo root could fail
   # the suite for a claim that ships nowhere.

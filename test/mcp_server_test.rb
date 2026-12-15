@@ -46,6 +46,24 @@ class McpServerTest < Minitest::Test
     assert_operator status, :<, 500, "MCP transport returned server error: #{status}"
   end
 
+  def test_initialize_gives_the_servers_own_version
+    body = JSON.generate(
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
+    )
+    env = Rack::MockRequest.env_for('/', method: 'POST', input: body)
+    env['CONTENT_TYPE'] = 'application/json'
+    env['HTTP_ACCEPT'] = 'application/json, text/event-stream'
+
+    _status, _headers, resp = OodApi.mcp_rack_app.call(env)
+    text = +''
+    resp.each { |chunk| text << chunk }
+
+    payload = JSON.parse(text[/\{.*\}/m])
+    assert_equal({ 'name' => 'ood-api', 'version' => OodApi::VERSION },
+                 payload.dig('result', 'serverInfo').slice('name', 'version'))
+  end
+
   def test_context_resource_read_returns_site_context
     Handlers::Context.stubs(:read).returns('# Site policies')
     server = OodApi.build_mcp_server(:mcp)

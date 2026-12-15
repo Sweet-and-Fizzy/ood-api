@@ -10,7 +10,10 @@ every request as the signed-in user, in that user's own per-user server. Most
 sites will use it through [ood-agent](https://github.com/Sweet-and-Fizzy/ood-agent),
 the in-portal assistant, which gets all of its portal tools from ood-api. The
 same tools are also served as a REST API for scripts and as an MCP endpoint for
-AI clients outside the portal.
+AI clients outside the portal. Every Open OnDemand file, setting and
+interface ood-api reads is listed in
+[How ood-agent fits into Open OnDemand](https://github.com/Sweet-and-Fizzy/ood-agent/blob/main/docs/open-ondemand-integration.md),
+which applies whether or not a site runs the assistant.
 
 **What people do with it:**
 
