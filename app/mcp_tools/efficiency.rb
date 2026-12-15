@@ -260,6 +260,19 @@ module OodApi
           megabytes(partition, 'MaxMemPerCPU')&.*(1024**2)
         end
 
+        # A count limit such as MaxNodes or MaxCPUsPerNode; nil when the
+        # partition sets none.
+        def count(partition, key)
+          megabytes(partition, key)
+        end
+
+        # In MB: the partition's MaxMemPerNode when it sets one, otherwise
+        # its largest node, the most any job there can have on a node.
+        def most_node_memory_mb(partition)
+          megabytes(partition, 'MaxMemPerNode') ||
+            Handlers::SlurmCommand.largest_node_memory_mb(@cluster.job_adapter, partition)
+        end
+
         private
 
         def limit(partition, key)

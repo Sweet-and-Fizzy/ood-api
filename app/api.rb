@@ -21,6 +21,7 @@ require_relative '../lib/site_clusters'
 require_relative 'handlers/audit'
 require_relative 'handlers/clusters'
 require_relative 'handlers/jobs'
+require_relative 'handlers/resubmit'
 require_relative 'handlers/job_check'
 require_relative 'handlers/reservations'
 require_relative 'handlers/job_details'
@@ -490,6 +491,39 @@ module OodApi
       halt_service_unavailable(e.message)
     rescue Handlers::AdapterError => e
       halt_unprocessable(e.message)
+    end
+
+    # What a resubmission would run, without running it.
+    post '/api/v1/jobs/:id/resubmit/check', tool: 'check_resubmit_job' do
+      body = parse_json_object(read_body!)
+      plan = Handlers::Audit.log(op: 'check_resubmit_job', user: current_user, source: 'rest',
+                                 cluster: body['cluster'], job_id: params[:id], changes: body['changes'].to_json) do
+        Handlers::Resubmit.plan(clusters: self.class.clusters, cluster_id: body['cluster'], job_id: params[:id],
+                                changes: body['changes'])
+      end
+      { data: plan.to_h }.to_json
+    rescue JSON::ParserError
+      halt_bad_request('Invalid JSON in request body')
+    rescue Handlers::Error => e
+      halt_resubmit_error(e)
+    end
+
+    post '/api/v1/jobs/:id/resubmit', tool: 'resubmit_job' do
+      body = parse_json_object(read_body!)
+      info, cluster, plan = Handlers::Audit.log(op: 'resubmit_job', user: current_user, source: 'rest',
+                                                cluster: body['cluster'], job_id: params[:id],
+                                                changes: body['changes'].to_json) do
+        Handlers::Resubmit.submit(clusters: self.class.clusters, cluster_id: body['cluster'], job_id: params[:id],
+                                  changes: body['changes'], plan_id: body['plan_id'])
+      end
+      Handlers::Audit.emit_event(op: 'resubmit_job_submitted', user: current_user, source: 'rest', cluster: cluster.id,
+                                 **Handlers::Resubmit.audit_fields(plan, info))
+      status 201
+      { data: job_json(info, cluster).merge(resubmitted: plan.to_h.except(:script)) }.to_json
+    rescue JSON::ParserError
+      halt_bad_request('Invalid JSON in request body')
+    rescue Handlers::Error => e
+      halt_resubmit_error(e)
     end
 
     # The same body as POST /api/v1/jobs. Slurm's answer, accept or refuse,
@@ -1086,6 +1120,19 @@ module OodApi
                    end
       details = Handlers::JobCheck.error_summary(error).except(:slurm, :message)
       halt code, { error: type, message: json_safe(error.message), **details }.to_json
+    end
+
+    # A refused resubmission is a conflict with the job's state, carrying
+    # its kind; anything else is handled as for any job request.
+    def halt_resubmit_error(error)
+      return halt_check_error(error) unless error.is_a?(Handlers::Resubmit::Refused)
+
+      code, type = error.kind == 'forbidden' ? [403, 'forbidden'] : [409, 'conflict']
+      if error.kind == 'invalid'
+        code = 400
+        type = 'bad_request'
+      end
+      halt code, { error: type, message: json_safe(error.message), kind: error.kind }.to_json
     end
 
     def halt_unprocessable(message)

@@ -130,6 +130,37 @@ module Handlers
       rows.each_with_index.sort_by { |(_, submit), index| [submit, -index] }.reverse.map { |(id, _), _| id }.uniq
     end
 
+    # The user's jobs submitted in the last `days` days, one row each, as
+    # Hashes of field name to value; the last field takes any separators
+    # left on the line. A call that fails raises, since no rows would read
+    # as no jobs.
+    #
+    # @return [Array<Hash>]
+    # @raise [AdapterError] when sacct gave no answer
+    # A name narrows the rows to jobs of that name, which sacct does
+    # itself; one with a comma, which sacct reads as a list, is not used.
+    def recent_rows(adapter, user, days, fields, name: nil)
+      require_relative 'jobs'
+      Jobs.require_user!(user)
+      named = name.to_s.empty? || name.to_s.include?(',') ? [] : ['--name', name.to_s]
+      out = run(adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SEPARATOR, '-u', user.to_s,
+                '-S', "now-#{days.to_i}days", *named, '-o', fields.join(','))
+      raise AdapterError, 'sacct gave no answer' unless out
+
+      out.lines.filter_map do |line|
+        values = line.chomp.split(SEPARATOR, fields.size)
+        fields.zip(values).to_h if JOB_ID.match?(values.first.to_s)
+      end
+    end
+
+    # The memory, in MB, of the partition's largest node.
+    def largest_node_memory_mb(adapter, partition)
+      return nil unless PARTITION.match?(partition.to_s)
+
+      out = run(adapter, 'sinfo', '-h', '-N', '-p', partition.to_s, '-o', '%m')
+      out.to_s.lines.filter_map { |line| line[/\A\s*(\d+)/, 1]&.to_i }.max
+    end
+
     # A partition name, starting with a letter, digit or _ so it can't be
     # read as an option.
     PARTITION = /\A\w[\w.-]*\z/

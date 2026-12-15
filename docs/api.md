@@ -573,6 +573,99 @@ error result: `{"slurm": "error", "kind": ..., "message": ...}`, with `job_id`
 and `cancelled` for `submitted`. There, a site that has not turned the tool on
 gives the kind `disabled`.
 
+#### Resubmit Job
+
+```
+POST /api/v1/jobs/:id/resubmit/check
+POST /api/v1/jobs/:id/resubmit
+```
+
+Runs one of your finished jobs again with only its time limit, memory, CPUs
+per task, tasks, nodes or GPUs changed. The script and options come from the
+copy kept when the job was submitted through this API, or, for a job
+submitted another way, from Slurm's own records where the site keeps job
+scripts (`AccountingStoreFlags=job_script`) and Slurm records submit lines
+(20.11 and later). A submit line with an option this doesn't read, script
+arguments, `--wrap`, or `--export` other than `NONE` is refused rather than
+guessed at. The `check` route shows what would run without
+running it.
+
+**Request body:**
+```json
+{
+  "cluster": "cluster1",
+  "changes": { "time": 7200, "memory": "16G" }
+}
+```
+
+`time` is in seconds and `memory` a size such as `16G`. Memory and GPUs are
+asked for in the form the original job used (per node, per CPU or per GPU;
+`--gres`, `--gpus` or `--gpus-per-node`). Each change is at most twice the
+original's, as are the core-hours and GPU-hours reserved, and none goes past
+what the job's partition allows (its time, nodes, CPUs per node and memory).
+Jobs alike, with the same name in the same directory, are run again at most
+three times a week, counted from Slurm's accounting, and not while an
+earlier rerun is still queued or running. A site can lower the count and cap
+the core-hours and GPU-hours of one rerun; see the installation guide.
+Slurm's own QOS and account limits apply as to any job. Output and error files whose names lack the
+job id (`%j`) get it, so the earlier run's are kept. Files the script writes
+itself are written again.
+
+**Response (check):**
+```json
+{
+  "data": {
+    "cluster": "cluster1",
+    "job_id": "789",
+    "workdir": "/home/user/fit",
+    "script": "#!/bin/bash\n...",
+    "script_sha256": "...",
+    "changes": { "time": { "from": 3600, "to": 7200 } },
+    "partition": "batch",
+    "account": null,
+    "time_limit": 7200,
+    "native": [],
+    "sbatch_options": ["--time=0-02:00:00", "--partition=batch"],
+    "output_path": "/home/user/fit/out.%j.txt",
+    "error_path": "/home/user/fit/out.%j.txt",
+    "core_hours": 8.0,
+    "gpu_hours": 0.0,
+    "reruns_this_week": 0,
+    "reruns_allowed": 3,
+    "script_verified": true,
+    "source": "kept",
+    "environment_kept": true,
+    "plan_id": "3f1c..."
+  }
+}
+```
+
+The check runs every check a submission makes, so it refuses what the
+resubmit would, and shows the output and error files as they will be given.
+The resubmit route takes the check's `plan_id` in its body, beside `cluster`
+and `changes`, and refuses with `plan_changed` if what it would run differs
+from what the check showed.
+
+The time limit and partition are the ones Slurm recorded for the job (with
+the new time if changed), added last so they hold. A job with no time limit
+recorded is refused, as its cost can't be bounded. `script_verified` is true
+when the site has Slurm keep job scripts, the script matches Slurm's copy
+exactly, and every option and submit field kept for the job is on the submit
+line Slurm recorded for it. A job that asks for GPUs or CPUs per task
+(`--gpus-per-task`, `--cpus-per-gpu` and similar) can't have its counts
+changed this way.
+
+`source` is `kept` or `slurm`. `environment_kept` is false for a job sbatch
+submitted from a terminal: it ran with that terminal's environment (loaded
+modules and variables), which Slurm doesn't keep, and the rerun starts
+without it. The resubmit route returns 201 with the new job, as
+Submit Job does, and the plan under `resubmitted`, without the script.
+
+A refusal is 409 (403 for another user's job, 400 for invalid changes) with a
+`kind`: `script_unavailable`, `script_changed`, `still_active`, `array`,
+`heterogeneous`, `has_dependencies`, `resubmission_active`, `over_limit`,
+`partition_limit`, `unsupported`, `plan_changed`, `forbidden` or `invalid`.
+
 #### Cancel Job
 
 Cancels a running or queued job.
@@ -846,7 +939,7 @@ The Files API provides access to files on the cluster. Access is restricted to t
 | `~/.ssh` | SSH keys — write access would let a caller establish persistent login |
 | `.bashrc`, `.zshrc`, `.profile`, and other shell init files | Executed on every login |
 | `.bash_aliases` | Sourced by the stock Debian and Ubuntu `.bashrc` |
-| `~/.config/ondemand` | This API's own token store |
+| `~/.config/ondemand` | This API's own token store, and its copies of the jobs it submitted |
 | `~/ondemand/data/sys/ood-agent` | The assistant's conversation store (under `~/$OOD_PORTAL` when the portal sets it) |
 | `~/.config/systemd/user` | User services survive the session |
 | `~/.local/bin` | Precedes the system paths in `PATH` on current Fedora and Ubuntu, so a file here shadows a real command |

@@ -85,6 +85,8 @@ class McpServerTest < Minitest::Test
   # [readOnlyHint, destructiveHint, idempotentHint].
   EXPECTED_ANNOTATIONS = {
     'list_clusters'             => [true,  false, true],
+    'check_resubmit_job'        => [true,  false, true],
+    'resubmit_job'              => [false, true,  false],
     'get_cluster'               => [true,  false, true],
     'list_accounts'             => [true,  false, true],
     'list_queues'               => [true,  false, true],
@@ -141,7 +143,8 @@ class McpServerTest < Minitest::Test
       assert_equal idempotent, hints['idempotentHint'], "#{tool['name']} idempotentHint"
       # A job runs on a compute node with network access; nothing else here
       # reaches beyond the cluster's own filesystem and scheduler.
-      assert_equal tool['name'] == 'submit_job', hints['openWorldHint'], "#{tool['name']} openWorldHint"
+      assert_equal ['submit_job', 'resubmit_job'].include?(tool['name']), hints['openWorldHint'],
+                   "#{tool['name']} openWorldHint"
     end
   end
 

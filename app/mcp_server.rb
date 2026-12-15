@@ -13,6 +13,7 @@ require_relative '../lib/origin_check'
 require_relative '../lib/capabilities'
 require_relative 'mcp_tools/clusters'
 require_relative 'mcp_tools/jobs'
+require_relative 'mcp_tools/resubmit'
 require_relative 'mcp_tools/files'
 require_relative 'mcp_tools/env'
 require_relative 'mcp_tools/sessions'
@@ -64,7 +65,8 @@ module OodApi
     Tools::ListClustersTool, Tools::GetClusterTool, Tools::ListAccountsTool, Tools::ListQueuesTool,
     Tools::GetClusterInfoTool,
     Tools::ListJobsTool, Tools::GetJobTool, Tools::ListHistoricJobsTool, Tools::CheckMyJobsTool, Tools::SubmitJobTool,
-    Tools::CheckSubmitJobTool, Tools::CancelJobTool, Tools::HoldJobTool, Tools::ReleaseJobTool,
+    Tools::CheckSubmitJobTool, Tools::CheckResubmitJobTool, Tools::ResubmitJobTool,
+    Tools::CancelJobTool, Tools::HoldJobTool, Tools::ReleaseJobTool,
     Tools::ListFilesTool, Tools::FindFilesTool, Tools::ReadFileTool, Tools::WriteFileTool, Tools::CreateDirectoryTool,
     Tools::DeleteFileTool,
     Tools::ListEnvTool, Tools::GetEnvTool,
