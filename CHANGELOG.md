@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_job` gives the job's state and size as structured content as well:
+  `name`, `state`, `native_state`, `elapsed_seconds`, `nodes`, `cpus`, `gpus`
+  and `array`, each null where the scheduler gives none. Nodes and GPUs are the
+  job's totals, however the GPUs were asked for. With `brief: true` it gives
+  only the summary, without reading the job's files or looking for
+  reservations and findings.
+
 - `resubmit_job` runs one of the user's finished Slurm jobs again with more
   time, memory, CPUs, tasks, nodes or GPUs, and nothing else changed. It
   reruns jobs submitted with `submit_job`, from the copy kept then, and jobs

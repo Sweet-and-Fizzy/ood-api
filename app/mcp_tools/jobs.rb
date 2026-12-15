@@ -81,17 +81,19 @@ module OodApi
                   'they used against what they asked for, with suggested changes. When a finding says a resubmit ' \
                   'with a change is the next step, or that the script can be edited, and submit_job or the file ' \
                   'tools are offered, say in one sentence that you can do it; when the user agrees, call them, ' \
-                  'which show an approval card. Sessions are never resubmitted or edited'
+                  'which show an approval card. Sessions are never resubmitted or edited. brief gives only the ' \
+                  'summary, without the files, reservations and findings'
       input_schema({
         type:       'object',
         properties: {
           cluster_id: { type: 'string', description: 'Cluster identifier' },
-          job_id:     { type: 'string', description: 'Job identifier' }
+          job_id:     { type: 'string', description: 'Job identifier' },
+          brief:      { type: 'boolean', description: 'Only the summary, which is quicker (default false)' }
         },
         required:   ['cluster_id', 'job_id']
       })
 
-      def self.run(cluster_id:, job_id:, **_params)
+      def self.run(cluster_id:, job_id:, brief: false, **_params)
         job, cluster = audited('get_job', cluster: cluster_id,
                                           job_id:  job_id) do
           Handlers::Jobs.get(
@@ -101,13 +103,57 @@ module OodApi
           )
         end
         own = Handlers::JobDetails.own?(job)
-        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own)
+        details = Handlers::JobDetails.of(job, cluster.job_config[:adapter], read_files: own && !brief)
+        return facts_response(describe(job, cluster, details), job) if brief
+
         tails = {}
         gone = []
         output = own ? recent_output(job, details, tails, gone) : [not_read_line(job)]
         rows = [describe(job, cluster, details, gone), *reservation_lines(job, cluster),
                 *usage_lines(job, cluster, tails[details[:error_path]])]
-        text_response([rows.join("\n"), *output].join("\n\n"))
+        facts_response([rows.join("\n"), *output].join("\n\n"), job)
+      end
+
+      def self.facts_response(text, job)
+        MCP::Tool::Response.new([{ type: 'text', text: text }], structured_content: facts(job))
+      end
+
+      # The job's state and size as data, for a client that shows them
+      # without reading the text. Nodes and GPUs are the job's totals, from
+      # its trackable resources (the controller's, or accounting's ReqTRES
+      # for a finished job), which count a GPU request however it was made.
+      # A count the scheduler doesn't give is nil.
+      TRES_GPUS = %r{(?:\A|,)gres/gpu=(\d+)(?:,|\z)}
+      TRES_NODES = /(?:\A|,)node=(\d+)(?:,|\z)/
+
+      def self.facts(job)
+        native = job.native.is_a?(Hash) ? job.native : {}
+        waiting = job.status.queued? || job.status.queued_held?
+        nodes, gpus = sizes(job, native)
+        { name: Handlers::JobDetails.value(job.job_name), state: job.status.to_s,
+          native_state: Handlers::JobDetails.value(native[:state]),
+          elapsed_seconds: (count(job.wallclock_time) unless waiting), nodes: nodes, cpus: count(job.procs),
+          gpus: gpus, array: array?(job, native) }
+      end
+
+      # Without the resources listed, squeue's per-node GPU request times
+      # the nodes.
+      def self.sizes(job, native)
+        tres = (native[:tres] || native[:gres]).to_s
+        nodes = count(tres[TRES_NODES, 1]) || count(job.allocated_nodes&.size)
+        return [nodes, count(tres[TRES_GPUS, 1])] if tres.include?('=')
+
+        per_node = count(job.gpus)
+        [nodes, per_node && (per_node * (nodes || 1))]
+      end
+
+      def self.array?(job, native)
+        !Handlers::JobDetails.value(native[:array_task_id]).nil? || job.id.to_s.include?('_')
+      end
+
+      # A count the scheduler gave, or nil for none.
+      def self.count(value)
+        value.to_i if value.to_i.positive?
       end
 
       # The reservation a waiting Slurm job's reason points at, when it is
