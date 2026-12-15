@@ -482,7 +482,9 @@ class GetJobToolTest < Minitest::Test
   def test_a_missing_output_file_is_said_plainly
     text = job_text_with_files('FAILED', {})
 
-    assert_includes text, 'The output file could not be read: File not found.'
+    assert_match(%r{^Output file: \S+/out-13\.log \(job script\), not found on this host$}, text)
+    assert_match(%r{^Error file: \S+/err-13\.log \(job script\), not found on this host$}, text)
+    refute_includes text, 'could not be read'
   end
 
   def test_a_job_that_succeeded_shows_none_of_its_output
@@ -725,7 +727,7 @@ class CheckSubmitJobToolTest < Minitest::Test
                                                        nodes: 'gpu01', processors: 4))
 
     refute content[:isError]
-    assert_match(/\ASlurm would accept this job now\. Slurm's current estimate: start 2026-12-04 14:20 .*, /,
+    assert_match(/\ASlurm would accept this job now\. Slurm's current estimate: start 2026-12-04 14:20 [+-]\d{4}, /,
                  content[:content].first[:text])
     assert_match(/, partition gpu, nodes gpu01, 4 processors\.\z/, content[:content].first[:text])
     assert_equal({ slurm: 'accept', start_time: '2026-12-04T14:20:00-05:00', partition: 'gpu', nodes: 'gpu01',

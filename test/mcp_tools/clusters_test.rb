@@ -286,3 +286,43 @@ class GetClusterToolTest < Minitest::Test
     assert_includes content[:content].first[:text], 'Cluster not found'
   end
 end
+
+# A cluster whose configured adapter can't be loaded: each tool says so as a
+# tool error naming the cluster, rather than failing the whole MCP request.
+class UnloadableAdapterToolTest < Minitest::Test
+  include OodApi::Tools
+  include TestHelpers
+
+  def setup
+    @cluster = mock_cluster(id: 'localhost', adapter: 'localhost')
+    @cluster.stubs(:job_adapter).raises(LoadError, "Could not load 'localhost'.")
+    OodApi::SiteClusters.stubs(:all).returns([@cluster])
+  end
+
+  def test_tools_that_reach_the_adapter_give_a_tool_error
+    [ListAccountsTool, ListQueuesTool, GetClusterInfoTool].each do |tool|
+      result = tool.call(server_context: nil, cluster_id: 'localhost').to_h
+
+      assert result[:isError], tool.tool_name
+      assert_includes result[:content].first[:text],
+                      "Cluster 'localhost' has an unsupported or misconfigured job adapter", tool.tool_name
+    end
+  end
+
+  # get_cluster_info builds the adapter inside with_adapter, which passes
+  # the error on as it is.
+  def test_the_message_is_not_wrapped_twice
+    text = GetClusterInfoTool.call(server_context: nil, cluster_id: 'localhost').to_h[:content].first[:text]
+
+    assert_match(/\ACluster 'localhost' has an unsupported or misconfigured job adapter/, text)
+  end
+
+  def test_a_missing_adapter_name_is_a_tool_error_too
+    @cluster.stubs(:job_adapter).raises(OodCore::AdapterNotSpecified, 'adapter not specified')
+
+    result = ListAccountsTool.call(server_context: nil, cluster_id: 'localhost').to_h
+
+    assert result[:isError]
+    assert_includes result[:content].first[:text], "Cluster 'localhost' has an unsupported or misconfigured job adapter"
+  end
+end

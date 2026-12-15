@@ -47,7 +47,7 @@ module Handlers
     end
 
     def self.require_adapter_support!(cluster, method, operation)
-      return if adapter_implements?(cluster.job_adapter, method)
+      return if adapter_implements?(Handlers.job_adapter(cluster), method)
 
       raise NotSupportedError,
             "#{operation} is not supported by the '#{cluster.id}' adapter"
@@ -56,13 +56,13 @@ module Handlers
     def self.accounts(clusters:, id:)
       cluster = get(clusters: clusters, id: id)
       require_adapter_support!(cluster, :accounts, 'list accounts')
-      Handlers.with_adapter(cluster, 'list accounts') { cluster.job_adapter.accounts }
+      Handlers.with_adapter(cluster, 'list accounts') { Handlers.job_adapter(cluster).accounts }
     end
 
     def self.queues(clusters:, id:)
       cluster = get(clusters: clusters, id: id)
       require_adapter_support!(cluster, :queues, 'list queues')
-      Handlers.with_adapter(cluster, 'list queues') { cluster.job_adapter.queues }
+      Handlers.with_adapter(cluster, 'list queues') { Handlers.job_adapter(cluster).queues }
     end
 
     # Queue names and, on Slurm, each partition's limits, from one scontrol
@@ -84,7 +84,7 @@ module Handlers
     def self.partition_access(cluster, limits, queues = nil)
       return {} unless PartitionAccess.any_limited?(limits)
 
-      adapter = cluster.job_adapter
+      adapter = Handlers.job_adapter(cluster)
       queues ||= adapter.queues
       accounts = begin
         adapter.accounts
@@ -112,7 +112,7 @@ module Handlers
     # keeps only the name and access lists. Empty for other schedulers or
     # when scontrol can't be asked.
     def self.partition_limits(cluster)
-      out = SlurmCommand.run(cluster.job_adapter, 'scontrol', 'show', 'partition', '-o')
+      out = SlurmCommand.run(Handlers.job_adapter(cluster), 'scontrol', 'show', 'partition', '-o')
       out.to_s.lines.filter_map do |line|
         fields = line.split.filter_map { |token| token.split('=', 2) if token.include?('=') }.to_h
         fields['PartitionName'] && [fields['PartitionName'], fields]
@@ -121,7 +121,7 @@ module Handlers
 
     def self.info(clusters:, id:)
       cluster = get(clusters: clusters, id: id)
-      Handlers.with_adapter(cluster, 'get cluster info') { cluster.job_adapter.cluster_info }
+      Handlers.with_adapter(cluster, 'get cluster info') { Handlers.job_adapter(cluster).cluster_info }
     end
   end
 end
