@@ -70,8 +70,8 @@ per-adapter detail.
 do what that user can do. Most of its tools only read. Three operations destroy
 or overwrite data and cannot be undone through the app: cancelling a job,
 writing a file, and deleting a file or directory, recursively if asked.
-Submitting a job runs a script as the user, so it can do anything the user can,
-and it consumes allocation. **A fresh install is read-only.** Job submission and
+Submitting a job, or running a finished one again, runs a script as the user,
+so it can do anything the user can, and it consumes allocation. **A fresh install is read-only.** Job submission and
 file writes are off until you turn them on, and any single tool can be removed;
 see [what to enable](docs/installation.md#what-to-enable). Every tool declares
 whether it only reads or can destroy data, so an assistant can ask the user
@@ -95,8 +95,11 @@ removes it from both.
   accept a job, and when it would start, without submitting it. `get_job`
   gives the scheduler's state and reason, when a waiting job is expected to
   start, on Slurm the reservation holding it back and the longest time limit
-  that would let it run first, and the last lines of a failed job's output. Cancel, hold and release act only on the user's own jobs, and history
-  goes back at most 90 days.
+  that would let it run first, and the last lines of a failed job's output. On
+  Slurm, `resubmit_job` runs a finished job again with more time, memory,
+  CPUs, tasks, nodes or GPUs, within set limits, after `check_resubmit_job`
+  has shown what would run. Cancel, hold, release and rerun act only on the
+  user's own jobs, and history goes back at most 90 days.
 - **Job efficiency.** On Slurm, `get_job` and `list_historic_jobs` say what a
   finished job used against what it asked for and what to change next time,
   and `check_my_jobs` (`GET /api/v1/jobs/check`) looks over the user's recent

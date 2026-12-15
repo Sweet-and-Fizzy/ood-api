@@ -601,14 +601,16 @@ running it.
 `time` is in seconds and `memory` a size such as `16G`. Memory and GPUs are
 asked for in the form the original job used (per node, per CPU or per GPU;
 `--gres`, `--gpus` or `--gpus-per-node`). Each change is at most twice the
-original's, as are the core-hours and GPU-hours reserved, and none goes past
-what the job's partition allows (its time, nodes, CPUs per node and memory).
+original's, as are the core-hours and GPU-hours reserved and the CPUs and
+GPUs taken together, and none goes past what the job's partition allows (its
+time, nodes, CPUs on a node and memory on a node).
 Jobs alike, with the same name in the same directory, are run again at most
 three times a week, counted from Slurm's accounting, and not while an
 earlier rerun is still queued or running. A site can lower the count and cap
 the core-hours and GPU-hours of one rerun; see the installation guide.
-Slurm's own QOS and account limits apply as to any job. Output and error files whose names lack the
-job id (`%j`) get it, so the earlier run's are kept. Files the script writes
+Slurm's own QOS and account limits apply as to any job. Output and error
+files whose names lack the job id (`%j`) get it, so the earlier run's are
+kept. Files the script writes
 itself are written again.
 
 **Response (check):**
