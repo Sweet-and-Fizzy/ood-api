@@ -182,11 +182,11 @@ class EfficiencySettingsTest < Minitest::Test
   end
 
   def test_bad_settings_leave_the_served_tools_alone
-    before = OodApi::Capabilities.enabled_tools
+    before = OodApi::Capabilities.site_tools
     settings(efficiency: { cpu_strong: 90 })
-    assert_equal before, OodApi::Capabilities.enabled_tools
+    assert_equal before, OodApi::Capabilities.site_tools
     assert_empty OodApi::Capabilities.problems
-    assert_equal before, OodApi::Capabilities.enabled_tools
+    assert_equal before, OodApi::Capabilities.site_tools
   end
 
   def from_yaml(text)
@@ -217,10 +217,10 @@ class EfficiencySettingsTest < Minitest::Test
   end
 
   def test_an_empty_or_malformed_section_leaves_the_served_tools_alone
-    before = OodApi::Capabilities.enabled_tools
+    before = OodApi::Capabilities.site_tools
     [nil, 'on', { clusters: 3, bogus: 1 }].each do |value|
       settings(efficiency: value)
-      assert_equal before, OodApi::Capabilities.enabled_tools
+      assert_equal before, OodApi::Capabilities.site_tools
       assert_empty OodApi::Capabilities.problems
     end
   end

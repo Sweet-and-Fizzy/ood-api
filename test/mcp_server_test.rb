@@ -10,7 +10,7 @@ class McpServerTest < Minitest::Test
   include TestHelpers
 
   def test_build_mcp_server_registers_all_tools
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
 
     # server.tools is a Hash of tool_name => ToolClass.
     names = server.tools.keys.join(',')
@@ -22,7 +22,7 @@ class McpServerTest < Minitest::Test
   end
 
   def test_build_mcp_server_registers_context_resource
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
     uris = server.resources.map(&:uri)
     assert_includes uris, 'ood://context'
   end
@@ -66,7 +66,7 @@ class McpServerTest < Minitest::Test
 
   def test_context_resource_read_returns_site_context
     Handlers::Context.stubs(:read).returns('# Site policies')
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
 
     request = JSON.generate(jsonrpc: '2.0', id: 1, method: 'resources/read',
                             params: { uri: 'ood://context' })
@@ -78,7 +78,7 @@ class McpServerTest < Minitest::Test
   end
 
   def test_context_resource_read_unknown_uri_returns_empty
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
 
     request = JSON.generate(jsonrpc: '2.0', id: 2, method: 'resources/read',
                             params: { uri: 'ood://nonexistent' })
@@ -88,7 +88,7 @@ class McpServerTest < Minitest::Test
   end
 
   def test_tools_list_is_served
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
     request = JSON.generate(jsonrpc: '2.0', id: 3, method: 'tools/list', params: {})
     result = JSON.parse(server.handle_json(request))
 
@@ -134,16 +134,16 @@ class McpServerTest < Minitest::Test
   }.freeze
 
   def test_the_instructions_say_open_launcher_submits_nothing
-    assert_includes OodApi.mcp_instructions, 'open_launcher only gives the page where the user submits a launcher'
-    assert_includes OodApi.mcp_instructions, 'never say it started or submitted a job'
+    assert_includes OodApi.mcp_instructions(:mcp), 'open_launcher only gives the page where the user submits a launcher'
+    assert_includes OodApi.mcp_instructions(:mcp), 'never say it started or submitted a job'
 
     OodApi::Capabilities.stubs(:enabled?).returns(true)
-    OodApi::Capabilities.stubs(:enabled?).with('open_launcher').returns(false)
-    refute_includes OodApi.mcp_instructions, 'open_launcher'
+    OodApi::Capabilities.stubs(:enabled?).with('open_launcher', :mcp).returns(false)
+    refute_includes OodApi.mcp_instructions(:mcp), 'open_launcher'
   end
 
   def test_every_tool_declares_annotations
-    server = OodApi.build_mcp_server
+    server = OodApi.build_mcp_server(:mcp)
     request = JSON.generate(jsonrpc: '2.0', id: 4, method: 'tools/list', params: {})
     tools = JSON.parse(server.handle_json(request)).dig('result', 'tools')
 
