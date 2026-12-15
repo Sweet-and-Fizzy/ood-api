@@ -52,7 +52,7 @@ module OodApi
       # empty list says nothing about jobs that ran earlier. Job history is
       # read from Slurm's accounting only.
       def self.history_hint(cluster_id)
-        return '' unless Capabilities.enabled?('list_historic_jobs')
+        return '' unless enabled?('list_historic_jobs')
 
         cluster = SiteClusters.all.find { |c| c.id.to_s == cluster_id.to_s }
         return '' unless cluster&.job_config&.dig(:adapter).to_s == 'slurm'
@@ -79,9 +79,9 @@ module OodApi
                   'its output and errors were written to, with their last lines for a job that is running ' \
                   'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
                   'they used against what they asked for, with suggested changes. When a finding says a resubmit ' \
-                  'with a change is the next step, or that the script can be edited, say in one sentence that you ' \
-                  'can do it; when the user agrees, call submit_job or the file tools, which show an approval ' \
-                  'card. Sessions are never resubmitted or edited'
+                  'with a change is the next step, or that the script can be edited, and submit_job or the file ' \
+                  'tools are offered, say in one sentence that you can do it; when the user agrees, call them, ' \
+                  'which show an approval card. Sessions are never resubmitted or edited'
       input_schema({
         type:       'object',
         properties: {

@@ -296,10 +296,9 @@ module OodApi
                   'worth changing: jobs that failed, and resources asked for but unused, with ' \
                   'the suggested change, and then the jobs still queued or running. Read-only. Use it when the ' \
                   "user asks how their jobs are doing or doesn't know what to ask. When a finding says a " \
-                  'resubmit with a change is the next step, or that ' \
-                  'the script can be edited, say in one sentence that you can do it; when the user agrees, call ' \
-                  'submit_job or the file tools, which show an approval card. Sessions are never resubmitted ' \
-                  'or edited.'
+                  'resubmit with a change is the next step, or that the script can be edited, and submit_job or ' \
+                  'the file tools are offered, say in one sentence that you can do it; when the user agrees, call ' \
+                  'them, which show an approval card. Sessions are never resubmitted or edited.'
       input_schema({
         type:       'object',
         properties: {
