@@ -16,6 +16,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only the summary, without reading the job's files or looking for
   reservations and findings.
 
+- `resubmit_job` runs one of the user's finished Slurm jobs again with more
+  time, memory, CPUs, tasks, nodes or GPUs, and nothing else changed. It
+  reruns jobs submitted with `submit_job`, from the copy kept then, and jobs
+  submitted other ways (the Dashboard, sbatch in a terminal) where Slurm keeps
+  job scripts and submit lines. Where Slurm keeps job scripts, the script must
+  match Slurm's copy. A job submitted from a terminal reruns without that
+  terminal's environment, which Slurm doesn't keep, and the result says so.
+  `check_resubmit_job` shows what would run, including the script, after every
+  check a submission makes, and gives a `plan_id` that `resubmit_job` needs, so
+  what runs is what was shown.
+
+  Each change, and the core-hours and GPU-hours reserved, are at most twice
+  the job's, within what its partition allows. Jobs alike, with the same name
+  in the same directory, are rerun at most three times a week, counted from
+  Slurm's accounting, and not while an earlier rerun is queued or running. A
+  site can lower the count and cap one rerun's core-hours and GPU-hours in a
+  `resubmit` section of `config.yml`. Arrays, heterogeneous jobs, jobs that
+  waited on others and jobs with no time limit are refused.
+
 - Each job submitted through this app is kept: its script and what it was
   submitted with (working directory, output and error paths, queue, account,
   time limit, `native` options and dependencies), in a file readable only by

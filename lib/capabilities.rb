@@ -32,7 +32,8 @@ module OodApi
                         'read_file', 'file_info',
                         'list_env', 'get_env', 'list_interactive_sessions', 'list_interactive_apps',
                         'list_software', 'get_quota_and_balance', 'list_projects', 'get_project', 'open_launcher'],
-      'jobs'        => ['submit_job', 'check_submit_job', 'cancel_job', 'hold_job', 'release_job'],
+      'jobs'        => ['submit_job', 'check_submit_job', 'resubmit_job', 'check_resubmit_job', 'cancel_job',
+                        'hold_job', 'release_job'],
       'files_write' => ['write_file', 'create_directory', 'delete_file']
     }.freeze
 
@@ -47,7 +48,7 @@ module OodApi
 
     SETTINGS = SiteConfig::OWN_NAMES
     # Settings with their own checks, whose problems must not turn the tools off.
-    CHECKED_ELSEWHERE = [:efficiency].freeze
+    CHECKED_ELSEWHERE = [:efficiency, :resubmit].freeze
     ON = ['true', '1', 'yes', 'on'].freeze
     OFF = ['false', '0', 'no', 'off'].freeze
     # What is served while the settings cannot be understood.
