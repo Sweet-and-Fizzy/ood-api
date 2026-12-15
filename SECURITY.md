@@ -195,10 +195,11 @@ window without closing it, and is not a deployment configuration.
 **What is enabled.** A fresh install serves the read tools only. A site turns
 on job submission (`jobs`) and file writes (`files_write`) as groups, removes
 individual tools by name, and can switch the REST API or the MCP endpoint off
-entirely. A tool that is off is absent from the MCP tool list, not listed and
+entirely or serve it the read tools only (`read_only`), so that only programs
+on the portal host can make changes. A tool that is off is absent from the MCP tool list, not listed and
 refused, and its REST route returns 403. Settings the app cannot understand
 turn both surfaces off until they are fixed: an unknown group, tool or key, a
-switch that is neither true nor false, or a settings file that could not be
+switch with a value it does not take, or a settings file that could not be
 read. The reason is in the PUN log and at `/health`. Changes to the settings
 file reach running PUNs within seconds, so a site can switch the app off
 without restarting them. `test/capabilities_test.rb` covers each of these.
@@ -209,7 +210,9 @@ no application token and no cross-site check of its own: the caller is a
 process already running as the user, and the tools reach the network only
 through that program, such as ood-agent's chat page. That program's own
 authentication and cross-site protections are the boundary, so turn `local`
-on only for programs the site trusts with that. The tool settings, the
+on only for programs the site trusts with that. `read_only` on `rest` and `mcp`
+does not limit this path: it separates ways of connecting, not programs, and
+any program running as the user on the portal host can start the helper. The tool settings, the
 request checks and the audit log are the same as for `/mcp`. The script
 refuses to start, before it loads anything, as root or when its real and
 effective user or group ids differ.

@@ -19,7 +19,12 @@ module OodApi
   #
   #   capabilities: [read, jobs, files_write]
   #   disable: [cancel_job]
-  #   mcp: false
+  #   mcp: read_only
+  #
+  # Each surface is served in full, read-only or not at all. `rest` and
+  # `mcp`, which outside clients use, may be `read_only`: they then get only
+  # the read tools, while programs on the portal host (`local`) get every
+  # tool the site turned on.
   module Capabilities
     GROUPS = {
       'read'        => ['list_clusters', 'get_cluster', 'list_accounts', 'list_queues', 'get_cluster_info',
@@ -33,6 +38,12 @@ module OodApi
 
     ALL_TOOLS = GROUPS.values.flatten.freeze
     DEFAULT_GROUPS = ['read'].freeze
+    # What a read-only surface serves. check_submit_job is left out though it
+    # changes nothing where it works: on a site whose sbatch ignores
+    # --test-only it makes a real job, which it then cancels.
+    READ_ONLY_TOOLS = GROUPS.fetch('read')
+    SURFACES = [:local, :mcp, :rest].freeze
+    READ_ONLY = 'read_only'
 
     SETTINGS = SiteConfig::OWN_NAMES
     # Settings with their own checks, whose problems must not turn the tools off.
@@ -44,29 +55,59 @@ module OodApi
 
     module_function
 
-    # @return [Set<String>] the names of the tools that are turned on
-    def enabled_tools
+    # @return [Set<String>] the tools the site turned on, before any surface
+    #   is applied
+    def site_tools
       resolved[:tools]
     end
 
-    def enabled?(tool_name)
-      enabled_tools.include?(tool_name.to_s)
+    # @param surface [Symbol] :local, :mcp or :rest; there is no default, so
+    #   no check can forget which surface it is answering for
+    # @return [Set<String>] the names of the tools served on the surface:
+    #   none when it is off
+    def enabled_tools(surface)
+      settings = resolved
+      tools = settings[:tools]
+      case settings[known_surface(surface)]
+      when true then tools
+      when :read_only then tools & READ_ONLY_TOOLS
+      else Set.new
+      end
+    end
+
+    def enabled?(tool_name, surface)
+      enabled_tools(surface).include?(tool_name.to_s)
+    end
+
+    # @return [Symbol] :full, :read_only or :off
+    def mode(surface)
+      case resolved[known_surface(surface)]
+      when true then :full
+      when :read_only then :read_only
+      else :off
+      end
+    end
+
+    def known_surface(surface)
+      return surface if SURFACES.include?(surface)
+
+      raise ArgumentError, "unknown surface #{surface.inspect}"
     end
 
     # @return [Boolean] whether /api/v1 is served at all
     def rest?
-      resolved[:rest]
+      mode(:rest) != :off
     end
 
     # @return [Boolean] whether /mcp is served at all
     def mcp?
-      resolved[:mcp]
+      mode(:mcp) != :off
     end
 
     # @return [Boolean] whether programs on the portal host, running as the
     #   user, are served through bin/mcp-stdio
     def local?
-      resolved[:local]
+      mode(:local) != :off
     end
 
     # @return [Array<String>] what is wrong with the site's settings, if anything
@@ -76,9 +117,19 @@ module OodApi
 
     # One line for the PUN log, so an admin can see what their settings produced.
     def summary
-      "rest=#{rest?} mcp=#{mcp?} local=#{local?} app_tokens=#{AppAuth.enabled?} " \
-        "tools=#{enabled_tools.to_a.sort.join(',')} " \
+      "rest=#{mode_word(:rest)} mcp=#{mode_word(:mcp)} local=#{mode_word(:local)} " \
+        "app_tokens=#{AppAuth.enabled?} tools=#{site_tools.to_a.sort.join(',')} " \
         "settings=\"#{SiteConfig.settings_source}\""
+    end
+
+    # How a surface is served, in the words its setting uses.
+    def mode_word(surface)
+      { full: 'true', read_only: READ_ONLY, off: 'false' }.fetch(mode(surface))
+    end
+
+    # How a surface is served, for /health: true, false or "read_only".
+    def health_mode(surface)
+      { full: true, read_only: READ_ONLY, off: false }.fetch(mode(surface))
     end
 
     # Writes the settings in force to the PUN log: at startup, and again
@@ -98,8 +149,8 @@ module OodApi
     def resolved
       groups = list_setting('OOD_API_CAPABILITIES', :capabilities) || DEFAULT_GROUPS
       disabled = list_setting('OOD_API_DISABLE', :disable) || []
-      rest = switch('OOD_API_REST', :rest)
-      mcp = switch('OOD_API_MCP', :mcp)
+      rest = switch('OOD_API_REST', :rest, read_only: true)
+      mcp = switch('OOD_API_MCP', :mcp, read_only: true)
       # Off until the site asks for it: nothing uses it until a program that
       # does is installed, and a site that has switched the others off has
       # everything off.
@@ -186,16 +237,20 @@ module OodApi
       Array(raw).flat_map { |item| item.to_s.scrub.split(',') }.map { |name| name.strip.downcase }.reject(&:empty?)
     end
 
-    # @return [Boolean, String] on or off, or what is wrong with the value
-    def switch(env_name, key, default: true)
+    # @param read_only [Boolean] whether the setting may also be `read_only`
+    # @return [Boolean, Symbol, String] on, off or :read_only, or what is
+    #   wrong with the value
+    def switch(env_name, key, default: true, read_only: false)
       raw = SiteConfig.setting(env_name, key)
       return default if raw.nil?
 
       value = raw.to_s.strip.downcase
       return true if ON.include?(value)
       return false if OFF.include?(value)
+      return :read_only if read_only && value == READ_ONLY
 
-      "#{key} must be true or false, not #{raw.inspect}"
+      allowed = read_only ? 'true, false or read_only' : 'true or false'
+      "#{key} must be #{allowed}, not #{raw.inspect}"
     end
   end
 end
