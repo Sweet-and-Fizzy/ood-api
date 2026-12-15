@@ -482,7 +482,9 @@ class GetJobToolTest < Minitest::Test
   def test_a_missing_output_file_is_said_plainly
     text = job_text_with_files('FAILED', {})
 
-    assert_includes text, 'The output file could not be read: File not found.'
+    assert_match(%r{^Output file: \S+/out-13\.log \(job script\), not found on this host$}, text)
+    assert_match(%r{^Error file: \S+/err-13\.log \(job script\), not found on this host$}, text)
+    refute_includes text, 'could not be read'
   end
 
   def test_a_job_that_succeeded_shows_none_of_its_output

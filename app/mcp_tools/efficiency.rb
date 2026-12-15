@@ -2,6 +2,7 @@
 
 require 'set'
 require_relative 'base'
+require_relative 'files'
 require_relative '../../lib/site_clusters'
 require_relative '../handlers/clusters'
 require_relative '../handlers/findings'
@@ -293,11 +294,11 @@ module OodApi
       annotations(read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false)
       description "Look over the user's finished jobs from the last few days and report the few things most " \
                   'worth changing: jobs that failed, and resources asked for but unused, with ' \
-                  'the suggested change. Read-only. Use it when the user asks how their jobs are doing or ' \
-                  "doesn't know what to ask. When a finding says a resubmit with a change is the next step, or that " \
-                  'the script can be edited, and submit_job or the file tools are offered, say in one sentence ' \
-                  'that you can do it; when the user agrees, call them, which show an approval card. Sessions ' \
-                  'are never resubmitted or edited.'
+                  'the suggested change, and then the jobs still queued or running. Read-only. Use it when the ' \
+                  "user asks how their jobs are doing or doesn't know what to ask. When a finding says a " \
+                  'resubmit with a change is the next step, or that the script can be edited, and submit_job or ' \
+                  'the file tools are offered, say in one sentence that you can do it; when the user agrees, call ' \
+                  'them, which show an approval card. Sessions are never resubmitted or edited.'
       input_schema({
         type:       'object',
         properties: {
@@ -315,7 +316,7 @@ module OodApi
         require_relative '../handlers/check_my_jobs'
         result = audited('check_my_jobs', cluster: cluster_id) do
           Handlers::CheckMyJobs.run(clusters: SiteClusters.all, cluster_id: cluster_id, user: scheduler_user,
-                                    days: days, include_sessions: include_sessions == true)
+                                    days: days, include_sessions: include_sessions == true, queue: true)
         end
         text_response(answer(result, result.days))
       end
@@ -325,10 +326,58 @@ module OodApi
         opening = "Looked at #{Handlers::Findings.plural(result.looked_at, 'finished job')}#{where} over the last " \
                   "#{Handlers::Findings.plural(days, 'day')}."
         notes = [opening, *capped_lines(result), *skipped_line(result), *sessions_line(result)]
-        return [*notes, nothing(result)].join("\n") if result.items.empty?
+        return [[*notes, nothing(result)].join("\n"), *now_lines(result)].join("\n\n") if result.items.empty?
 
         blocks = result.items.map { |item| item_lines(item).join("\n") }
-        [notes.join("\n"), *blocks, closing(result)].join("\n\n")
+        [notes.join("\n"), *blocks, closing(result), *now_lines(result)].join("\n\n")
+      end
+
+      NOW_SHOWN = 5
+
+      # What the scheduler holds now, so a question about how the jobs are
+      # doing hears about the ones still to finish.
+      def self.now_lines(result)
+        now = result.now.to_h
+        return [] if now.empty?
+
+        idle, busy = now.partition { |_, jobs| jobs&.empty? }
+        lines = busy.map { |cluster, jobs| cluster_now(cluster, jobs) }
+        lines.unshift("Now: nothing queued or running on #{idle.map(&:first).join(', ')}.") unless idle.empty?
+        [lines.join("\n")]
+      end
+
+      def self.cluster_now(cluster, jobs)
+        return "Now on #{cluster}: the queue could not be read." unless jobs
+
+        queue_line(cluster, jobs)
+      end
+
+      def self.queue_line(cluster, jobs)
+        clock = Time.now
+        # Running jobs first, as squeue orders by partition before state.
+        first = jobs.each_with_index.sort_by { |job, i| [job.status.running? || job.status.suspended? ? 0 : 1, i] }
+        shown = first.first(NOW_SHOWN).map do |job, _|
+          timing = Handlers::JobDetails.timing_text(job, clock)
+          "#{McpText.line(now_id(job))} (#{McpText.line(job.job_name || 'unnamed')}) " \
+            "#{now_status(job)}#{", #{timing}" if timing}"
+        end
+        more = jobs.size - shown.size
+        tail = more.positive? ? "; and #{more} more, which list_jobs lists" : ''
+        "Now on #{cluster}: #{shown.join('; ')}#{tail}."
+      end
+
+      # A pending array is one row, which its range names, as 4300100_[1-100].
+      def self.now_id(job)
+        task = job.native.is_a?(Hash) ? job.native[:array_job_task_id].to_s : ''
+        task.include?('_') ? task : job.id.to_s
+      end
+
+      def self.now_status(job)
+        if job.status.running? then 'running'
+        elsif job.status.queued_held? then 'held'
+        elsif job.status.queued? then 'waiting'
+        else job.status.to_s
+        end
       end
 
       def self.nothing(result)

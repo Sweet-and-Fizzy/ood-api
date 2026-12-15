@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `check_my_jobs` ends with the jobs still queued or running on each cluster
+  it looked at, with why each waiting job is waiting and when Slurm expects it
+  to start. It looked only at finished jobs, so asked how someone's jobs were
+  doing it never mentioned one still waiting.
+- When a finished job's output or error file is not there, `get_job` says so
+  on that file's own line, where it was a separate line after the job's details.
+
 - `get_job` and `check_my_jobs` suggest a resubmit or an edited script only
   when `submit_job` or the file tools are offered to the same client.
 

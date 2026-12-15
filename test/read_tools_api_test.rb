@@ -102,6 +102,8 @@ class ReadToolsApiTest < Minitest::Test
   def test_check_my_jobs_returns_the_items_and_their_findings
     demo_history
 
+    @adapter.expects(:info_where_owner).never
+
     get '/api/v1/jobs/check', cluster: 'hpc'
 
     assert last_response.ok?, last_response.body
