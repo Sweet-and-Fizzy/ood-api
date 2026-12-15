@@ -111,9 +111,14 @@ GET /health
 {
   "status": "ok",
   "rest": true,
-  "mcp": true,
-  "local": false,
+  "mcp": "read_only",
+  "local": true,
   "tools": ["get_cluster", "get_cluster_info", "..."],
+  "tools_by_surface": {
+    "local": ["get_cluster", "get_cluster_info", "submit_job", "..."],
+    "mcp": ["get_cluster", "get_cluster_info", "..."],
+    "rest": ["get_cluster", "get_cluster_info", "submit_job", "..."]
+  },
   "app_tokens": false,
   "file_access": "pinned",
   "from_environment": [],
@@ -125,8 +130,11 @@ GET /health
 
 `status` is `ok` when REST, MCP or local programs are served, `disabled` when
 the site has switched all of them off, and `misconfigured`, with HTTP 503, when the site's
-settings could not be understood; `problems` then says why. `tools` lists what
-the site has enabled. `settings` and `env` name the two files the app reads
+settings could not be understood; `problems` then says why. `rest`, `mcp` and
+`local` are each `true`, `false` or `"read_only"`, so a client checking whether
+a surface is served should test for `false`, not for `true`. `tools` lists what
+the site has enabled, and `tools_by_surface` what each surface serves, which is
+nothing for one that is off. `settings` and `env` name the two files the app reads
 its configuration from, and `from_environment` lists the settings held by
 environment variables.
 
