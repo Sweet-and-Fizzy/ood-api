@@ -65,9 +65,9 @@ class HandlersCheckMyJobsTest < Minitest::Test
 
   # The demo's own sacct output: the job list, then usage_rows' answer.
   def demo_history
-    Handlers::SlurmCommand.stubs(:run)
+    Handlers::SlurmCommand.stubs(:call!)
                           .with(@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', SacctFixtures::UNIT_SEPARATOR,
-                                '-u', 'jesse', '-S', 'now-7days', '-o', 'JobID,Submit')
+                                '-u', 'jesse', '-S', 'now-7days', '-E', 'now', '-o', 'JobID,Submit')
                           .returns(sacct_output('demo_hpc_recent_ids.txt', SacctFixtures::RECENT_COLUMNS))
     Handlers::SlurmCommand.stubs(:usage_rows).with(@adapter, DEMO_IDS, user: 'jesse')
                           .returns(fixture_usage_rows(DEMO_IDS))
@@ -309,25 +309,74 @@ class HandlersCheckMyJobsTest < Minitest::Test
   def test_recent_job_ids_are_plain_ids_most_recent_first
     out = ["4300019\x1F2026-11-28T16:08:25\n", "4300111\x1F2026-11-29T20:51:24\n",
            "123_[1-5]\x1F2026-11-29T21:00:00\n", "4300058\x1F2026-11-28T19:53:23\n", "\n"].join
-    Handlers::SlurmCommand.expects(:run)
+    Handlers::SlurmCommand.expects(:call!)
                           .with(@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', "\x1F", '-u', 'jesse',
-                                '-S', 'now-3days', '-o', 'JobID,Submit')
+                                '-S', 'now-3days', '-E', 'now', '-o', 'JobID,Submit')
                           .returns(out)
 
     assert_equal ['4300111', '4300058', '4300019'], Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 3)
   end
 
   def test_recent_job_ids_refuse_a_missing_user
-    Handlers::SlurmCommand.expects(:run).never
+    Handlers::SlurmCommand.expects(:call!).never
 
     assert_raises(Handlers::ConfigurationError) { Handlers::SlurmCommand.recent_job_ids(@adapter, ' ', 7) }
   end
 
   # sacct that fails gives nothing, which is not the same as no jobs.
   def test_recent_job_ids_say_when_sacct_gave_no_answer
-    Handlers::SlurmCommand.stubs(:run).returns(nil)
+    Handlers::SlurmCommand.stubs(:call!).returns(nil)
 
     assert_raises(Handlers::AdapterError) { Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 7) }
+  end
+
+  def id_query(from, till = nil)
+    [@adapter, 'sacct', '-X', '-n', '-P', '--delimiter', "\x1F", '-u', 'jesse', '-S', from,
+     *(till ? ['-E', till] : []), '-o', 'JobID,Submit']
+  end
+
+  # A site that refuses a range this wide: the range is read in week-long
+  # pieces, newest first and each with an end, and a job seen in two pieces
+  # is listed once.
+  def test_recent_job_ids_read_a_refused_range_in_pieces
+    order = sequence('pieces')
+    command = Handlers::SlurmCommand
+    command.expects(:call!).with(*id_query('now-20days', 'now')).in_sequence(order)
+           .raises(Handlers::AdapterError, 'sacct: error: Too wide of a date range in query')
+    command.expects(:call!).with(*id_query('now-7days', 'now')).in_sequence(order)
+           .returns("4300111\x1F2026-11-29T20:51:24\n")
+    command.expects(:call!).with(*id_query('now-14days', 'now-7days')).in_sequence(order)
+           .returns("4300058\x1F2026-11-22T19:53:23\n4300111\x1F2026-11-29T20:51:24\n")
+    command.expects(:call!).with(*id_query('now-20days', 'now-14days')).in_sequence(order)
+           .returns("4300019\x1F2026-11-14T16:08:25\n")
+
+    assert_equal ['4300111', '4300058', '4300019'], command.recent_job_ids(@adapter, 'jesse', 20)
+  end
+
+  # Any other failure, or a refusal of a range no wider than a piece, is
+  # still a failure: nothing would be gained by splitting.
+  # sacct's own words reach the check for a refusal: ood_core raises them
+  # from its private command runner.
+  def test_a_failed_command_raises_with_what_it_said
+    slurm = Object.new
+    slurm.define_singleton_method(:call) { |*| raise OodCore::Job::Adapters::Slurm::Batch::Error, 'sacct: error: nope' }
+    slurm.singleton_class.send(:private, :call)
+    adapter = Object.new
+    adapter.instance_variable_set(:@slurm, slurm)
+
+    error = assert_raises(Handlers::AdapterError) { Handlers::SlurmCommand.call!(adapter, 'sacct') }
+    assert_equal 'sacct: error: nope', error.message
+    assert_nil Handlers::SlurmCommand.run(adapter, 'sacct')
+  end
+
+  def test_recent_job_ids_do_not_split_a_week_or_another_failure
+    Handlers::SlurmCommand.expects(:call!).once
+                          .raises(Handlers::AdapterError, 'sacct: error: Too wide of a date range in query')
+    assert_raises(Handlers::AdapterError) { Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 7) }
+
+    Handlers::SlurmCommand.unstub(:call!)
+    Handlers::SlurmCommand.expects(:call!).once.raises(Handlers::AdapterError, 'slurmdbd: connection refused')
+    assert_raises(Handlers::AdapterError) { Handlers::SlurmCommand.recent_job_ids(@adapter, 'jesse', 30) }
   end
 
   def test_failures_rank_by_work_lost

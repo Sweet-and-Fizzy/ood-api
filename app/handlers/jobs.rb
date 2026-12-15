@@ -44,6 +44,38 @@ module Handlers
     MAX_HISTORY_DAYS = 90
     HISTORY_JOBS = 5000
 
+    # What Slurm says when slurmdbd's MaxQueryTimeRange refuses a query: some
+    # sites cap how wide a range of dates one sacct call may cover.
+    TOO_WIDE = /too wide of a date range/i
+    # The width of each piece a refused range is read in: narrower than any
+    # cap a site is likely to set.
+    WINDOW_DAYS = 7
+
+    def self.too_wide?(error)
+      TOO_WIDE.match?(error.message.to_s.scrub('?'))
+    end
+
+    # The last `days` days as sacct date ranges, newest first: [start, end]
+    # pairs relative to the clock of the host sacct runs on. The newest ends
+    # at `now` rather than leaving the end to slurmdbd's clock, which reads
+    # it a moment later and would make a week slightly wider than a week.
+    # Each call works out "now" when it runs, so reading newest first makes
+    # neighbouring ranges overlap by the moments between calls rather than
+    # leave gaps.
+    def self.windows(days)
+      (0...days.fdiv(WINDOW_DAYS).ceil).map do |index|
+        newer = index * WINDOW_DAYS
+        ["now-#{[newer + WINDOW_DAYS, days].min}days", (newer.zero? ? 'now' : "now-#{newer}days")]
+      end
+    end
+
+    def self.range_refused(cluster)
+      NotSupportedError.new(
+        "Cluster '#{cluster.id}' limits how many days of job history one query may cover, and refused even " \
+        "#{WINDOW_DAYS} days. Ask for fewer days."
+      )
+    end
+
     # The days a caller asked for, as a whole number within the limits;
     # the default for nothing given.
     def self.history_days(raw)
@@ -57,30 +89,84 @@ module Handlers
       raise ValidationError, 'days must be a whole number'
     end
 
+    # The user's jobs on the cluster in the last `days` days, oldest
+    # submitted first: [jobs, cluster, how many earlier ones were left out,
+    # and the days actually read when that is fewer than asked, else nil].
     def self.historic(clusters:, cluster_id:, user:, days: HISTORY_DAYS)
       require_user!(user)
       cluster = Clusters.get(clusters: clusters, id: cluster_id)
-      # Relative to the clock of the host sacct runs on, which may not share
-      # this process's time zone.
-      from = "now-#{days}days"
-      jobs = begin
-        Handlers.with_adapter(cluster, 'get job history') do
-          Handlers.job_adapter(cluster).info_historic(opts: { show_steps: true, from: from })
-        end
-      rescue AdapterError => e
-        raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
-
-        raise NotSupportedError,
-              "Cluster '#{cluster.id}' keeps no record of finished jobs, because its scheduler has job " \
-              'accounting turned off. A job can still be looked up by its id for a few minutes after it ' \
-              "finishes, and a job's output file shows how it ended."
-      end
+      jobs, days_read = read_history(cluster, days)
       jobs = with_step_memory(jobs)
       # Filter by user — some adapters (e.g., Slurm sacct) may return
       # cluster-wide history, not just the current user's jobs.
       jobs = jobs.select { |j| j.job_owner == user } if user
-      # sacct lists jobs oldest first, so the last are the most recent.
-      [jobs.last(HISTORY_JOBS), cluster, [jobs.size - HISTORY_JOBS, 0].max]
+      # Oldest first, so the last are the most recent.
+      [jobs.last(HISTORY_JOBS), cluster, [jobs.size - HISTORY_JOBS, 0].max, days_read]
+    end
+
+    # One query for the whole range; when the site refuses one that wide,
+    # the range in pieces.
+    def self.read_history(cluster, days)
+      [history_part(cluster, "now-#{days}days", 'now'), nil]
+    rescue AdapterError => e
+      raise unless too_wide?(e)
+      raise range_refused(cluster) if days <= WINDOW_DAYS
+
+      history_in_pieces(cluster, days)
+    end
+
+    # The newest piece first, and a job seen in a newer piece is kept from
+    # there, as it was then. When an older piece fails, what came before it
+    # is kept, and the days it covered are returned so the answer can say
+    # how far back it reaches.
+    def self.history_in_pieces(cluster, days)
+      seen = Set.new
+      jobs = []
+      windows(days).each_with_index do |(from, till), index|
+        part = piece(cluster, from, till, index)
+        return [by_submission(jobs), index * WINDOW_DAYS] unless part
+
+        part.each { |job| jobs << job if seen.add?(job.id.to_s) }
+      end
+      [by_submission(jobs), nil]
+    end
+
+    # One piece's jobs; nil when an older piece fails. The newest piece
+    # failing fails the whole answer, and its refusal means the site's cap is
+    # narrower than a piece.
+    def self.piece(cluster, from, till, index)
+      history_part(cluster, from, till)
+    rescue AdapterError => e
+      raise range_refused(cluster) if index.zero? && too_wide?(e)
+      raise if index.zero?
+
+      nil
+    end
+
+    # Pieces put together are in no one order, so jobs are put back in the
+    # order they were submitted, keeping the order they came in for ties.
+    def self.by_submission(jobs)
+      jobs.each_with_index.sort_by do |job, index|
+        time = job.submission_time
+        [time ? 1 : 0, time.to_i, index]
+      end.map(&:first)
+    end
+
+    # Relative to the clock of the host sacct runs on, which may not share
+    # this process's time zone.
+    def self.history_part(cluster, from, till = nil)
+      opts = { show_steps: true, from: from }
+      opts[:to] = till if till
+      Handlers.with_adapter(cluster, 'get job history') do
+        Handlers.job_adapter(cluster).info_historic(opts: opts)
+      end
+    rescue AdapterError => e
+      raise unless NO_ACCOUNTING.match?(e.message.to_s.scrub('?'))
+
+      raise NotSupportedError,
+            "Cluster '#{cluster.id}' keeps no record of finished jobs, because its scheduler has job " \
+            'accounting turned off. A job can still be looked up by its id for a few minutes after it ' \
+            "finishes, and a job's output file shows how it ended."
     end
 
     # A Slurm job step's id: the job's id, a dot, and the step (`batch`,

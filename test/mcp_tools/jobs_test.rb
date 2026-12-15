@@ -577,6 +577,27 @@ class ListHistoricJobsToolTest < Minitest::Test
     OodApi::SiteClusters.stubs(:all).returns(@clusters)
   end
 
+  # Only part of the range answered: the answer says how far back it goes.
+  def test_historic_jobs_say_when_only_the_newest_days_were_read
+    job = mock_job_info(id: '100', status: :completed, job_owner: OodApi::ProcessUser.name)
+    Handlers::Jobs.stubs(:historic).returns([[job], @cluster, 0, 7])
+    @cluster.stubs(:job_adapter).returns(stub_everything('adapter'))
+
+    text = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1', days: 30).to_h[:content].first[:text]
+
+    assert_includes text, 'Accounting answered for only the last 7 of the 30 days asked'
+  end
+
+  # A site that refuses even a week of history is an answer to give.
+  def test_historic_jobs_relay_a_site_that_refuses_the_range
+    Handlers::Jobs.stubs(:historic).raises(Handlers::NotSupportedError, "Cluster 'cluster1' limits how many days")
+
+    result = ListHistoricJobsTool.call(server_context: nil, cluster_id: 'cluster1', days: 30).to_h
+
+    refute result[:isError]
+    assert_includes result[:content].first[:text], 'limits how many days'
+  end
+
   def test_lists_historic_jobs
     jobs = [
       mock_job_info(id: '100', job_name: 'old_sim', status: :completed, job_owner: OodApi::ProcessUser.name),

@@ -51,8 +51,10 @@ module Handlers
     # A project's directory is somewhere the site does not let this app read.
     class OutsideAllowedRoots < Unavailable; end
 
-    # `outside` marks a project whose directory the site does not allow.
-    Project = Struct.new(:id, :name, :description, :directory, :page, :problem, :outside, keyword_init: true)
+    # `outside` marks a project whose directory the site does not allow;
+    # `listable`, one whose directory the file tools may read.
+    Project = Struct.new(:id, :name, :description, :directory, :page, :problem, :outside, :listable,
+                         keyword_init: true)
     Launcher = Struct.new(:id, :title, :fields, :page, keyword_init: true)
     Job = Struct.new(:id, :cluster_id, :name, :last_known_status, :status, :submitted_at, keyword_init: true)
     Details = Struct.new(:project, :launchers, :launchers_problem, :jobs, :jobs_problem, :more_jobs,
@@ -163,7 +165,7 @@ module Handlers
       raise Unavailable, 'its manifest does not describe a project' unless manifest.is_a?(Hash)
 
       Project.new(id: id, name: text(manifest['name']) || id, description: text(manifest['description']).to_s,
-                  directory: real.to_s, page: page(id))
+                  directory: real.to_s, page: page(id), listable: file_roots.any? { |root| under?(real, root) })
     rescue Unavailable, SystemCallError, ArgumentError => e
       Project.new(id: id, name: id, description: '', directory: dir.to_s.scrub.delete("\0"), page: page(id),
                   problem: "unavailable: #{problem_text(e)}", outside: e.is_a?(OutsideAllowedRoots))

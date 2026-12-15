@@ -363,8 +363,7 @@ module OodApi
       def self.run(cluster_id:, days: nil, **_params)
         now = Time.now
         days = Handlers::Jobs.history_days(days)
-        jobs, cluster, left_out = audited('list_historic_jobs',
-                                          cluster: cluster_id) do
+        jobs, cluster, left_out, days_read = audited('list_historic_jobs', cluster: cluster_id) do
           Handlers::Jobs.historic(
             clusters:   SiteClusters.all,
             cluster_id: cluster_id,
@@ -372,7 +371,8 @@ module OodApi
             days:       days
           )
         end
-        text_response(historic_text(jobs, cluster, days, now, left_out: left_out))
+        text_response(historic_text(jobs, cluster, days_read || days, now, left_out: left_out) +
+                      days_read_note(days, days_read))
       rescue Handlers::NotSupportedError => e
         # A cluster that keeps no history is an answer, not a failure: the
         # assistant can say so and look elsewhere.
@@ -401,6 +401,15 @@ module OodApi
         summary = Efficiency.list_summary(judged)
         "Found #{jobs.size} job(s) on #{cluster_id} #{window}:\n#{lines.join("\n")}#{note}\n" \
           "#{"#{summary}\n" if summary}Checked at: #{Handlers::JobDetails.clock_text(now)}"
+      end
+
+      # When an older part of the range could not be read, how far back the
+      # answer reaches.
+      def self.days_read_note(days, days_read)
+        return '' unless days_read
+
+        "\nAccounting answered for only the last #{days_read} of the #{days} days asked; earlier days could " \
+          'not be read, so jobs from then are missing.'
       end
 
       def self.cut_note(left_out)
