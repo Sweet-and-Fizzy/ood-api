@@ -71,6 +71,14 @@ class McpStdioTest < Minitest::Test
     refute_includes OodApi.mcp_instructions(:mcp), 'write files'
   end
 
+  def test_the_instructions_offer_reruns_where_resubmit_job_is_on_without_submit_job
+    write_settings("local: true\ncapabilities: all\ndisable: [submit_job]\n")
+
+    instructions = OodApi.mcp_instructions(:local)
+    assert_includes instructions, 'run finished jobs again with more resources'
+    refute_includes instructions, 'submit, cancel'
+  end
+
   def test_a_change_to_the_settings_reaches_a_server_that_is_already_running
     input, feed = IO.pipe
     output = StringIO.new

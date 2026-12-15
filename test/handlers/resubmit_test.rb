@@ -553,13 +553,27 @@ class ResubmitTest < Minitest::Test
     finished
     Handlers::SlurmCommand.unstub(:recent_rows)
     asked = nil
-    Handlers::SlurmCommand.stubs(:run).with do |_adapter, command, *args|
+    Handlers::SlurmCommand.stubs(:call!).with do |_adapter, command, *args|
       asked = args if command == 'sacct' && args.include?('-u')
     end
                           .returns('')
 
     plan({ 'time' => 7200 })
     assert_equal 'fit', asked[asked.index('--name') + 1]
+    # Ended at now, as job history is, so a site's cap of a week holds it.
+    assert_equal ['-S', 'now-7days', '-E', 'now'], asked[asked.index('-S'), 4]
+  end
+
+  def test_a_cluster_that_will_not_answer_for_a_week_says_so
+    keep
+    finished
+    Handlers::SlurmCommand.stubs(:recent_rows)
+                          .raises(Handlers::AdapterError, 'sacct: error: Too wide of a date range in query')
+
+    error = assert_raises(Handlers::Resubmit::Refused) { plan({ 'time' => 7200 }) }
+    assert_equal 'unsupported', error.kind
+    assert_includes error.message, 'does not answer for a week'
+    refute_includes error.message, '21.08'
   end
 
   def test_a_slurm_that_keeps_no_submit_lines_says_so

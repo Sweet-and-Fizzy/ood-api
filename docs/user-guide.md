@@ -307,7 +307,7 @@ check yours before trusting it with write access.
 | `submit_job` | **cluster_id**, **script_content**, plus optional parameters (see below) | Submit a batch job | `POST /api/v1/jobs` |
 | `check_submit_job` | the same as `submit_job` | Ask Slurm whether it would accept the job now, without submitting it: Slurm's start estimate, or the reason it would refuse the job. Slurm judges against the nodes available now, so a job it refuses may still be accepted and wait when submitted | `POST /api/v1/jobs/test` |
 | `resubmit_job` | **cluster_id**, **job_id**, **changes**, **plan_id** (from `check_resubmit_job`) | Run one of your finished jobs again with only its time, memory, CPUs per task, tasks, nodes or GPUs changed, each, and the core-hours and GPU-hours, at most twice the original's, within the partition's limits, and at most three reruns a week of jobs alike. The script, working directory and other options are the ones it was submitted with: kept by ood-api for jobs submitted through it, or Slurm's own record for other jobs where the site keeps job scripts. A job submitted from a terminal reruns without that terminal's environment, and the preview says so. Output and error files without the job id in their names get it, so the earlier run's are kept | `POST /api/v1/jobs/:id/resubmit` |
-| `check_resubmit_job` | the same as `resubmit_job` | Show what `resubmit_job` would run, without running it: the script, working directory, changes, output files, and whether the script matches the copy Slurm kept | `POST /api/v1/jobs/:id/resubmit/check` |
+| `check_resubmit_job` | **cluster_id**, **job_id**, **changes** | Show what `resubmit_job` would run, without running it: the script, working directory, changes, output files, and whether the script matches the copy Slurm kept | `POST /api/v1/jobs/:id/resubmit/check` |
 | `cancel_job` | **cluster_id**, **job_id** | Cancel one of your jobs | `DELETE /api/v1/jobs/:id` |
 | `hold_job` | **cluster_id**, **job_id** | Hold one of your queued jobs | `POST /api/v1/jobs/:id/hold` |
 | `release_job` | **cluster_id**, **job_id** | Release one of your held jobs | `POST /api/v1/jobs/:id/release` |
@@ -324,6 +324,11 @@ refused, because the job runs on a compute node whose `/tmp` is not the one
 you see. A job name may be up to 128 letters, digits and `_ . + @ : = -`,
 and may not start with `-` or `=`. `queue_name` may name several partitions separated by
 commas.
+
+`resubmit_job` and `check_resubmit_job` take `changes` as an object holding
+only what changes: `time` (seconds), `memory` (such as `16G`, in the form the
+job asked for it: per node, per CPU or per GPU), `cpus_per_task`, `ntasks`,
+`nodes` and `gpus`.
 
 > MCP tools take **flat** parameters, as listed above — `script_content`,
 > `job_name`, `wall_time`. The REST API nests the same values under `script`

@@ -13,12 +13,14 @@ module OodApi
   #     max_gpu_hours: 48
   #
   # A value that is the wrong kind or out of range is logged and taken as the
-  # strictest, 0, so a mistake never loosens a limit.
+  # strictest, 0, so a mistake never loosens a limit. An unknown name, which
+  # may be a limit misspelt, makes every limit 0 until it is fixed.
   module ResubmitSettings
     DEFAULT_MAX_RERUNS = 3
     MOST_RERUNS = 10
 
     Limits = Struct.new(:max_reruns, :max_core_hours, :max_gpu_hours, keyword_init: true)
+    STRICTEST = Limits.new(max_reruns: 0, max_core_hours: 0, max_gpu_hours: 0).freeze
 
     module_function
 
@@ -30,9 +32,15 @@ module OodApi
     end
 
     def build(raw)
-      given = raw.is_a?(Hash) ? raw.transform_keys(&:to_sym) : {}
-      problem('resubmit must be a list of settings') unless raw.nil? || raw.is_a?(Hash)
-      (given.keys - Limits.members).each { |name| problem("unknown setting resubmit.#{name}") }
+      return STRICTEST.tap { problem('resubmit must be a list of settings; no reruns until it is') } unless
+        raw.nil? || raw.is_a?(Hash)
+
+      given = (raw || {}).transform_keys { |key| key.to_s.to_sym }
+      unknown = given.keys - Limits.members
+      unless unknown.empty?
+        problem("unknown setting resubmit.#{unknown.join(', resubmit.')}; no reruns until it is fixed")
+        return STRICTEST
+      end
       Limits.new(max_reruns: reruns(given), max_core_hours: hours(given, :max_core_hours),
                  max_gpu_hours: hours(given, :max_gpu_hours))
     end

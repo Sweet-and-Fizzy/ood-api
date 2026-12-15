@@ -79,9 +79,10 @@ module OodApi
                   'its output and errors were written to, with their last lines for a job that is running ' \
                   'or suspended (its progress so far) or failed, and, for the user\'s own finished jobs, what ' \
                   'they used against what they asked for, with suggested changes. When a finding says a resubmit ' \
-                  'with a change is the next step, or that the script can be edited, and submit_job or the file ' \
-                  'tools are offered, say in one sentence that you can do it; when the user agrees, call them, ' \
-                  'which show an approval card. Sessions are never resubmitted or edited. brief gives only the ' \
+                  'with a change is the next step, or that the script can be edited, and resubmit_job, submit_job or ' \
+                  'the file tools are offered, say in one sentence that you can do it; when the user agrees, call ' \
+                  'them, which show an approval card; resubmit_job reruns a finished job with only that change. ' \
+                  'Sessions are never resubmitted or edited. brief gives only the ' \
                   'summary, without the files, reservations and findings'
       input_schema({
         type:       'object',
