@@ -7,7 +7,7 @@ source 'https://rubygems.org'
 # lockfile installable on 3.1. Revisit them when that floor moves.
 
 gem 'json'
-gem 'mcp', '~> 1.13'
+gem 'mcp', '~> 1.14'
 gem 'ood_core', '~> 0.31'
 # Transitive dependency of fog-core. 1.7.0+ requires Ruby 3.3.
 gem 'excon', '< 1.7'
